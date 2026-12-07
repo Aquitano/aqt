@@ -189,7 +189,7 @@ export const subscriptionValues = Effect.fn("Stats.subscriptionValues")(function
       planCosts: [...entry.costs].map(([currency, amount]) => ({ currency, amount })),
       apiUsd: apiUsdByProvider.get(provider) ?? 0,
     }))
-    .sort((a, b) => b.apiUsd - a.apiUsd);
+    .toSorted((a, b) => b.apiUsd - a.apiUsd);
 });
 
 const withoutMachine = ({ machineId: _machineId, ...rest }: StatsFilter): StatsFilter => rest;
@@ -252,9 +252,10 @@ const projectsQuery = (db: Database, filter: StatsFilter) => {
 const overallQueries = (db: Database, filter: StatsFilter) => {
   const priced = pricedRequests(db, filter);
   const window = dateWindow(filter);
-  // Messages only need the conversations the filter reaches, not their prices.
+  // Messages only need the conversations the filter reaches, not their prices. DISTINCT makes PostgreSQL hash
+  // that set once; without it the planner picked a semi join that scanned model_requests once per message.
   const conversationsInFilter = db
-    .select({ id: modelRequests.conversationId })
+    .selectDistinct({ id: modelRequests.conversationId })
     .from(modelRequests)
     .innerJoin(conversations, eq(conversations.id, modelRequests.conversationId))
     .where(requestConditions(filter));
