@@ -54,6 +54,6 @@ Peak RSS per phase comes from `VmHWM` after resetting it through `/proc/<pid>/cl
 
 ## Baseline
 
-`baseline/` holds the summary, the full results and three analyzed plans from the default-scale run on 2026-12-07, with the product code at `4ea085a1`. `summary-db-memory-1g.md` comes from a separate run on the same dataset with `--db-memory 1g`, which left Postgres about 640 MB of page cache for a 3 GB database. Its 30-minute reads still found every page in `shared_buffers`, so it does not show how a cold cache behaves. `profiles/` ranks the server's and the agent's CPU profiles by sample count.
+`baseline/summary.md` is the default-scale run on 2026-12-07, with the product code at `4ea085a1`. Its full results, analyzed plans and CPU profile rankings are attached to the pull request that added this benchmark rather than kept here.
 
-Compare a later run against `baseline/results.json`, by plan shape, buffers, and calls and rows per statement first, because those do not depend on the machine. Timings and RSS moved a lot between three full runs on this shared devbox, with load averages of 8 to 16: `/api/stats` for all time took 2487, 1765 and 1410 ms at p50, and server peak RSS during the first sync was 787, 533 and 575 MB. Treat a timing change as real only when it is well outside that spread.
+Compare a later run against the baseline by plan shape, buffers, and calls and rows per statement first, because those do not depend on the machine. Timings and RSS moved a lot between three full runs on this shared devbox, with load averages of 8 to 16: `/api/stats` for all time took 2487, 1765 and 1410 ms at p50, and server peak RSS during the first sync was 787, 533 and 575 MB. Treat a timing change as real only when it is well outside that spread.
