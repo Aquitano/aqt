@@ -1,0 +1,2062 @@
+{
+  "startedAt": "2026-12-07T20:26:13.047Z",
+  "finishedAt": "2026-12-07T20:44:46.359Z",
+  "host": {
+    "cpus": 8,
+    "memoryGb": 25,
+    "loadAtStart": "8.64 10.54 11.59"
+  },
+  "config": {
+    "root": "/tmp/claude-1001/turnstash-bench",
+    "agentState": "/var/tmp/turnstash-bench-agent",
+    "image": "paradedb/paradedb:v0.26.6-pg17@sha256:d2793a65990a7179c97835cc8fc546f8f8bb3a2df975d80194f35e1744fd49be",
+    "sharedBuffers": "256MB",
+    "dbMemory": null,
+    "runs": 10,
+    "workerIntervalMs": 2000,
+    "normalizeSettleMs": 10000,
+    "statementTimeoutMs": 30000,
+    "vacuumBeforeReads": true,
+    "profiled": false
+  },
+  "dataset": {
+    "anchor": "2026-12-07T20:25:52.545Z",
+    "scale": {
+      "totalBytes": 1600000000,
+      "giants": 2,
+      "giantBytes": 110000000,
+      "days": 180,
+      "seed": 1
+    },
+    "totals": {
+      "bytes": 1706406610,
+      "records": 746602,
+      "conversations": 1738,
+      "requests": 188304
+    },
+    "byProvider": {
+      "claude": {
+        "bytes": 1034219792,
+        "records": 330183,
+        "conversations": 1170,
+        "requests": 109947
+      },
+      "codex": {
+        "bytes": 672186818,
+        "records": 416419,
+        "conversations": 568,
+        "requests": 78357
+      }
+    },
+    "windowRequests": {
+      "30m": 272,
+      "today": 7766,
+      "7d": 44056,
+      "30d": 83947,
+      "all": 188304
+    },
+    "largest": [
+      {
+        "provider": "codex",
+        "mb": 127,
+        "records": 79327
+      },
+      {
+        "provider": "claude",
+        "mb": 110,
+        "records": 34962
+      },
+      {
+        "provider": "claude",
+        "mb": 26,
+        "records": 7876
+      },
+      {
+        "provider": "claude",
+        "mb": 21,
+        "records": 6533
+      },
+      {
+        "provider": "codex",
+        "mb": 20,
+        "records": 12268
+      }
+    ],
+    "ageMinutesAtStart": 0
+  },
+  "checks": [
+    {
+      "name": "source_records = generated lines",
+      "expected": 746602,
+      "actual": 746602,
+      "ok": true
+    },
+    {
+      "name": "conversations = generated sessions",
+      "expected": 1738,
+      "actual": 1738,
+      "ok": true
+    },
+    {
+      "name": "model_requests = generated requests",
+      "expected": 188304,
+      "actual": 188304,
+      "ok": true
+    },
+    {
+      "name": "unpriced requests",
+      "expected": 0,
+      "actual": 0,
+      "ok": true
+    },
+    {
+      "name": "conversations failing to normalize",
+      "expected": 0,
+      "actual": 0,
+      "ok": true
+    }
+  ],
+  "autovacuum": [
+    {
+      "table": "conversations",
+      "live": 1741,
+      "dead": 0,
+      "modifiedSinceAnalyze": 180,
+      "lastAnalyze": "2026-12-07 20:37:12.572486+00",
+      "lastVacuum": "2026-12-07 20:36:12.507945+00"
+    },
+    {
+      "table": "messages",
+      "live": 442864,
+      "dead": 0,
+      "modifiedSinceAnalyze": 0,
+      "lastAnalyze": "2026-12-07 20:38:23.283895+00",
+      "lastVacuum": "2026-12-07 20:38:20.38022+00"
+    },
+    {
+      "table": "model_requests",
+      "live": 188304,
+      "dead": 645,
+      "modifiedSinceAnalyze": 344,
+      "lastAnalyze": "2026-12-07 20:38:16.619909+00",
+      "lastVacuum": "2026-12-07 20:38:15.907548+00"
+    },
+    {
+      "table": "source_records",
+      "live": 742069,
+      "dead": 0,
+      "modifiedSinceAnalyze": 4602,
+      "lastAnalyze": "2026-12-07 20:35:22.671126+00",
+      "lastVacuum": "2026-12-07 20:35:20.951256+00"
+    },
+    {
+      "table": "tool_executions",
+      "live": 155916,
+      "dead": 0,
+      "modifiedSinceAnalyze": 641,
+      "lastAnalyze": "2026-12-07 20:38:15.086857+00",
+      "lastVacuum": "2026-12-07 20:38:13.512116+00"
+    },
+    {
+      "table": "valuations",
+      "live": 188304,
+      "dead": 0,
+      "modifiedSinceAnalyze": 39798,
+      "lastAnalyze": "2026-12-07 20:37:24.351872+00",
+      "lastVacuum": "2026-12-07 20:37:23.856228+00"
+    }
+  ],
+  "vacuumSeconds": 4.797,
+  "serverIdleRssMb": 117.6,
+  "rounds": {
+    "first": {
+      "agent": {
+        "wallSeconds": 516.83,
+        "peakRssMb": 228.4,
+        "userSeconds": 228.52,
+        "systemSeconds": 124.58,
+        "exitCode": 0
+      },
+      "sync": {
+        "wallSeconds": 516.851,
+        "loadAverage": {
+          "start": "11.89 11.21 11.78",
+          "end": "10.84 10.15 10.90"
+        },
+        "server": {
+          "peakRssMb": 532.9,
+          "endRssMb": 209.7,
+          "cpuSeconds": 283.5
+        },
+        "db": {
+          "peakAnonMb": 207.1,
+          "peakShmemMb": 285.2,
+          "cpuSeconds": 265.2
+        }
+      },
+      "drain": {
+        "status": "drained",
+        "failing": 0,
+        "use": {
+          "wallSeconds": 179.392,
+          "loadAverage": {
+            "start": "10.84 10.15 10.90",
+            "end": "6.81 8.74 10.23"
+          },
+          "server": {
+            "peakRssMb": 590.3,
+            "endRssMb": 173.9,
+            "cpuSeconds": 79
+          },
+          "db": {
+            "peakAnonMb": 221.9,
+            "peakShmemMb": 303.8,
+            "cpuSeconds": 172.5
+          }
+        }
+      },
+      "append": null,
+      "freshness": null,
+      "statements": {
+        "sync": [
+          {
+            "query": "insert into \"source_records\" (\"id\", \"stream_ref\", \"provider\", \"record_key\", \"content_hash\", \"payload\", \"observed_at\", \"redactions\", \"conversation_key\", \"ingested_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, default), (default, $9, $10, $11, $12, $13, $14, $15, $16, default), (default, $17, $18, $19, $20, $21, $22, $23, $24, default), (default, $25, $26, $27, $28, $29, $30, $31, $32, defau",
+            "calls": 1493,
+            "totalMs": 67147,
+            "meanMs": 44.97,
+            "rows": 746500,
+            "sharedHit": 14078121,
+            "sharedRead": 34963,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"messages\" (\"id\", \"conversation_id\", \"message_key\", \"seq\", \"turn_index\", \"role\", \"parent_message_key\", \"created_at\", \"parts\", \"text\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 577,
+            "totalMs": 20600.5,
+            "meanMs": 35.7,
+            "rows": 115400,
+            "sharedHit": 3092020,
+            "sharedRead": 1266,
+            "tempWritten": 0
+          },
+          {
+            "query": "SELECT pg_advisory_xact_lock(lock_key) FROM ( SELECT DISTINCT hashtextextended(value, $501) AS lock_key FROM unnest(ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $5",
+            "calls": 1493,
+            "totalMs": 18486.4,
+            "meanMs": 12.38,
+            "rows": 3223,
+            "sharedHit": 9,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"source_streams\".\"stream_id\", \"source_streams\".\"machine_id\", \"source_records\".\"record_key\", \"source_records\".\"payload\", \"source_records\".\"observed_at\", \"source_records\".\"redactions\" from \"source_records\" inner join \"source_streams\" on \"source_streams\".\"id\" = \"source_records\".\"stream_ref\" where ((\"source_records\".\"provider\" = $1) and (\"source_records\".\"conversation_key\" = $2))",
+            "calls": 946,
+            "totalMs": 10737.2,
+            "meanMs": 11.35,
+            "rows": 268295,
+            "sharedHit": 224545,
+            "sharedRead": 65508,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"tool_executions\" (\"id\", \"conversation_id\", \"message_key\", \"tool_key\", \"name\", \"input\", \"output\", \"status\", \"started_at\", \"ended_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 159,
+            "totalMs": 7021.2,
+            "meanMs": 44.16,
+            "rows": 31800,
+            "sharedHit": 610094,
+            "sharedRead": 419,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\"::text, \"speed\", \"source_record_key\", \"turn_index\" from \"model_requests\" where not exists (select $4 from \"valuations\" where ((\"",
+            "calls": 49,
+            "totalMs": 3308.1,
+            "meanMs": 67.51,
+            "rows": 87479,
+            "sharedHit": 122327,
+            "sharedRead": 32513,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"valuations\" (\"id\", \"request_id\", \"catalog_version\", \"price_key\", \"cost_usd\", \"unpriced_reason\", \"breakdown\", \"computed_at\", \"active\", \"pricing_version\") values (default, $1, $2, $3, $4, $5, $6, default, $7, $8), (default, $9, $10, $11, $12, $13, $14, default, $15, $16), (default, $17, $18, $19, $20, $21, $22, default, $23, $24), (default, $25, $26, $27, $28, $29, $30, default, $31, $3",
+            "calls": 33,
+            "totalMs": 2773.9,
+            "meanMs": 84.06,
+            "rows": 66000,
+            "sharedHit": 1568694,
+            "sharedRead": 47,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"model_requests\" (\"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\", \"speed\", \"source_record_key\", \"turn_index\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $",
+            "calls": 212,
+            "totalMs": 2652.7,
+            "meanMs": 12.51,
+            "rows": 42400,
+            "sharedHit": 803776,
+            "sharedRead": 366,
+            "tempWritten": 0
+          },
+          {
+            "query": "UPDATE \"model_requests\" AS r SET turn_index = v.turn_index FROM (VALUES ($1, $2::int), ($3, $4::int), ($5, $6::int), ($7, $8::int), ($9, $10::int), ($11, $12::int), ($13, $14::int), ($15, $16::int), ($17, $18::int), ($19, $20::int), ($21, $22::int), ($23, $24::int), ($25, $26::int), ($27, $28::int), ($29, $30::int), ($31, $32::int), ($33, $34::int), ($35, $36::int), ($37, $38::int), ($39, $40::int",
+            "calls": 54,
+            "totalMs": 1581.8,
+            "meanMs": 29.29,
+            "rows": 27000,
+            "sharedHit": 608649,
+            "sharedRead": 111,
+            "tempWritten": 0
+          },
+          {
+            "query": "delete from \"valuations\" where \"valuations\".\"request_id\" IN (SELECT value::uuid FROM (SELECT jsonb_array_elements_text($1::jsonb)) AS ids(value))",
+            "calls": 945,
+            "totalMs": 1402.2,
+            "meanMs": 1.48,
+            "rows": 0,
+            "sharedHit": 273894,
+            "sharedRead": 49,
+            "tempWritten": 0
+          },
+          {
+            "query": "update \"valuations\" set \"active\" = $1 where ((\"valuations\".\"active\" = $2) and (\"valuations\".\"request_id\" IN (SELECT value::uuid FROM (SELECT jsonb_array_elements_text($3::jsonb)) AS ids(value))))",
+            "calls": 49,
+            "totalMs": 549.8,
+            "meanMs": 11.22,
+            "rows": 0,
+            "sharedHit": 198140,
+            "sharedRead": 47,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"stream_ref\", \"record_key\", \"content_hash\", \"conversation_key\", \"observed_at\" from \"source_records\" where ((\"source_records\".\"stream_ref\" in ($1)) and (\"source_records\".\"record_key\" in ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, ",
+            "calls": 813,
+            "totalMs": 424.3,
+            "meanMs": 0.52,
+            "rows": 0,
+            "sharedHit": 3728,
+            "sharedRead": 0,
+            "tempWritten": 0
+          }
+        ],
+        "drain": [
+          {
+            "query": "insert into \"messages\" (\"id\", \"conversation_id\", \"message_key\", \"seq\", \"turn_index\", \"role\", \"parent_message_key\", \"created_at\", \"parts\", \"text\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 1019,
+            "totalMs": 21920,
+            "meanMs": 21.51,
+            "rows": 203800,
+            "sharedHit": 5483954,
+            "sharedRead": 3774,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"source_streams\".\"stream_id\", \"source_streams\".\"machine_id\", \"source_records\".\"record_key\", \"source_records\".\"payload\", \"source_records\".\"observed_at\", \"source_records\".\"redactions\" from \"source_records\" inner join \"source_streams\" on \"source_streams\".\"id\" = \"source_records\".\"stream_ref\" where ((\"source_records\".\"provider\" = $1) and (\"source_records\".\"conversation_key\" = $2))",
+            "calls": 780,
+            "totalMs": 8129.1,
+            "meanMs": 10.42,
+            "rows": 476321,
+            "sharedHit": 183147,
+            "sharedRead": 104294,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"tool_executions\" (\"id\", \"conversation_id\", \"message_key\", \"tool_key\", \"name\", \"input\", \"output\", \"status\", \"started_at\", \"ended_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 229,
+            "totalMs": 7972,
+            "meanMs": 34.81,
+            "rows": 45800,
+            "sharedHit": 941355,
+            "sharedRead": 716,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\"::text, \"speed\", \"source_record_key\", \"turn_index\" from \"model_requests\" where not exists (select $4 from \"valuations\" where ((\"",
+            "calls": 52,
+            "totalMs": 6604.3,
+            "meanMs": 127.01,
+            "rows": 100825,
+            "sharedHit": 1592398,
+            "sharedRead": 42984,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"valuations\" (\"id\", \"request_id\", \"catalog_version\", \"price_key\", \"cost_usd\", \"unpriced_reason\", \"breakdown\", \"computed_at\", \"active\", \"pricing_version\") values (default, $1, $2, $3, $4, $5, $6, default, $7, $8), (default, $9, $10, $11, $12, $13, $14, default, $15, $16), (default, $17, $18, $19, $20, $21, $22, default, $23, $24), (default, $25, $26, $27, $28, $29, $30, default, $31, $3",
+            "calls": 44,
+            "totalMs": 3125.8,
+            "meanMs": 71.04,
+            "rows": 88000,
+            "sharedHit": 2213074,
+            "sharedRead": 390,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"model_requests\" (\"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\", \"speed\", \"source_record_key\", \"turn_index\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $",
+            "calls": 293,
+            "totalMs": 2816.5,
+            "meanMs": 9.61,
+            "rows": 58600,
+            "sharedHit": 1269004,
+            "sharedRead": 888,
+            "tempWritten": 0
+          },
+          {
+            "query": "UPDATE \"model_requests\" AS r SET turn_index = v.turn_index FROM (VALUES ($1, $2::int), ($3, $4::int), ($5, $6::int), ($7, $8::int), ($9, $10::int), ($11, $12::int), ($13, $14::int), ($15, $16::int), ($17, $18::int), ($19, $20::int), ($21, $22::int), ($23, $24::int), ($25, $26::int), ($27, $28::int), ($29, $30::int), ($31, $32::int), ($33, $34::int), ($35, $36::int), ($37, $38::int), ($39, $40::int",
+            "calls": 80,
+            "totalMs": 1680.7,
+            "meanMs": 21.01,
+            "rows": 40000,
+            "sharedHit": 974134,
+            "sharedRead": 345,
+            "tempWritten": 0
+          },
+          {
+            "query": "select count(*)::int as count from model_requests r where not exists (select $1 from valuations v where v.request_id = r.id and v.active)",
+            "calls": 6,
+            "totalMs": 1272.6,
+            "meanMs": 212.11,
+            "rows": 6,
+            "sharedHit": 58675,
+            "sharedRead": 6382,
+            "tempWritten": 0
+          },
+          {
+            "query": "delete from \"valuations\" where \"valuations\".\"request_id\" IN (SELECT value::uuid FROM (SELECT jsonb_array_elements_text($1::jsonb)) AS ids(value))",
+            "calls": 780,
+            "totalMs": 1051.4,
+            "meanMs": 1.35,
+            "rows": 0,
+            "sharedHit": 294024,
+            "sharedRead": 984,
+            "tempWritten": 0
+          },
+          {
+            "query": "update \"valuations\" set \"active\" = $1 where ((\"valuations\".\"active\" = $2) and (\"valuations\".\"request_id\" IN (SELECT value::uuid FROM (SELECT jsonb_array_elements_text($3::jsonb)) AS ids(value))))",
+            "calls": 52,
+            "totalMs": 756,
+            "meanMs": 14.54,
+            "rows": 0,
+            "sharedHit": 301310,
+            "sharedRead": 1165,
+            "tempWritten": 0
+          },
+          {
+            "query": "update \"conversations\" set \"parent_id\" = $1 where ((\"conversations\".\"provider\" = $2) and (\"conversations\".\"parent_key\" = $3) and (\"conversations\".\"parent_id\" IS DISTINCT FROM $4::uuid))",
+            "calls": 780,
+            "totalMs": 348.3,
+            "meanMs": 0.45,
+            "rows": 0,
+            "sharedHit": 19781,
+            "sharedRead": 32,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"limit_samples\" (\"id\", \"provider\", \"conversation_id\", \"window_minutes\", \"observed_at\", \"used_percent\", \"resets_at\", \"plan\") values (default, $1, $2, $3, $4, $5, $6, $7), (default, $8, $9, $10, $11, $12, $13, $14), (default, $15, $16, $17, $18, $19, $20, $21), (default, $22, $23, $24, $25, $26, $27, $28), (default, $29, $30, $31, $32, $33, $34, $35), (default, $36, $37, $38, $39, $40, $",
+            "calls": 22,
+            "totalMs": 330.9,
+            "meanMs": 15.04,
+            "rows": 11000,
+            "sharedHit": 280751,
+            "sharedRead": 15,
+            "tempWritten": 0
+          }
+        ]
+      }
+    },
+    "incrementalA": {
+      "agent": {
+        "wallSeconds": 6.72,
+        "peakRssMb": 131.8,
+        "userSeconds": 3.29,
+        "systemSeconds": 2.67,
+        "exitCode": 0
+      },
+      "sync": {
+        "wallSeconds": 6.732,
+        "loadAverage": {
+          "start": "15.89 13.05 11.69",
+          "end": "13.91 12.72 11.59"
+        },
+        "server": {
+          "peakRssMb": 175.3,
+          "endRssMb": 174.9,
+          "cpuSeconds": 0.5
+        },
+        "db": {
+          "peakAnonMb": 193.1,
+          "peakShmemMb": 282.1,
+          "cpuSeconds": 0.3
+        }
+      },
+      "drain": {
+        "status": "drained",
+        "failing": 0,
+        "use": {
+          "wallSeconds": 18.253,
+          "loadAverage": {
+            "start": "13.91 12.72 11.59",
+            "end": "11.35 12.21 11.44"
+          },
+          "server": {
+            "peakRssMb": 575,
+            "endRssMb": 293.8,
+            "cpuSeconds": 6.4
+          },
+          "db": {
+            "peakAnonMb": 193.9,
+            "peakShmemMb": 282.1,
+            "cpuSeconds": 5
+          }
+        }
+      },
+      "append": {
+        "startedAt": "2026-12-07T20:43:44.090Z",
+        "lines": 246,
+        "requests": 83,
+        "bytes": 637716,
+        "targets": [
+          {
+            "path": ".claude/projects/-home-bench-code-aqt/fadcc007-26ee-43c5-85f0-680f80839b07.jsonl",
+            "lines": 170
+          },
+          {
+            "path": ".claude/projects/-home-bench-code-tracker/1dde9a4e-45f2-467e-808d-d5e0c8579c3e.jsonl",
+            "lines": 31
+          },
+          {
+            "path": ".claude/projects/-home-bench-code-kiln/2b489808-6daf-4d48-8084-063ab99d5ee1.jsonl",
+            "lines": 16
+          },
+          {
+            "path": ".codex/sessions/2026/12/07/rollout-2026-12-07T19-17-36-473e7bf3-a5f4-4d20-801e-327c32f8a511.jsonl",
+            "lines": 12
+          },
+          {
+            "path": ".codex/sessions/2026/12/07/rollout-2026-12-07T16-47-13-ad1559f7-913b-4d79-87fc-04c7dad18809.jsonl",
+            "lines": 17
+          }
+        ]
+      },
+      "freshness": {
+        "expectedRequests": 83,
+        "visibleSeconds": 24.25227327899984,
+        "pricedSeconds": 24.252284126000013
+      },
+      "statements": {
+        "sync": [
+          {
+            "query": "insert into \"source_records\" (\"id\", \"stream_ref\", \"provider\", \"record_key\", \"content_hash\", \"payload\", \"observed_at\", \"redactions\", \"conversation_key\", \"ingested_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, default), (default, $9, $10, $11, $12, $13, $14, $15, $16, default), (default, $17, $18, $19, $20, $21, $22, $23, $24, default), (default, $25, $26, $27, $28, $29, $30, $31, $32, defau",
+            "calls": 1,
+            "totalMs": 33.5,
+            "meanMs": 33.49,
+            "rows": 246,
+            "sharedHit": 5216,
+            "sharedRead": 38,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"stream_ref\", \"record_key\", \"content_hash\", \"conversation_key\", \"observed_at\" from \"source_records\" where ((\"source_records\".\"stream_ref\" in ($1, $2, $3, $4, $5)) and (\"source_records\".\"record_key\" in ($6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, ",
+            "calls": 1,
+            "totalMs": 7.5,
+            "meanMs": 7.51,
+            "rows": 0,
+            "sharedHit": 71,
+            "sharedRead": 43,
+            "tempWritten": 0
+          },
+          {
+            "query": "select pg_stat_statements_reset()",
+            "calls": 1,
+            "totalMs": 4.8,
+            "meanMs": 4.84,
+            "rows": 1,
+            "sharedHit": 0,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"ingest_batches\" (\"id\", \"machine_id\", \"received_at\", \"accepted\", \"duplicates\", \"replaced\") values ($1, $2, default, $3, $4, $5) on conflict (\"id\") do nothing returning \"id\"",
+            "calls": 1,
+            "totalMs": 4.8,
+            "meanMs": 4.84,
+            "rows": 1,
+            "sharedHit": 24,
+            "sharedRead": 8,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"source_streams\" (\"id\", \"machine_id\", \"provider\", \"stream_id\", \"first_seen_at\", \"last_seen_at\") values (default, $1, $2, $3, default, default), (default, $4, $5, $6, default, default), (default, $7, $8, $9, default, default), (default, $10, $11, $12, default, default), (default, $13, $14, $15, default, default) on conflict (\"machine_id\",\"provider\",\"stream_id\") do update set \"last_seen_",
+            "calls": 1,
+            "totalMs": 4.1,
+            "meanMs": 4.07,
+            "rows": 5,
+            "sharedHit": 61,
+            "sharedRead": 28,
+            "tempWritten": 0
+          },
+          {
+            "query": "update \"machines\" set \"last_seen_at\" = now() where ((\"machines\".\"id\" = $1) and ((((\"machines\".\"last_seen_at\" is null)) or (\"machines\".\"last_seen_at\" < now() - interval $2))))",
+            "calls": 3,
+            "totalMs": 1.5,
+            "meanMs": 0.51,
+            "rows": 1,
+            "sharedHit": 19,
+            "sharedRead": 4,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"conversations\".\"project_path\", min(\"conversations\".\"started_at\")::text from \"conversations\" inner join \"conversation_machines\" on \"conversation_machines\".\"conversation_id\" = \"conversations\".\"id\" where ((\"conversation_machines\".\"machine_id\" = $1) and ((\"conversations\".\"project_path\" is not null))) group by \"conversations\".\"project_path\"",
+            "calls": 1,
+            "totalMs": 1.5,
+            "meanMs": 1.49,
+            "rows": 20,
+            "sharedHit": 59,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".",
+            "calls": 13,
+            "totalMs": 1.3,
+            "meanMs": 0.1,
+            "rows": 0,
+            "sharedHit": 39,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select min(\"requested_at\") from \"model_requests\"",
+            "calls": 13,
+            "totalMs": 0.5,
+            "meanMs": 0.04,
+            "rows": 13,
+            "sharedHit": 52,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"dirty_conversations\" (\"provider\", \"conversation_key\", \"marked_at\", \"attempts\") values ($1, $2, statement_timestamp() + make_interval(secs => $3), default), ($4, $5, statement_timestamp() + make_interval(secs => $6), default), ($7, $8, statement_timestamp() + make_interval(secs => $9), default), ($10, $11, statement_timestamp() + make_interval(secs => $12), default), ($13, $14, stateme",
+            "calls": 1,
+            "totalMs": 0.5,
+            "meanMs": 0.47,
+            "rows": 5,
+            "sharedHit": 18,
+            "sharedRead": 2,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"id\", \"name\", \"os\", \"arch\", \"token_hash\", \"agent_version\", \"enrolled_at\", \"last_seen_at\" from \"machines\" order by \"machines\".\"name\"",
+            "calls": 13,
+            "totalMs": 0.4,
+            "meanMs": 0.03,
+            "rows": 13,
+            "sharedHit": 26,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"provider\", \"name\", \"monthly_price\", \"currency\", \"started_on\", \"ended_on\" from \"subscription_plans\" order by \"subscription_plans\".\"started_on\"",
+            "calls": 13,
+            "totalMs": 0.4,
+            "meanMs": 0.03,
+            "rows": 0,
+            "sharedHit": 0,
+            "sharedRead": 0,
+            "tempWritten": 0
+          }
+        ],
+        "drain": [
+          {
+            "query": "select \"source_streams\".\"stream_id\", \"source_streams\".\"machine_id\", \"source_records\".\"record_key\", \"source_records\".\"payload\", \"source_records\".\"observed_at\", \"source_records\".\"redactions\" from \"source_records\" inner join \"source_streams\" on \"source_streams\".\"id\" = \"source_records\".\"stream_ref\" where ((\"source_records\".\"provider\" = $1) and (\"source_records\".\"conversation_key\" = $2))",
+            "calls": 5,
+            "totalMs": 2999,
+            "meanMs": 599.8,
+            "rows": 36138,
+            "sharedHit": 25474,
+            "sharedRead": 10797,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"messages\" (\"id\", \"conversation_id\", \"message_key\", \"seq\", \"turn_index\", \"role\", \"parent_message_key\", \"created_at\", \"parts\", \"text\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 118,
+            "totalMs": 665.4,
+            "meanMs": 5.64,
+            "rows": 42,
+            "sharedHit": 170496,
+            "sharedRead": 3498,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"tool_executions\" (\"id\", \"conversation_id\", \"message_key\", \"tool_key\", \"name\", \"input\", \"output\", \"status\", \"started_at\", \"ended_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 48,
+            "totalMs": 314.8,
+            "meanMs": 6.56,
+            "rows": 0,
+            "sharedHit": 70026,
+            "sharedRead": 2320,
+            "tempWritten": 0
+          },
+          {
+            "query": "select count(*)::int as count from model_requests r where not exists (select $1 from valuations v where v.request_id = r.id and v.active)",
+            "calls": 1,
+            "totalMs": 166.6,
+            "meanMs": 166.58,
+            "rows": 1,
+            "sharedHit": 3645,
+            "sharedRead": 998,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"model_requests\" (\"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\", \"speed\", \"source_record_key\", \"turn_index\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $",
+            "calls": 58,
+            "totalMs": 130.7,
+            "meanMs": 2.25,
+            "rows": 0,
+            "sharedHit": 69445,
+            "sharedRead": 1,
+            "tempWritten": 0
+          },
+          {
+            "query": "UPDATE \"model_requests\" AS r SET turn_index = v.turn_index FROM (VALUES ($1, $2::int), ($3, $4::int), ($5, $6::int), ($7, $8::int), ($9, $10::int), ($11, $12::int), ($13, $14::int), ($15, $16::int), ($17, $18::int), ($19, $20::int), ($21, $22::int), ($23, $24::int), ($25, $26::int), ($27, $28::int), ($29, $30::int), ($31, $32::int), ($33, $34::int), ($35, $36::int), ($37, $38::int), ($39, $40::int",
+            "calls": 23,
+            "totalMs": 117.4,
+            "meanMs": 5.1,
+            "rows": 0,
+            "sharedHit": 19900,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\"::text, \"speed\", \"source_record_key\", \"turn_index\" from \"model_requests\" where not exists (select $4 from \"valuations\" where ((\"",
+            "calls": 1,
+            "totalMs": 97.3,
+            "meanMs": 97.31,
+            "rows": 83,
+            "sharedHit": 5934,
+            "sharedRead": 1820,
+            "tempWritten": 0
+          },
+          {
+            "query": "delete from \"messages\" where ((\"messages\".\"conversation_id\" = $1) and (\"messages\".\"message_key\" NOT IN (SELECT jsonb_array_elements_text($2::jsonb))))",
+            "calls": 5,
+            "totalMs": 39.7,
+            "meanMs": 7.94,
+            "rows": 0,
+            "sharedHit": 6,
+            "sharedRead": 3153,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"model_requests\".\"conversation_id\", coalesce(sum(\"valuations\".\"cost_usd\"), $3) from \"model_requests\" left join \"valuations\" on ((\"valuations\".\"request_id\" = \"model_requests\".\"id\") and (\"valuations\".\"active\" = $1)) where \"model_requests\".\"conversation_id\" in ($2) group by \"model_requests\".\"conversation_id\"",
+            "calls": 1,
+            "totalMs": 29,
+            "meanMs": 28.98,
+            "rows": 1,
+            "sharedHit": 34370,
+            "sharedRead": 1406,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"model_requests\".\"conversation_id\", coalesce(sum(\"valuations\".\"cost_usd\"), $7) from \"model_requests\" left join \"valuations\" on ((\"valuations\".\"request_id\" = \"model_requests\".\"id\") and (\"valuations\".\"active\" = $1)) where \"model_requests\".\"conversation_id\" in ($2, $3, $4, $5, $6) group by \"model_requests\".\"conversation_id\"",
+            "calls": 1,
+            "totalMs": 24.5,
+            "meanMs": 24.54,
+            "rows": 5,
+            "sharedHit": 36538,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "delete from \"tool_executions\" where ((\"tool_executions\".\"conversation_id\" = $1) and (\"tool_executions\".\"tool_key\" NOT IN (SELECT jsonb_array_elements_text($2::jsonb))))",
+            "calls": 5,
+            "totalMs": 20,
+            "meanMs": 4,
+            "rows": 0,
+            "sharedHit": 5,
+            "sharedRead": 1257,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"messages\" (\"id\", \"conversation_id\", \"message_key\", \"seq\", \"turn_index\", \"role\", \"parent_message_key\", \"created_at\", \"parts\", \"text\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 1,
+            "totalMs": 12.7,
+            "meanMs": 12.71,
+            "rows": 78,
+            "sharedHit": 2042,
+            "sharedRead": 79,
+            "tempWritten": 0
+          }
+        ]
+      }
+    },
+    "incrementalB": {
+      "agent": {
+        "wallSeconds": 2.29,
+        "peakRssMb": 148,
+        "userSeconds": 2.09,
+        "systemSeconds": 0.88,
+        "exitCode": 0
+      },
+      "sync": {
+        "wallSeconds": 2.295,
+        "loadAverage": {
+          "start": "11.35 12.21 11.44",
+          "end": "10.76 12.07 11.40"
+        },
+        "server": {
+          "peakRssMb": 306.6,
+          "endRssMb": 306.6,
+          "cpuSeconds": 0.2
+        },
+        "db": {
+          "peakAnonMb": 196.5,
+          "peakShmemMb": 282.1,
+          "cpuSeconds": 0.1
+        }
+      },
+      "drain": {
+        "status": "drained",
+        "failing": 0,
+        "use": {
+          "wallSeconds": 16.133,
+          "loadAverage": {
+            "start": "10.76 12.07 11.40",
+            "end": "9.25 11.68 11.28"
+          },
+          "server": {
+            "peakRssMb": 561.2,
+            "endRssMb": 344,
+            "cpuSeconds": 11.8
+          },
+          "db": {
+            "peakAnonMb": 223.6,
+            "peakShmemMb": 286.9,
+            "cpuSeconds": 21.7
+          }
+        }
+      },
+      "append": {
+        "startedAt": "2026-12-07T20:44:09.164Z",
+        "lines": 317,
+        "requests": 85,
+        "bytes": 853457,
+        "targets": [
+          {
+            "path": ".claude/projects/-home-bench-code-aqt/fadcc007-26ee-43c5-85f0-680f80839b07.jsonl",
+            "lines": 162
+          },
+          {
+            "path": ".claude/projects/-home-bench-code-tracker/1dde9a4e-45f2-467e-808d-d5e0c8579c3e.jsonl",
+            "lines": 12
+          },
+          {
+            "path": ".claude/projects/-home-bench-code-kiln/2b489808-6daf-4d48-8084-063ab99d5ee1.jsonl",
+            "lines": 14
+          },
+          {
+            "path": ".codex/sessions/2026/12/07/rollout-2026-12-07T19-17-36-473e7bf3-a5f4-4d20-801e-327c32f8a511.jsonl",
+            "lines": 12
+          },
+          {
+            "path": ".codex/sessions/2026/12/07/rollout-2026-12-07T16-47-13-ad1559f7-913b-4d79-87fc-04c7dad18809.jsonl",
+            "lines": 117
+          }
+        ]
+      },
+      "freshness": {
+        "expectedRequests": 85,
+        "visibleSeconds": 18.414726097000063,
+        "pricedSeconds": 18.414738955999958
+      },
+      "statements": {
+        "sync": [
+          {
+            "query": "insert into \"source_records\" (\"id\", \"stream_ref\", \"provider\", \"record_key\", \"content_hash\", \"payload\", \"observed_at\", \"redactions\", \"conversation_key\", \"ingested_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, default), (default, $9, $10, $11, $12, $13, $14, $15, $16, default), (default, $17, $18, $19, $20, $21, $22, $23, $24, default), (default, $25, $26, $27, $28, $29, $30, $31, $32, defau",
+            "calls": 1,
+            "totalMs": 20.7,
+            "meanMs": 20.73,
+            "rows": 317,
+            "sharedHit": 6703,
+            "sharedRead": 6,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"stream_ref\", \"record_key\", \"content_hash\", \"conversation_key\", \"observed_at\" from \"source_records\" where ((\"source_records\".\"stream_ref\" in ($1, $2, $3, $4, $5)) and (\"source_records\".\"record_key\" in ($6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, ",
+            "calls": 1,
+            "totalMs": 3,
+            "meanMs": 2.95,
+            "rows": 0,
+            "sharedHit": 74,
+            "sharedRead": 28,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"conversations\".\"project_path\", min(\"conversations\".\"started_at\")::text from \"conversations\" inner join \"conversation_machines\" on \"conversation_machines\".\"conversation_id\" = \"conversations\".\"id\" where ((\"conversation_machines\".\"machine_id\" = $1) and ((\"conversations\".\"project_path\" is not null))) group by \"conversations\".\"project_path\"",
+            "calls": 1,
+            "totalMs": 1,
+            "meanMs": 1.05,
+            "rows": 20,
+            "sharedHit": 51,
+            "sharedRead": 9,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"ingest_batches\" (\"id\", \"machine_id\", \"received_at\", \"accepted\", \"duplicates\", \"replaced\") values ($1, $2, default, $3, $4, $5) on conflict (\"id\") do nothing returning \"id\"",
+            "calls": 1,
+            "totalMs": 0.5,
+            "meanMs": 0.47,
+            "rows": 1,
+            "sharedHit": 26,
+            "sharedRead": 9,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"source_streams\" (\"id\", \"machine_id\", \"provider\", \"stream_id\", \"first_seen_at\", \"last_seen_at\") values (default, $1, $2, $3, default, default), (default, $4, $5, $6, default, default), (default, $7, $8, $9, default, default), (default, $10, $11, $12, default, default), (default, $13, $14, $15, default, default) on conflict (\"machine_id\",\"provider\",\"stream_id\") do update set \"last_seen_",
+            "calls": 1,
+            "totalMs": 0.5,
+            "meanMs": 0.47,
+            "rows": 5,
+            "sharedHit": 69,
+            "sharedRead": 13,
+            "tempWritten": 0
+          },
+          {
+            "query": "select pg_stat_statements_reset()",
+            "calls": 1,
+            "totalMs": 0.2,
+            "meanMs": 0.24,
+            "rows": 1,
+            "sharedHit": 0,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"id\", \"name\", \"os\", \"arch\", \"token_hash\", \"agent_version\", \"enrolled_at\", \"last_seen_at\" from \"machines\" order by \"machines\".\"name\"",
+            "calls": 5,
+            "totalMs": 0.2,
+            "meanMs": 0.04,
+            "rows": 5,
+            "sharedHit": 10,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select min(\"requested_at\") from \"model_requests\"",
+            "calls": 5,
+            "totalMs": 0.2,
+            "meanMs": 0.04,
+            "rows": 5,
+            "sharedHit": 20,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "update \"ingest_batches\" set \"accepted\" = $1, \"duplicates\" = $2, \"replaced\" = $3 where \"ingest_batches\".\"id\" = $4",
+            "calls": 1,
+            "totalMs": 0.2,
+            "meanMs": 0.18,
+            "rows": 1,
+            "sharedHit": 23,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"dirty_conversations\" (\"provider\", \"conversation_key\", \"marked_at\", \"attempts\") values ($1, $2, statement_timestamp() + make_interval(secs => $3), default), ($4, $5, statement_timestamp() + make_interval(secs => $6), default), ($7, $8, statement_timestamp() + make_interval(secs => $9), default), ($10, $11, statement_timestamp() + make_interval(secs => $12), default), ($13, $14, stateme",
+            "calls": 1,
+            "totalMs": 0.2,
+            "meanMs": 0.17,
+            "rows": 5,
+            "sharedHit": 25,
+            "sharedRead": 1,
+            "tempWritten": 0
+          },
+          {
+            "query": "SELECT pg_advisory_xact_lock(lock_key) FROM ( SELECT DISTINCT hashtextextended(value, $318) AS lock_key FROM unnest(ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $5",
+            "calls": 1,
+            "totalMs": 0.1,
+            "meanMs": 0.13,
+            "rows": 5,
+            "sharedHit": 3,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"conversation_id\", coalesce(sum(\"priced\".\"cost_usd\"), 0) from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"cache_write_1h_tokens\" as \"cache_write_to",
+            "calls": 5,
+            "totalMs": 0.1,
+            "meanMs": 0.03,
+            "rows": 0,
+            "sharedHit": 15,
+            "sharedRead": 0,
+            "tempWritten": 0
+          }
+        ],
+        "drain": [
+          {
+            "query": "select \"model_requests\".\"conversation_id\", coalesce(sum(\"valuations\".\"cost_usd\"), 0) from \"model_requests\" left join \"valuations\" on ((\"valuations\".\"request_id\" = \"model_requests\".\"id\") and (\"valuations\".\"active\" = $1)) where \"model_requests\".\"conversation_id\" in ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11) group by \"model_requests\".\"conversation_id\"",
+            "calls": 79,
+            "totalMs": 6133,
+            "meanMs": 77.63,
+            "rows": 790,
+            "sharedHit": 8494137,
+            "sharedRead": 639,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"provider\", \"window_minutes\", \"observed_at\", \"used_percent\", \"resets_at\", \"plan\" from \"limit_samples\" where ((\"limit_samples\".\"observed_at\" >= $1) or (\"limit_samples\".\"resets_at\" >= $2) or (\"limit_samples\".\"observed_at\" >= $3) or (\"limit_samples\".\"resets_at\" >= $4)) order by \"limit_samples\".\"observed_at\" asc",
+            "calls": 78,
+            "totalMs": 1991.5,
+            "meanMs": 25.53,
+            "rows": 2369562,
+            "sharedHit": 1159723,
+            "sharedRead": 362,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"source_streams\".\"stream_id\", \"source_streams\".\"machine_id\", \"source_records\".\"record_key\", \"source_records\".\"payload\", \"source_records\".\"observed_at\", \"source_records\".\"redactions\" from \"source_records\" inner join \"source_streams\" on \"source_streams\".\"id\" = \"source_records\".\"stream_ref\" where ((\"source_records\".\"provider\" = $1) and (\"source_records\".\"conversation_key\" = $2))",
+            "calls": 5,
+            "totalMs": 534,
+            "meanMs": 106.8,
+            "rows": 36455,
+            "sharedHit": 25983,
+            "sharedRead": 10603,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"messages\" (\"id\", \"conversation_id\", \"message_key\", \"seq\", \"turn_index\", \"role\", \"parent_message_key\", \"created_at\", \"parts\", \"text\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 119,
+            "totalMs": 514.9,
+            "meanMs": 4.33,
+            "rows": 39,
+            "sharedHit": 173029,
+            "sharedRead": 1975,
+            "tempWritten": 0
+          },
+          {
+            "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".",
+            "calls": 188,
+            "totalMs": 460.7,
+            "meanMs": 2.45,
+            "rows": 160,
+            "sharedHit": 243220,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), count(*) filter (where \"priced\".\"unpriced\"), sum(\"priced\".\"reasoning_tokens\"), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_reque",
+            "calls": 188,
+            "totalMs": 414.4,
+            "meanMs": 2.2,
+            "rows": 188,
+            "sharedHit": 243217,
+            "sharedRead": 18,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"tool_executions\" (\"id\", \"conversation_id\", \"message_key\", \"tool_key\", \"name\", \"input\", \"output\", \"status\", \"started_at\", \"ended_at\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9), (default, $10, $11, $12, $13, $14, $15, $16, $17, $18), (default, $19, $20, $21, $22, $23, $24, $25, $26, $27), (default, $28, $29, $30, $31, $32, $33, $34, $35, $36), (default, $37, $38, $39, $40, $4",
+            "calls": 48,
+            "totalMs": 288.7,
+            "meanMs": 6.01,
+            "rows": 0,
+            "sharedHit": 70844,
+            "sharedRead": 1517,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"conversation_machines\".\"machine_id\", coalesce(sum(case when \"valuations\".\"active\" then \"valuations\".\"cost_usd\" else 0 end), 0), count(distinct \"model_requests\".\"conversation_id\") from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\" inner join \"conversation_machines\" on \"conversation_machines\".\"conversation_id\" = \"model_requests\".\"con",
+            "calls": 109,
+            "totalMs": 224.8,
+            "meanMs": 2.06,
+            "rows": 81,
+            "sharedHit": 123372,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"provider\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_",
+            "calls": 109,
+            "totalMs": 215.9,
+            "meanMs": 1.98,
+            "rows": 161,
+            "sharedHit": 122071,
+            "sharedRead": 1,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"project_key\", max(\"priced\".\"project_path\"), count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0) from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"c",
+            "calls": 109,
+            "totalMs": 207.9,
+            "meanMs": 1.91,
+            "rows": 1114,
+            "sharedHit": 122051,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "select \"model_id\", \"route\", count(*), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_to",
+            "calls": 109,
+            "totalMs": 200.8,
+            "meanMs": 1.84,
+            "rows": 400,
+            "sharedHit": 122045,
+            "sharedRead": 0,
+            "tempWritten": 0
+          },
+          {
+            "query": "insert into \"model_requests\" (\"id\", \"conversation_id\", \"provider\", \"message_key\", \"request_key\", \"model_raw\", \"model_id\", \"route\", \"route_hint\", \"requested_at\", \"input_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"cache_write_1h_tokens\", \"output_tokens\", \"reasoning_tokens\", \"usage_basis\", \"speed\", \"source_record_key\", \"turn_index\") values (default, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $",
+            "calls": 58,
+            "totalMs": 199.6,
+            "meanMs": 3.44,
+            "rows": 0,
+            "sharedHit": 69446,
+            "sharedRead": 0,
+            "tempWritten": 0
+          }
+        ]
+      }
+    }
+  },
+  "reads": {
+    "idle": [
+      {
+        "endpoint": "/api/stats",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 134.2,
+        "p50Ms": 100.9,
+        "p95Ms": 124.1,
+        "minMs": 84.4,
+        "maxMs": 124.1,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 14.6,
+        "p50Ms": 7.5,
+        "p95Ms": 9.8,
+        "minMs": 6.3,
+        "maxMs": 9.8,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 9.5,
+        "p50Ms": 8.2,
+        "p95Ms": 9.5,
+        "minMs": 7.1,
+        "maxMs": 9.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 18.8,
+        "p50Ms": 11.7,
+        "p95Ms": 15.6,
+        "minMs": 10.1,
+        "maxMs": 15.6,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 83.7,
+        "p50Ms": 52.8,
+        "p95Ms": 81.5,
+        "minMs": 45.9,
+        "maxMs": 81.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "turnstash stats (CLI)",
+        "window": "30m",
+        "rowsInWindow": 272,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 609.6,
+        "p50Ms": 796.3,
+        "p95Ms": 869.9,
+        "minMs": 691.9,
+        "maxMs": 869.9,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 395.2,
+        "p50Ms": 348.5,
+        "p95Ms": 400,
+        "minMs": 305.4,
+        "maxMs": 400,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 97.3,
+        "p50Ms": 82,
+        "p95Ms": 97.3,
+        "minMs": 76.7,
+        "maxMs": 97.3,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 75.7,
+        "p50Ms": 89.5,
+        "p95Ms": 107,
+        "minMs": 77.2,
+        "maxMs": 107,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 106.3,
+        "p50Ms": 70.7,
+        "p95Ms": 120.6,
+        "minMs": 56.7,
+        "maxMs": 120.6,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 88,
+        "p50Ms": 78,
+        "p95Ms": 162.5,
+        "minMs": 58.4,
+        "maxMs": 162.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "turnstash stats (CLI)",
+        "window": "today",
+        "rowsInWindow": 7766,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 1074.7,
+        "p50Ms": 758,
+        "p95Ms": 980.1,
+        "minMs": 645.3,
+        "maxMs": 980.1,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 5070.7,
+        "p50Ms": 3643.1,
+        "p95Ms": 5329.5,
+        "minMs": 3076.1,
+        "maxMs": 5329.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 3377.3,
+        "p50Ms": 4204.2,
+        "p95Ms": 5001.3,
+        "minMs": 3094.9,
+        "maxMs": 5001.3,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 272.4,
+        "p50Ms": 210.8,
+        "p95Ms": 310.3,
+        "minMs": 181.7,
+        "maxMs": 310.3,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 149,
+        "p50Ms": 228.6,
+        "p95Ms": 298.5,
+        "minMs": 156.3,
+        "maxMs": 298.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 92.6,
+        "p50Ms": 116.4,
+        "p95Ms": 202.6,
+        "minMs": 72.6,
+        "maxMs": 202.6,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "turnstash stats (CLI)",
+        "window": "7d",
+        "rowsInWindow": 44056,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 5662.6,
+        "p50Ms": 3747.3,
+        "p95Ms": 6065.3,
+        "minMs": 3585.9,
+        "maxMs": 6065.3,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 1012.3,
+        "p50Ms": 1187.7,
+        "p95Ms": 1603,
+        "minMs": 961.3,
+        "maxMs": 1603,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 384.8,
+        "p50Ms": 443.2,
+        "p95Ms": 692,
+        "minMs": 374.7,
+        "maxMs": 692,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 357.2,
+        "p50Ms": 331.5,
+        "p95Ms": 367.6,
+        "minMs": 285.9,
+        "maxMs": 367.6,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 178.2,
+        "p50Ms": 409,
+        "p95Ms": 459.5,
+        "minMs": 170.8,
+        "maxMs": 459.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 77,
+        "p50Ms": 67.6,
+        "p95Ms": 112.2,
+        "minMs": 46.9,
+        "maxMs": 112.2,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "turnstash stats (CLI)",
+        "window": "30d",
+        "rowsInWindow": 83947,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 1735.3,
+        "p50Ms": 1943.1,
+        "p95Ms": 3248.8,
+        "minMs": 1297.4,
+        "maxMs": 3248.8,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 1648.9,
+        "p50Ms": 1765.1,
+        "p95Ms": 2551.4,
+        "minMs": 1611,
+        "maxMs": 2551.4,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 1258.7,
+        "p50Ms": 904.2,
+        "p95Ms": 1340.8,
+        "minMs": 804.7,
+        "maxMs": 1340.8,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 764.5,
+        "p50Ms": 610.2,
+        "p95Ms": 752.2,
+        "minMs": 516.7,
+        "maxMs": 752.2,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 979.4,
+        "p50Ms": 1240.2,
+        "p95Ms": 2017.7,
+        "minMs": 1099.4,
+        "maxMs": 2017.7,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 123.9,
+        "p50Ms": 73.4,
+        "p95Ms": 104.5,
+        "minMs": 64.7,
+        "maxMs": 104.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "turnstash stats (CLI)",
+        "window": "all",
+        "rowsInWindow": 188304,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 2896,
+        "p50Ms": 2871.1,
+        "p95Ms": 3683.5,
+        "minMs": 2365.8,
+        "maxMs": 3683.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/current",
+        "window": "none",
+        "rowsInWindow": null,
+        "n": 10,
+        "errors": 0,
+        "firstMs": 10.4,
+        "p50Ms": 8.1,
+        "p95Ms": 9.6,
+        "minMs": 6,
+        "maxMs": 9.6,
+        "statuses": [200]
+      }
+    ],
+    "duringDrain": [
+      {
+        "endpoint": "/api/stats",
+        "window": "30m",
+        "rowsInWindow": null,
+        "n": 79,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 102.6,
+        "p95Ms": 150.7,
+        "minMs": 68.9,
+        "maxMs": 516.4,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/overall",
+        "window": "30m",
+        "rowsInWindow": null,
+        "n": 79,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 6.6,
+        "p95Ms": 19.5,
+        "minMs": 4.6,
+        "maxMs": 129.5,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/stats/daily",
+        "window": "30m",
+        "rowsInWindow": null,
+        "n": 79,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 7.2,
+        "p95Ms": 14.6,
+        "minMs": 5.3,
+        "maxMs": 24.3,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/drain",
+        "window": "30m",
+        "rowsInWindow": null,
+        "n": 79,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 9.8,
+        "p95Ms": 19.5,
+        "minMs": 6.2,
+        "maxMs": 30.6,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/overview",
+        "window": "30m",
+        "rowsInWindow": null,
+        "n": 78,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 53.3,
+        "p95Ms": 87.4,
+        "minMs": 40.1,
+        "maxMs": 102,
+        "statuses": [200]
+      },
+      {
+        "endpoint": "/api/limits/current",
+        "window": "none",
+        "rowsInWindow": null,
+        "n": 78,
+        "errors": 0,
+        "firstMs": null,
+        "p50Ms": 6.3,
+        "p95Ms": 19.5,
+        "minMs": 3.7,
+        "maxMs": 46.8,
+        "statuses": [200]
+      }
+    ],
+    "cliFloor": {
+      "n": 10,
+      "errors": 0,
+      "firstMs": null,
+      "p50Ms": 501.3,
+      "p95Ms": 610.5,
+      "minMs": 445.1,
+      "maxMs": 610.5,
+      "statuses": [200]
+    }
+  },
+  "tables": [
+    {
+      "table": "source_records",
+      "rows": 746437,
+      "totalMb": 1186.3,
+      "heapMb": 688.1,
+      "toastMb": 439.5,
+      "indexesMb": 58.5
+    },
+    {
+      "table": "messages",
+      "rows": 442318,
+      "totalMb": 1123.1,
+      "heapMb": 359,
+      "toastMb": 352.1,
+      "indexesMb": 411.9
+    },
+    {
+      "table": "tool_executions",
+      "rows": 156341,
+      "totalMb": 436,
+      "heapMb": 131.4,
+      "toastMb": 284.6,
+      "indexesMb": 20
+    },
+    {
+      "table": "valuations",
+      "rows": 188304,
+      "totalMb": 90.1,
+      "heapMb": 58.5,
+      "toastMb": 0,
+      "indexesMb": 31.6
+    },
+    {
+      "table": "model_requests",
+      "rows": 188304,
+      "totalMb": 85,
+      "heapMb": 48,
+      "toastMb": 0,
+      "indexesMb": 36.9
+    },
+    {
+      "table": "conversation_turns",
+      "rows": 31963,
+      "totalMb": 12.4,
+      "heapMb": 10.3,
+      "toastMb": 0,
+      "indexesMb": 2
+    },
+    {
+      "table": "limit_samples",
+      "rows": 39736,
+      "totalMb": 10.3,
+      "heapMb": 3.8,
+      "toastMb": 0,
+      "indexesMb": 6.5
+    },
+    {
+      "table": "spatial_ref_sys",
+      "rows": 8500,
+      "totalMb": 7,
+      "heapMb": 6.7,
+      "toastMb": 0,
+      "indexesMb": 0.2
+    },
+    {
+      "table": "source_streams",
+      "rows": 1738,
+      "totalMb": 0.9,
+      "heapMb": 0.4,
+      "toastMb": 0,
+      "indexesMb": 0.5
+    },
+    {
+      "table": "conversations",
+      "rows": 1738,
+      "totalMb": 0.8,
+      "heapMb": 0.4,
+      "toastMb": 0,
+      "indexesMb": 0.4
+    },
+    {
+      "table": "ingest_batches",
+      "rows": 1494,
+      "totalMb": 0.3,
+      "heapMb": 0.1,
+      "toastMb": 0,
+      "indexesMb": 0.1
+    },
+    {
+      "table": "conversation_machines",
+      "rows": 1738,
+      "totalMb": 0.3,
+      "heapMb": 0.1,
+      "toastMb": 0,
+      "indexesMb": 0.1
+    },
+    {
+      "table": "pricing_catalogs",
+      "rows": 1,
+      "totalMb": 0.2,
+      "heapMb": 0,
+      "toastMb": 0.2,
+      "indexesMb": 0
+    },
+    {
+      "table": "dirty_conversations",
+      "rows": 0,
+      "totalMb": 0.2,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0.1
+    },
+    {
+      "table": "machines",
+      "rows": 1,
+      "totalMb": 0.1,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "t3_runs",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "bookmarks",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "limit_hits",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "t3_threads",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "api_tokens",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "commit_links",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "commits",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "repository_paths",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "record_blobs",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "blobs",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "dashboard_sessions",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "pricing_rules",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "tombstones",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    },
+    {
+      "table": "subscription_plans",
+      "rows": 0,
+      "totalMb": 0,
+      "heapMb": 0,
+      "toastMb": 0,
+      "indexesMb": 0
+    }
+  ],
+  "indexes": [
+    {
+      "index": "messages_bm25",
+      "mb": 283.7
+    },
+    {
+      "index": "messages_identity",
+      "mb": 39.8
+    },
+    {
+      "index": "source_records_identity",
+      "mb": 34.3
+    },
+    {
+      "index": "messages_turn_order",
+      "mb": 28.7
+    },
+    {
+      "index": "messages_order",
+      "mb": 28.7
+    },
+    {
+      "index": "model_requests_identity",
+      "mb": 18.9
+    },
+    {
+      "index": "messages_pkey",
+      "mb": 17.8
+    },
+    {
+      "index": "valuations_request_catalog",
+      "mb": 16.1
+    },
+    {
+      "index": "source_records_pkey",
+      "mb": 16
+    },
+    {
+      "index": "tool_executions_identity",
+      "mb": 13.9
+    },
+    {
+      "index": "messages_created",
+      "mb": 13.1
+    },
+    {
+      "index": "valuations_active_cost",
+      "mb": 11.5
+    },
+    {
+      "index": "model_requests_pkey",
+      "mb": 8.5
+    },
+    {
+      "index": "source_records_conversation",
+      "mb": 8.2
+    },
+    {
+      "index": "model_requests_time",
+      "mb": 7.2
+    },
+    {
+      "index": "tool_executions_pkey",
+      "mb": 6
+    },
+    {
+      "index": "valuations_pkey",
+      "mb": 4.1
+    },
+    {
+      "index": "limit_samples_identity",
+      "mb": 3.6
+    },
+    {
+      "index": "model_requests_model",
+      "mb": 2.3
+    },
+    {
+      "index": "conversation_turns_pkey",
+      "mb": 1.8
+    },
+    {
+      "index": "limit_samples_observed",
+      "mb": 1
+    },
+    {
+      "index": "limit_samples_pkey",
+      "mb": 0.9
+    },
+    {
+      "index": "limit_samples_conversation",
+      "mb": 0.4
+    },
+    {
+      "index": "source_streams_identity",
+      "mb": 0.4
+    },
+    {
+      "index": "limit_samples_reset",
+      "mb": 0.3
+    }
+  ],
+  "databaseMb": 2967,
+  "slowestPlans": [
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "7d",
+      "durationMs": 3533.816,
+      "query": "select count(*) from \"messages\" where ((\"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\" where \"model_requests\".\"requested_at\" >= $1)) and (\"messages\".\"created_at\" >= $2))",
+      "file": "explain/stats-overall__7d.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "7d",
+      "durationMs": 3498.442,
+      "query": "select count(*) from \"messages\" where ((\"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\" where \"model_requests\".\"requested_at\" >= $1)) and (\"messages\".\"created_at\" >= $2))",
+      "file": "explain/stats__7d.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "all",
+      "durationMs": 2539.89,
+      "query": "select count(*) from \"messages\" where \"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\")",
+      "file": "explain/stats__all.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "all",
+      "durationMs": 1293.422,
+      "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"",
+      "file": "explain/stats__all.txt"
+    },
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "all",
+      "durationMs": 1243.241,
+      "query": "select count(*) from \"messages\" where \"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\")",
+      "file": "explain/stats-overall__all.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "30d",
+      "durationMs": 876.734,
+      "query": "select count(*) from \"messages\" where ((\"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\" where \"model_requests\".\"requested_at\" >= $1)) and (\"messages\".\"created_at\" >= $2))",
+      "file": "explain/stats__30d.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "30d",
+      "durationMs": 758.428,
+      "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"",
+      "file": "explain/stats__30d.txt"
+    },
+    {
+      "endpoint": "/api/stats/daily",
+      "window": "all",
+      "durationMs": 689.197,
+      "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"",
+      "file": "explain/stats-daily__all.txt"
+    },
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "30d",
+      "durationMs": 605.885,
+      "query": "select count(*) from \"messages\" where ((\"messages\".\"conversation_id\" in (select \"model_requests\".\"conversation_id\" from \"model_requests\" inner join \"conversations\" on \"conversations\".\"id\" = \"model_requests\".\"conversation_id\" where \"model_requests\".\"requested_at\" >= $1)) and (\"messages\".\"created_at\" >= $2))",
+      "file": "explain/stats-overall__30d.txt"
+    },
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "30d",
+      "durationMs": 580.08,
+      "query": "select count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), count(*) filter (where \"priced\".\"unpriced\"), sum(\"priced\".\"reasoning_tokens\"), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_reques",
+      "file": "explain/stats-overall__30d.txt"
+    },
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "all",
+      "durationMs": 566.558,
+      "query": "select count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), count(*) filter (where \"priced\".\"unpriced\"), sum(\"priced\".\"reasoning_tokens\"), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_reques",
+      "file": "explain/stats-overall__all.txt"
+    },
+    {
+      "endpoint": "/api/stats/daily",
+      "window": "30d",
+      "durationMs": 415.587,
+      "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"",
+      "file": "explain/stats-daily__30d.txt"
+    },
+    {
+      "endpoint": "/api/stats",
+      "window": "7d",
+      "durationMs": 372.945,
+      "query": "select \"provider\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"cache_write_1h_tokens\" as \"cache_write_tokens\", \"model_requests\".\"output_tokens\", \"model_requests\".\"reasoning_tokens\", coalesce(\"conv",
+      "file": "explain/stats__7d.txt"
+    },
+    {
+      "endpoint": "/api/stats/overall",
+      "window": "7d",
+      "durationMs": 243.903,
+      "query": "select count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), count(*) filter (where \"priced\".\"unpriced\"), sum(\"priced\".\"reasoning_tokens\"), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_reques",
+      "file": "explain/stats-overall__7d.txt"
+    },
+    {
+      "endpoint": "/api/stats/daily",
+      "window": "7d",
+      "durationMs": 233.538,
+      "query": "select to_char(\"priced\".\"requested_at\" at time zone $1, 'YYYY-MM-DD') as \"date\", count(*), count(distinct \"priced\".\"conversation_id\"), coalesce(sum(\"priced\".\"cost_usd\"), 0), sum(\"priced\".\"input_tokens\"), sum(\"priced\".\"cache_read_tokens\"), sum(\"priced\".\"cache_write_tokens\"), sum(\"priced\".\"output_tokens\") from (select \"model_requests\".\"conversation_id\", \"model_requests\".\"provider\", \"model_requests\".\"model_id\", \"model_requests\".\"route\", \"model_requests\".\"requested_at\", \"model_requests\".\"input_tokens\", \"model_requests\".\"cache_read_tokens\", \"model_requests\".\"cache_write_tokens\" + \"model_requests\".\"",
+      "file": "explain/stats-daily__7d.txt"
+    }
+  ],
+  "errors": []
+}

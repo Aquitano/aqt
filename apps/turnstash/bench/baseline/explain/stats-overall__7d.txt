@@ -1,0 +1,104 @@
+2026-12-07 20:44:36.391 UTC [658] LOG:  duration: 3533.816 ms  plan:
+	Query Text: select count(*) from "messages" where (("messages"."conversation_id" in (select "model_requests"."conversation_id" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" where "model_requests"."requested_at" >= $1)) and ("messages"."created_at" >= $2))
+	Query Parameters: $1 = '2026-11-30 20:25:52.545+00', $2 = '2026-11-30 20:25:52.545+00'
+	Finalize Aggregate  (cost=54068.53..54068.54 rows=1 width=8) (actual time=3526.848..3533.806 rows=1 loops=1)
+	  Buffers: shared hit=12703109 read=41013
+	  ->  Gather  (cost=54068.11..54068.52 rows=4 width=8) (actual time=3510.783..3533.786 rows=5 loops=1)
+	        Workers Planned: 4
+	        Workers Launched: 4
+	        Buffers: shared hit=12703109 read=41013
+	        ->  Partial Aggregate  (cost=53068.11..53068.12 rows=1 width=8) (actual time=3506.456..3506.459 rows=1 loops=5)
+	              Buffers: shared hit=12703109 read=41013
+	              ->  Nested Loop Semi Join  (cost=0.73..53001.46 rows=26660 width=0) (actual time=1.581..3500.386 rows=21313 loops=5)
+	                    Buffers: shared hit=12703109 read=41013
+	                    ->  Parallel Seq Scan on messages  (cost=0.00..47369.45 rows=26660 width=16) (actual time=0.366..95.589 rows=21313 loops=5)
+	                          Filter: (created_at >= '2026-11-30 20:25:52.545+00'::timestamp with time zone)
+	                          Rows Removed by Filter: 67346
+	                          Buffers: shared hit=4973 read=41013
+	                    ->  Hash Join  (cost=0.73..3.44 rows=1 width=32) (actual time=0.158..0.158 rows=1 loops=106563)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=12698136
+	                          ->  Index Scan using model_requests_identity on model_requests  (cost=0.42..3.06 rows=27 width=16) (actual time=0.151..0.151 rows=1 loops=106563)
+	                                Index Cond: (conversation_id = messages.conversation_id)
+	                                Filter: (requested_at >= '2026-11-30 20:25:52.545+00'::timestamp with time zone)
+	                                Rows Removed by Filter: 486
+	                                Buffers: shared hit=12448640
+	                          ->  Hash  (cost=0.30..0.30 rows=1 width=16) (actual time=0.004..0.004 rows=1 loops=106563)
+	                                Buckets: 1024  Batches: 1  Memory Usage: 9kB
+	                                Buffers: shared hit=248808
+	                                ->  Index Only Scan using conversations_pkey on conversations  (cost=0.28..0.30 rows=1 width=16) (actual time=0.003..0.003 rows=1 loops=106563)
+	                                      Index Cond: (id = messages.conversation_id)
+	                                      Heap Fetches: 35673
+	                                      Buffers: shared hit=248808
+
+2026-12-07 20:44:33.047 UTC [1771] LOG:  duration: 243.903 ms  plan:
+	Query Text: select count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), count(*) filter (where "priced"."unpriced"), sum("priced"."reasoning_tokens"), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced"
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-11-30 20:25:52.545+00'
+	Aggregate  (cost=23142.77..23142.78 rows=1 width=96) (actual time=243.875..243.884 rows=1 loops=1)
+	  Buffers: shared hit=9284
+	  ->  Sort  (cost=21931.12..22041.27 rows=44060 width=56) (actual time=228.978..232.371 rows=44224 loops=1)
+	        Sort Key: model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 4707kB
+	        Buffers: shared hit=9284
+	        ->  Hash Join  (cost=8546.00..18532.51 rows=44060 width=56) (actual time=41.287..201.109 rows=44224 loops=1)
+	              Hash Cond: (model_requests.conversation_id = conversations.id)
+	              Buffers: shared hit=9284
+	              ->  Hash Right Join  (cost=8459.04..18329.61 rows=44060 width=56) (actual time=40.737..189.603 rows=44224 loops=1)
+	                    Hash Cond: (valuations.request_id = model_requests.id)
+	                    Buffers: shared hit=9237
+	                    ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=32) (actual time=0.027..65.487 rows=188472 loops=1)
+	                          Filter: active
+	                          Buffers: shared hit=7491
+	                    ->  Hash  (cost=7908.80..7908.80 rows=44019 width=56) (actual time=40.396..40.399 rows=44224 loops=1)
+	                          Buckets: 65536  Batches: 1  Memory Usage: 4313kB
+	                          Buffers: shared hit=1746
+	                          ->  Bitmap Heap Scan on model_requests  (cost=1209.57..7908.80 rows=44019 width=56) (actual time=3.106..20.911 rows=44224 loops=1)
+	                                Recheck Cond: (requested_at >= '2026-11-30 20:25:52.545+00'::timestamp with time zone)
+	                                Heap Blocks: exact=1536
+	                                Buffers: shared hit=1746
+	                                ->  Bitmap Index Scan on model_requests_time  (cost=0.00..1198.56 rows=44019 width=0) (actual time=2.933..2.933 rows=44869 loops=1)
+	                                      Index Cond: (requested_at >= '2026-11-30 20:25:52.545+00'::timestamp with time zone)
+	                                      Buffers: shared hit=210
+	              ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.540..0.542 rows=1738 loops=1)
+	                    Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                    Buffers: shared hit=47
+	                    ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.015..0.299 rows=1738 loops=1)
+	                          Buffers: shared hit=47
+
+2026-12-07 20:44:33.295 UTC [1771] LOG:  duration: 0.022 ms  plan:
+	Query Text: select 1 from "pricing_catalogs" where (("pricing_catalogs"."pending" = $1) or (("pricing_catalogs"."recompute_from" is not null))) limit $2
+	Query Parameters: $1 = 't', $2 = '1'
+	Limit  (cost=0.00..1.01 rows=1 width=4) (actual time=0.019..0.020 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on pricing_catalogs  (cost=0.00..1.01 rows=1 width=4) (actual time=0.017..0.018 rows=0 loops=1)
+	        Filter: (pending OR (recompute_from IS NOT NULL))
+	        Rows Removed by Filter: 1
+	        Buffers: shared hit=1
+
+2026-12-07 20:44:33.289 UTC [1771] LOG:  duration: 0.015 ms  plan:
+	Query Text: select 1 from "dirty_conversations" where "dirty_conversations"."marked_at" <= now() limit $1
+	Query Parameters: $1 = '1'
+	Limit  (cost=0.00..0.03 rows=1 width=4) (actual time=0.014..0.014 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on dirty_conversations  (cost=0.00..2.47 rows=98 width=4) (actual time=0.012..0.012 rows=0 loops=1)
+	        Filter: (marked_at <= now())
+	        Buffers: shared hit=1
+
+2026-12-07 20:44:35.302 UTC [1771] LOG:  duration: 0.011 ms  plan:
+	Query Text: select 1 from "dirty_conversations" where "dirty_conversations"."marked_at" <= now() limit $1
+	Query Parameters: $1 = '1'
+	Limit  (cost=0.00..0.03 rows=1 width=4) (actual time=0.009..0.010 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on dirty_conversations  (cost=0.00..2.47 rows=98 width=4) (actual time=0.008..0.008 rows=0 loops=1)
+	        Filter: (marked_at <= now())
+	        Buffers: shared hit=1
+
+2026-12-07 20:44:35.306 UTC [1771] LOG:  duration: 0.009 ms  plan:
+	Query Text: select 1 from "pricing_catalogs" where (("pricing_catalogs"."pending" = $1) or (("pricing_catalogs"."recompute_from" is not null))) limit $2
+	Query Parameters: $1 = 't', $2 = '1'
+	Limit  (cost=0.00..1.01 rows=1 width=4) (actual time=0.007..0.008 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on pricing_catalogs  (cost=0.00..1.01 rows=1 width=4) (actual time=0.006..0.006 rows=0 loops=1)
+	        Filter: (pending OR (recompute_from IS NOT NULL))
+	        Rows Removed by Filter: 1
+	        Buffers: shared hit=1

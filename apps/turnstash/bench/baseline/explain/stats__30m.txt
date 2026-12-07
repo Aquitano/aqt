@@ -1,0 +1,388 @@
+2026-12-07 20:44:28.303 UTC [613] LOG:  duration: 75.406 ms  plan:
+	Query Text: select "model_requests"."conversation_id", coalesce(sum("valuations"."cost_usd"), 0) from "model_requests" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $1)) where "model_requests"."conversation_id" in ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11) group by "model_requests"."conversation_id"
+	Query Parameters: $1 = 't', $2 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $3 = 'db396f1b-7edb-4126-ac39-c253c201ed67', $4 = '1aa1db32-efba-4a0f-b665-900c231a3688', $5 = 'd13174cc-8bc3-4190-9ab0-4e904e36945c', $6 = '359ca551-69a2-42d1-941e-f7282d29e8cd', $7 = 'be9de605-b756-4eba-a558-feaf1cd31c29', $8 = '29b3dcd2-65ce-4a1d-9b34-635dec0c9241', $9 = 'b729f2f6-f85b-4e38-a6af-511adee2ebfc', $10 = 'b828d9d7-07d1-4a57-aeb5-62c6924b7d3f', $11 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556'
+	Finalize GroupAggregate  (cost=9059.33..9165.63 rows=832 width=48) (actual time=67.726..75.381 rows=10 loops=1)
+	  Group Key: model_requests.conversation_id
+	  Buffers: shared hit=110859
+	  ->  Gather Merge  (cost=9059.33..9150.10 rows=685 width=48) (actual time=67.703..75.351 rows=19 loops=1)
+	        Workers Planned: 1
+	        Workers Launched: 1
+	        Buffers: shared hit=110859
+	        ->  Partial GroupAggregate  (cost=8059.32..8073.02 rows=685 width=48) (actual time=62.869..65.314 rows=10 loops=2)
+	              Group Key: model_requests.conversation_id
+	              Buffers: shared hit=110859
+	              ->  Sort  (cost=8059.32..8061.04 rows=685 width=23) (actual time=62.833..63.531 rows=13707 loops=2)
+	                    Sort Key: model_requests.conversation_id
+	                    Sort Method: quicksort  Memory: 1018kB
+	                    Buffers: shared hit=110859
+	                    Worker 0:  Sort Method: quicksort  Memory: 865kB
+	                    ->  Nested Loop Left Join  (cost=93.61..8027.06 rows=685 width=23) (actual time=1.162..59.985 rows=13707 loops=2)
+	                          Buffers: shared hit=110852
+	                          ->  Parallel Bitmap Heap Scan on model_requests  (cost=93.19..3036.80 rows=685 width=32) (actual time=1.121..4.108 rows=13707 loops=2)
+	                                Recheck Cond: (conversation_id = ANY (ARRAY[$2, $3, $4, $5, $6, $7, $8, $9, $10, $11]))
+	                                Heap Blocks: exact=495
+	                                Buffers: shared hit=1195
+	                                ->  Bitmap Index Scan on model_requests_identity  (cost=0.00..92.90 rows=1164 width=0) (actual time=2.066..2.067 rows=27546 loops=1)
+	                                      Index Cond: (conversation_id = ANY (ARRAY[$2, $3, $4, $5, $6, $7, $8, $9, $10, $11]))
+	                                      Buffers: shared hit=360
+	                          ->  Index Scan using valuations_request_catalog on valuations  (cost=0.42..7.28 rows=1 width=23) (actual time=0.004..0.004 rows=1 loops=27414)
+	                                Index Cond: (request_id = model_requests.id)
+	                                Filter: (active = $1)
+	                                Buffers: shared hit=109657
+
+2026-12-07 20:44:28.225 UTC [613] LOG:  duration: 3.919 ms  plan:
+	Query Text: select "conversation_machines"."machine_id", coalesce(sum(case when "valuations"."active" then "valuations"."cost_usd" else 0 end), 0), count(distinct "model_requests"."conversation_id") from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" inner join "conversation_machines" on "conversation_machines"."conversation_id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $1)) where "model_requests"."requested_at" >= $2 group by "conversation_machines"."machine_id"
+	Query Parameters: $1 = 't', $2 = '2026-12-07 19:55:52.545+00'
+	GroupAggregate  (cost=4944.36..4948.71 rows=1 width=56) (actual time=3.906..3.911 rows=1 loops=1)
+	  Group Key: conversation_machines.machine_id
+	  Buffers: shared hit=1879
+	  ->  Sort  (cost=4944.36..4945.45 rows=433 width=40) (actual time=3.678..3.843 rows=440 loops=1)
+	        Sort Key: conversation_machines.machine_id, model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 49kB
+	        Buffers: shared hit=1879
+	        ->  Nested Loop Left Join  (cost=155.33..4925.40 rows=433 width=40) (actual time=0.964..3.534 rows=440 loops=1)
+	              Buffers: shared hit=1879
+	              ->  Hash Join  (cost=154.91..1538.02 rows=433 width=48) (actual time=0.948..1.310 rows=440 loops=1)
+	                    Hash Cond: (conversations.id = conversation_machines.conversation_id)
+	                    Buffers: shared hit=119
+	                    ->  Hash Join  (cost=102.81..1479.92 rows=442 width=48) (actual time=0.553..0.825 rows=440 loops=1)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=106
+	                          ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=32) (actual time=0.042..0.176 rows=440 loops=1)
+	                                Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Heap Blocks: exact=55
+	                                Buffers: shared hit=59
+	                                ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.023..0.024 rows=515 loops=1)
+	                                      Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Buffers: shared hit=4
+	                          ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.503..0.504 rows=1738 loops=1)
+	                                Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                Buffers: shared hit=47
+	                                ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.006..0.252 rows=1738 loops=1)
+	                                      Buffers: shared hit=47
+	                    ->  Hash  (cost=30.38..30.38 rows=1738 width=32) (actual time=0.388..0.389 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 125kB
+	                          Buffers: shared hit=13
+	                          ->  Seq Scan on conversation_machines  (cost=0.00..30.38 rows=1738 width=32) (actual time=0.012..0.176 rows=1738 loops=1)
+	                                Buffers: shared hit=13
+	              ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.005..0.005 rows=1 loops=440)
+	                    Index Cond: (request_id = model_requests.id)
+	                    Buffers: shared hit=1760
+
+2026-12-07 20:44:28.219 UTC [1771] LOG:  duration: 3.765 ms  plan:
+	Query Text: select "model_id", "route", count(*), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced" group by "priced"."model_id", "priced"."route" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00'
+	Sort  (cost=4987.85..4988.75 rows=358 width=118) (actual time=3.745..3.750 rows=5 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=1866
+	  ->  GroupAggregate  (cost=4957.14..4972.66 rows=358 width=118) (actual time=3.600..3.740 rows=5 loops=1)
+	        Group Key: model_requests.model_id, model_requests.route
+	        Buffers: shared hit=1866
+	        ->  Sort  (cost=4957.14..4958.24 rows=442 width=74) (actual time=3.579..3.601 rows=440 loops=1)
+	              Sort Key: model_requests.model_id, model_requests.route
+	              Sort Method: quicksort  Memory: 55kB
+	              Buffers: shared hit=1866
+	              ->  Nested Loop Left Join  (cost=103.23..4937.72 rows=442 width=74) (actual time=0.685..3.412 rows=440 loops=1)
+	                    Buffers: shared hit=1866
+	                    ->  Hash Join  (cost=102.81..1479.92 rows=442 width=82) (actual time=0.655..1.029 rows=440 loops=1)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=106
+	                          ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=98) (actual time=0.060..0.255 rows=440 loops=1)
+	                                Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Heap Blocks: exact=55
+	                                Buffers: shared hit=59
+	                                ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.033..0.033 rows=515 loops=1)
+	                                      Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Buffers: shared hit=4
+	                          ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.583..0.584 rows=1738 loops=1)
+	                                Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                Buffers: shared hit=47
+	                                ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.010..0.336 rows=1738 loops=1)
+	                                      Buffers: shared hit=47
+	                    ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.005..0.005 rows=1 loops=440)
+	                          Index Cond: (request_id = model_requests.id)
+	                          Buffers: shared hit=1760
+
+2026-12-07 20:44:28.218 UTC [613] LOG:  duration: 3.444 ms  plan:
+	Query Text: select "project_key", max("priced"."project_path"), count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced" group by "priced"."project_key" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00'
+	Sort  (cost=4964.45..4964.50 rows=20 width=112) (actual time=3.429..3.433 rows=14 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 26kB
+	  Buffers: shared hit=1866
+	  ->  GroupAggregate  (cost=4957.14..4964.02 rows=20 width=112) (actual time=3.323..3.421 rows=14 loops=1)
+	        Group Key: (COALESCE(conversations.project_key, 'unknown'::text))
+	        Buffers: shared hit=1866
+	        ->  Sort  (cost=4957.14..4958.24 rows=442 width=79) (actual time=3.273..3.299 rows=440 loops=1)
+	              Sort Key: (COALESCE(conversations.project_key, 'unknown'::text)), model_requests.conversation_id
+	              Sort Method: quicksort  Memory: 58kB
+	              Buffers: shared hit=1866
+	              ->  Nested Loop Left Join  (cost=103.23..4937.72 rows=442 width=79) (actual time=0.792..3.045 rows=440 loops=1)
+	                    Buffers: shared hit=1866
+	                    ->  Hash Join  (cost=102.81..1479.92 rows=442 width=66) (actual time=0.784..1.068 rows=440 loops=1)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=106
+	                          ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=32) (actual time=0.070..0.224 rows=440 loops=1)
+	                                Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Heap Blocks: exact=55
+	                                Buffers: shared hit=59
+	                                ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.024..0.025 rows=515 loops=1)
+	                                      Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Buffers: shared hit=4
+	                          ->  Hash  (cost=64.76..64.76 rows=1776 width=50) (actual time=0.710..0.710 rows=1738 loops=1)
+	                                Buckets: 2048  Batches: 1  Memory Usage: 158kB
+	                                Buffers: shared hit=47
+	                                ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=50) (actual time=0.007..0.378 rows=1738 loops=1)
+	                                      Buffers: shared hit=47
+	                    ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.004..0.004 rows=1 loops=440)
+	                          Index Cond: (request_id = model_requests.id)
+	                          Buffers: shared hit=1760
+
+2026-12-07 20:44:28.213 UTC [613] LOG:  duration: 3.178 ms  plan:
+	Query Text: select "provider", count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced" group by "priced"."provider" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00'
+	Sort  (cost=4964.91..4964.91 rows=2 width=70) (actual time=3.167..3.170 rows=2 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=1866
+	  ->  GroupAggregate  (cost=4957.14..4964.90 rows=2 width=70) (actual time=3.124..3.163 rows=2 loops=1)
+	        Group Key: model_requests.provider
+	        Buffers: shared hit=1866
+	        ->  Sort  (cost=4957.14..4958.24 rows=442 width=38) (actual time=3.006..3.031 rows=440 loops=1)
+	              Sort Key: model_requests.provider, model_requests.conversation_id
+	              Sort Method: quicksort  Memory: 49kB
+	              Buffers: shared hit=1866
+	              ->  Nested Loop Left Join  (cost=103.23..4937.72 rows=442 width=38) (actual time=0.606..2.818 rows=440 loops=1)
+	                    Buffers: shared hit=1866
+	                    ->  Hash Join  (cost=102.81..1479.92 rows=442 width=46) (actual time=0.593..0.904 rows=440 loops=1)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=106
+	                          ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=46) (actual time=0.057..0.202 rows=440 loops=1)
+	                                Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Heap Blocks: exact=55
+	                                Buffers: shared hit=59
+	                                ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.034..0.035 rows=515 loops=1)
+	                                      Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Buffers: shared hit=4
+	                          ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.529..0.530 rows=1738 loops=1)
+	                                Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                Buffers: shared hit=47
+	                                ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.007..0.267 rows=1738 loops=1)
+	                                      Buffers: shared hit=47
+	                    ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.004..0.004 rows=1 loops=440)
+	                          Index Cond: (request_id = model_requests.id)
+	                          Buffers: shared hit=1760
+
+2026-12-07 20:44:28.213 UTC [612] LOG:  duration: 3.101 ms  plan:
+	Query Text: select count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), count(*) filter (where "priced"."unpriced"), sum("priced"."reasoning_tokens"), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced"
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00'
+	Aggregate  (cost=4969.30..4969.31 rows=1 width=96) (actual time=3.088..3.091 rows=1 loops=1)
+	  Buffers: shared hit=1866
+	  ->  Sort  (cost=4957.14..4958.24 rows=442 width=56) (actual time=2.939..2.974 rows=440 loops=1)
+	        Sort Key: model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 56kB
+	        Buffers: shared hit=1866
+	        ->  Nested Loop Left Join  (cost=103.23..4937.72 rows=442 width=56) (actual time=0.610..2.789 rows=440 loops=1)
+	              Buffers: shared hit=1866
+	              ->  Hash Join  (cost=102.81..1479.92 rows=442 width=56) (actual time=0.596..0.897 rows=440 loops=1)
+	                    Hash Cond: (model_requests.conversation_id = conversations.id)
+	                    Buffers: shared hit=106
+	                    ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=56) (actual time=0.069..0.204 rows=440 loops=1)
+	                          Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                          Heap Blocks: exact=55
+	                          Buffers: shared hit=59
+	                          ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.059..0.060 rows=515 loops=1)
+	                                Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Buffers: shared hit=4
+	                    ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.519..0.520 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                          Buffers: shared hit=47
+	                          ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.003..0.259 rows=1738 loops=1)
+	                                Buffers: shared hit=47
+	              ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=32) (actual time=0.004..0.004 rows=1 loops=440)
+	                    Index Cond: (request_id = model_requests.id)
+	                    Buffers: shared hit=1760
+
+2026-12-07 20:44:28.218 UTC [612] LOG:  duration: 3.097 ms  plan:
+	Query Text: select to_char("priced"."requested_at" at time zone $1, 'YYYY-MM-DD') as "date", count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $2) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $3)) where "model_requests"."requested_at" >= $4) "priced" group by "date" order by "date"
+	Query Parameters: $1 = 'Etc/UTC', $2 = 'unknown', $3 = 't', $4 = '2026-12-07 19:55:52.545+00'
+	GroupAggregate  (cost=4959.35..4978.13 rows=442 width=112) (actual time=3.084..3.087 rows=1 loops=1)
+	  Group Key: (to_char((model_requests.requested_at AT TIME ZONE 'Etc/UTC'::text), 'YYYY-MM-DD'::text))
+	  Buffers: shared hit=1866
+	  ->  Sort  (cost=4959.35..4960.45 rows=442 width=76) (actual time=2.935..2.961 rows=440 loops=1)
+	        Sort Key: (to_char((model_requests.requested_at AT TIME ZONE 'Etc/UTC'::text), 'YYYY-MM-DD'::text)), model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 56kB
+	        Buffers: shared hit=1866
+	        ->  Nested Loop Left Join  (cost=103.23..4939.93 rows=442 width=76) (actual time=0.551..2.722 rows=440 loops=1)
+	              Buffers: shared hit=1866
+	              ->  Hash Join  (cost=102.81..1479.92 rows=442 width=60) (actual time=0.474..0.741 rows=440 loops=1)
+	                    Hash Cond: (model_requests.conversation_id = conversations.id)
+	                    Buffers: shared hit=106
+	                    ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=60) (actual time=0.033..0.142 rows=440 loops=1)
+	                          Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                          Heap Blocks: exact=55
+	                          Buffers: shared hit=59
+	                          ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.022..0.023 rows=515 loops=1)
+	                                Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Buffers: shared hit=4
+	                    ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.434..0.435 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                          Buffers: shared hit=47
+	                          ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.003..0.194 rows=1738 loops=1)
+	                                Buffers: shared hit=47
+	              ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.003..0.003 rows=1 loops=440)
+	                    Index Cond: (request_id = model_requests.id)
+	                    Buffers: shared hit=1760
+
+2026-12-07 20:44:28.223 UTC [612] LOG:  duration: 2.930 ms  plan:
+	Query Text: select "conversation_id", coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced" group by "priced"."conversation_id" order by coalesce(sum("priced"."cost_usd"), 0) desc limit $4
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00', $4 = '10'
+	Limit  (cost=4973.99..4974.01 rows=10 width=48) (actual time=2.915..2.919 rows=10 loops=1)
+	  Buffers: shared hit=1945
+	  ->  Sort  (cost=4973.99..4974.96 rows=387 width=48) (actual time=2.913..2.916 rows=10 loops=1)
+	        Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	        Sort Method: quicksort  Memory: 26kB
+	        Buffers: shared hit=1945
+	        ->  GroupAggregate  (cost=1411.92..4965.63 rows=387 width=48) (actual time=0.344..2.897 rows=18 loops=1)
+	              Group Key: model_requests.conversation_id
+	              Buffers: shared hit=1945
+	              ->  Nested Loop Left Join  (cost=1411.92..4958.58 rows=442 width=24) (actual time=0.292..2.787 rows=440 loops=1)
+	                    Buffers: shared hit=1945
+	                    ->  Merge Join  (cost=1411.50..1500.78 rows=442 width=32) (actual time=0.282..0.745 rows=440 loops=1)
+	                          Merge Cond: (conversations.id = model_requests.conversation_id)
+	                          Buffers: shared hit=185
+	                          ->  Index Only Scan using conversations_pkey on conversations  (cost=0.28..78.91 rows=1776 width=16) (actual time=0.009..0.266 rows=1713 loops=1)
+	                                Heap Fetches: 146
+	                                Buffers: shared hit=126
+	                          ->  Sort  (cost=1411.22..1412.33 rows=442 width=32) (actual time=0.243..0.285 rows=440 loops=1)
+	                                Sort Key: model_requests.conversation_id
+	                                Sort Method: quicksort  Memory: 45kB
+	                                Buffers: shared hit=59
+	                                ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=32) (actual time=0.045..0.169 rows=440 loops=1)
+	                                      Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Heap Blocks: exact=55
+	                                      Buffers: shared hit=59
+	                                      ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.025..0.026 rows=515 loops=1)
+	                                            Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                            Buffers: shared hit=4
+	                    ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.004..0.004 rows=1 loops=440)
+	                          Index Cond: (request_id = model_requests.id)
+	                          Buffers: shared hit=1760
+
+2026-12-07 20:44:28.218 UTC [658] LOG:  duration: 2.568 ms  plan:
+	Query Text: select "model_id", "project_key", coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2)) where "model_requests"."requested_at" >= $3) "priced" group by "priced"."model_id", "priced"."project_key" order by coalesce(sum("priced"."cost_usd"), 0) desc limit $4
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '2026-12-07 19:55:52.545+00', $4 = '40'
+	Limit  (cost=4965.97..4966.07 rows=40 width=78) (actual time=2.549..2.556 rows=31 loops=1)
+	  Buffers: shared hit=1866
+	  ->  Sort  (cost=4965.97..4966.22 rows=100 width=78) (actual time=2.548..2.552 rows=31 loops=1)
+	        Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	        Sort Method: quicksort  Memory: 27kB
+	        Buffers: shared hit=1866
+	        ->  GroupAggregate  (cost=4957.14..4962.81 rows=100 width=78) (actual time=2.418..2.533 rows=31 loops=1)
+	              Group Key: model_requests.model_id, (COALESCE(conversations.project_key, 'unknown'::text))
+	              Buffers: shared hit=1866
+	              ->  Sort  (cost=4957.14..4958.24 rows=442 width=54) (actual time=2.402..2.426 rows=440 loops=1)
+	                    Sort Key: model_requests.model_id, (COALESCE(conversations.project_key, 'unknown'::text))
+	                    Sort Method: quicksort  Memory: 48kB
+	                    Buffers: shared hit=1866
+	                    ->  Nested Loop Left Join  (cost=103.23..4937.72 rows=442 width=54) (actual time=0.544..2.151 rows=440 loops=1)
+	                          Buffers: shared hit=1866
+	                          ->  Hash Join  (cost=102.81..1479.92 rows=442 width=41) (actual time=0.533..0.773 rows=440 loops=1)
+	                                Hash Cond: (model_requests.conversation_id = conversations.id)
+	                                Buffers: shared hit=106
+	                                ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=46) (actual time=0.038..0.140 rows=440 loops=1)
+	                                      Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                      Heap Blocks: exact=55
+	                                      Buffers: shared hit=59
+	                                      ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.023..0.024 rows=515 loops=1)
+	                                            Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                            Buffers: shared hit=4
+	                                ->  Hash  (cost=64.76..64.76 rows=1776 width=27) (actual time=0.489..0.490 rows=1738 loops=1)
+	                                      Buckets: 2048  Batches: 1  Memory Usage: 118kB
+	                                      Buffers: shared hit=47
+	                                      ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=27) (actual time=0.005..0.250 rows=1738 loops=1)
+	                                            Buffers: shared hit=47
+	                          ->  Index Scan using valuations_active_cost on valuations  (cost=0.42..7.81 rows=1 width=24) (actual time=0.003..0.003 rows=1 loops=440)
+	                                Index Cond: (request_id = model_requests.id)
+	                                Buffers: shared hit=1760
+
+2026-12-07 20:44:28.213 UTC [658] LOG:  duration: 1.884 ms  plan:
+	Query Text: select count(*) from "messages" where (("messages"."conversation_id" in (select "model_requests"."conversation_id" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" where "model_requests"."requested_at" >= $1)) and ("messages"."created_at" >= $2))
+	Query Parameters: $1 = '2026-12-07 19:55:52.545+00', $2 = '2026-12-07 19:55:52.545+00'
+	Aggregate  (cost=5284.54..5284.55 rows=1 width=8) (actual time=1.874..1.878 rows=1 loops=1)
+	  Buffers: shared hit=253
+	  ->  Hash Semi Join  (cost=1514.16..5283.87 rows=266 width=0) (actual time=1.076..1.748 rows=982 loops=1)
+	        Hash Cond: (messages.conversation_id = conversations.id)
+	        Buffers: shared hit=253
+	        ->  Bitmap Heap Scan on messages  (cost=28.71..3792.66 rows=1070 width=16) (actual time=0.196..0.623 rows=982 loops=1)
+	              Recheck Cond: (created_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	              Heap Blocks: exact=142
+	              Buffers: shared hit=147
+	              ->  Bitmap Index Scan on messages_created  (cost=0.00..28.45 rows=1070 width=0) (actual time=0.176..0.177 rows=982 loops=1)
+	                    Index Cond: (created_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                    Buffers: shared hit=5
+	        ->  Hash  (cost=1479.92..1479.92 rows=442 width=32) (actual time=0.869..0.872 rows=440 loops=1)
+	              Buckets: 1024  Batches: 1  Memory Usage: 36kB
+	              Buffers: shared hit=106
+	              ->  Hash Join  (cost=102.81..1479.92 rows=442 width=32) (actual time=0.493..0.699 rows=440 loops=1)
+	                    Hash Cond: (model_requests.conversation_id = conversations.id)
+	                    Buffers: shared hit=106
+	                    ->  Bitmap Heap Scan on model_requests  (cost=15.85..1391.80 rows=442 width=16) (actual time=0.037..0.144 rows=440 loops=1)
+	                          Recheck Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                          Heap Blocks: exact=55
+	                          Buffers: shared hit=59
+	                          ->  Bitmap Index Scan on model_requests_time  (cost=0.00..15.73 rows=442 width=0) (actual time=0.024..0.024 rows=515 loops=1)
+	                                Index Cond: (requested_at >= '2026-12-07 19:55:52.545+00'::timestamp with time zone)
+	                                Buffers: shared hit=4
+	                    ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.449..0.450 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                          Buffers: shared hit=47
+	                          ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.007..0.228 rows=1738 loops=1)
+	                                Buffers: shared hit=47
+
+2026-12-07 20:44:28.227 UTC [613] LOG:  duration: 0.078 ms  plan:
+	Query Text: select "id", "provider", "conversation_key", "parent_id", "parent_key", "title", "project_path", "project_key", "git_branch", "client_version", "started_at", "ended_at", "message_count", "request_count", "parser_version", "normalized_at" from "conversations" where "conversations"."id" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	Query Parameters: $1 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $2 = 'db396f1b-7edb-4126-ac39-c253c201ed67', $3 = '1aa1db32-efba-4a0f-b665-900c231a3688', $4 = 'd13174cc-8bc3-4190-9ab0-4e904e36945c', $5 = '359ca551-69a2-42d1-941e-f7282d29e8cd', $6 = 'be9de605-b756-4eba-a558-feaf1cd31c29', $7 = '29b3dcd2-65ce-4a1d-9b34-635dec0c9241', $8 = 'b729f2f6-f85b-4e38-a6af-511adee2ebfc', $9 = 'b828d9d7-07d1-4a57-aeb5-62c6924b7d3f', $10 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556'
+	Bitmap Heap Scan on conversations  (cost=17.17..43.41 rows=10 width=228) (actual time=0.049..0.064 rows=10 loops=1)
+	  Recheck Cond: (id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	  Heap Blocks: exact=8
+	  Buffers: shared hit=18
+	  ->  Bitmap Index Scan on conversations_pkey  (cost=0.00..17.17 rows=10 width=0) (actual time=0.040..0.040 rows=10 loops=1)
+	        Index Cond: (id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	        Buffers: shared hit=10
+
+2026-12-07 20:44:28.304 UTC [613] LOG:  duration: 0.058 ms  plan:
+	Query Text: select "conversation_id", "machine_id" from "conversation_machines" where "conversation_machines"."conversation_id" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	Query Parameters: $1 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $2 = 'db396f1b-7edb-4126-ac39-c253c201ed67', $3 = '1aa1db32-efba-4a0f-b665-900c231a3688', $4 = 'd13174cc-8bc3-4190-9ab0-4e904e36945c', $5 = '359ca551-69a2-42d1-941e-f7282d29e8cd', $6 = 'be9de605-b756-4eba-a558-feaf1cd31c29', $7 = '29b3dcd2-65ce-4a1d-9b34-635dec0c9241', $8 = 'b729f2f6-f85b-4e38-a6af-511adee2ebfc', $9 = 'b828d9d7-07d1-4a57-aeb5-62c6924b7d3f', $10 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556'
+	Index Only Scan using conversation_machines_pkey on conversation_machines  (cost=0.28..25.86 rows=10 width=32) (actual time=0.030..0.054 rows=10 loops=1)
+	  Index Cond: (conversation_id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	  Heap Fetches: 0
+	  Buffers: shared hit=15
+
+2026-12-07 20:44:28.219 UTC [613] LOG:  duration: 0.034 ms  plan:
+	Query Text: select "id", "name", "os", "arch", "token_hash", "agent_version", "enrolled_at", "last_seen_at" from "machines" order by "machines"."name"
+	Sort  (cost=2.02..2.02 rows=1 width=119) (actual time=0.027..0.028 rows=1 loops=1)
+	  Sort Key: name
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=2
+	  ->  Seq Scan on machines  (cost=0.00..2.01 rows=1 width=119) (actual time=0.017..0.017 rows=1 loops=1)
+	        Buffers: shared hit=2
+
+2026-12-07 20:44:28.212 UTC [1771] LOG:  duration: 0.031 ms  plan:
+	Query Text: select min("requested_at") from "model_requests"
+	Result  (cost=0.46..0.47 rows=1 width=8) (actual time=0.028..0.028 rows=1 loops=1)
+	  Buffers: shared hit=4
+	  InitPlan 1
+	    ->  Limit  (cost=0.42..0.46 rows=1 width=8) (actual time=0.025..0.025 rows=1 loops=1)
+	          Buffers: shared hit=4
+	          ->  Index Only Scan using model_requests_time on model_requests  (cost=0.42..6760.35 rows=188304 width=8) (actual time=0.023..0.024 rows=1 loops=1)
+	                Heap Fetches: 0
+	                Buffers: shared hit=4
+
+2026-12-07 20:44:28.306 UTC [613] LOG:  duration: 0.025 ms  plan:
+	Query Text: select "provider", "name", "monthly_price", "currency", "started_on", "ended_on" from "subscription_plans" order by "subscription_plans"."started_on"
+	Sort  (cost=0.01..0.02 rows=1 width=120) (actual time=0.020..0.021 rows=0 loops=1)
+	  Sort Key: started_on
+	  Sort Method: quicksort  Memory: 25kB
+	  ->  Seq Scan on subscription_plans  (cost=0.00..0.00 rows=1 width=120) (actual time=0.012..0.012 rows=0 loops=1)

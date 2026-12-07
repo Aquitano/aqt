@@ -1,0 +1,433 @@
+2026-12-07 20:44:42.374 UTC [612] LOG:  duration: 2539.890 ms  plan:
+	Query Text: select count(*) from "messages" where "messages"."conversation_id" in (select "model_requests"."conversation_id" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id")
+	Finalize Aggregate  (cost=24060.87..24060.88 rows=1 width=8) (actual time=2534.259..2539.880 rows=1 loops=1)
+	  Buffers: shared hit=2274617 read=4102
+	  ->  Gather  (cost=24060.45..24060.86 rows=4 width=8) (actual time=2534.236..2539.871 rows=5 loops=1)
+	        Workers Planned: 4
+	        Workers Launched: 4
+	        Buffers: shared hit=2274617 read=4102
+	        ->  Partial Aggregate  (cost=23060.45..23060.46 rows=1 width=8) (actual time=2522.203..2522.207 rows=1 loops=5)
+	              Buffers: shared hit=2274617 read=4102
+	              ->  Nested Loop Semi Join  (cost=1.15..22784.00 rows=110580 width=0) (actual time=0.584..2507.196 rows=88659 loops=5)
+	                    Buffers: shared hit=2274617 read=4102
+	                    ->  Parallel Index Only Scan using messages_order on messages  (cost=0.42..17993.81 rows=110580 width=16) (actual time=0.065..676.488 rows=88659 loops=5)
+	                          Heap Fetches: 392
+	                          Buffers: shared hit=1889 read=3639
+	                    ->  Hash Join  (cost=0.73..3.08 rows=1 width=32) (actual time=0.019..0.019 rows=1 loops=443294)
+	                          Hash Cond: (model_requests.conversation_id = conversations.id)
+	                          Buffers: shared hit=2272728 read=463
+	                          ->  Index Only Scan using model_requests_identity on model_requests  (cost=0.42..2.47 rows=116 width=16) (actual time=0.010..0.010 rows=1 loops=443294)
+	                                Index Cond: (conversation_id = messages.conversation_id)
+	                                Heap Fetches: 4712
+	                                Buffers: shared hit=1334140 read=463
+	                          ->  Hash  (cost=0.30..0.30 rows=1 width=16) (actual time=0.005..0.005 rows=1 loops=443294)
+	                                Buckets: 1024  Batches: 1  Memory Usage: 9kB
+	                                Buffers: shared hit=938456
+	                                ->  Index Only Scan using conversations_pkey on conversations  (cost=0.28..0.30 rows=1 width=16) (actual time=0.004..0.004 rows=1 loops=443294)
+	                                      Index Cond: (id = messages.conversation_id)
+	                                      Heap Fetches: 51859
+	                                      Buffers: shared hit=938456
+
+2026-12-07 20:44:41.913 UTC [613] LOG:  duration: 1293.422 ms  plan:
+	Query Text: select to_char("priced"."requested_at" at time zone $1, 'YYYY-MM-DD') as "date", count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $2) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $3))) "priced" group by "date" order by "date"
+	Query Parameters: $1 = 'Etc/UTC', $2 = 'unknown', $3 = 't'
+	GroupAggregate  (cost=38296.38..45732.88 rows=155686 width=112) (actual time=1228.420..1292.363 rows=181 loops=1)
+	  Group Key: (to_char((model_requests.requested_at AT TIME ZONE 'Etc/UTC'::text), 'YYYY-MM-DD'::text))
+	  Buffers: shared hit=13687
+	  ->  Sort  (cost=38296.38..38767.58 rows=188480 width=76) (actual time=1228.367..1244.505 rows=188472 loops=1)
+	        Sort Key: (to_char((model_requests.requested_at AT TIME ZONE 'Etc/UTC'::text), 'YYYY-MM-DD'::text)), model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 19628kB
+	        Buffers: shared hit=13687
+	        ->  Hash Join  (cost=10472.80..21781.71 rows=188480 width=76) (actual time=360.526..913.375 rows=188472 loops=1)
+	              Hash Cond: (model_requests.conversation_id = conversations.id)
+	              Buffers: shared hit=13687
+	              ->  Hash Right Join  (cost=10385.84..20256.41 rows=188480 width=52) (actual time=360.011..642.551 rows=188472 loops=1)
+	                    Hash Cond: (valuations.request_id = model_requests.id)
+	                    Buffers: shared hit=13640
+	                    ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=24) (actual time=0.014..103.742 rows=188472 loops=1)
+	                          Filter: active
+	                          Buffers: shared hit=7491
+	                    ->  Hash  (cost=8032.04..8032.04 rows=188304 width=60) (actual time=359.017..359.019 rows=188472 loops=1)
+	                          Buckets: 262144  Batches: 1  Memory Usage: 18982kB
+	                          Buffers: shared hit=6149
+	                          ->  Seq Scan on model_requests  (cost=0.00..8032.04 rows=188304 width=60) (actual time=0.017..121.776 rows=188472 loops=1)
+	                                Buffers: shared hit=6149
+	              ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.489..0.490 rows=1738 loops=1)
+	                    Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                    Buffers: shared hit=47
+	                    ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.012..0.262 rows=1738 loops=1)
+	                          Buffers: shared hit=47
+
+2026-12-07 20:44:41.555 UTC [1771] LOG:  duration: 1179.774 ms  plan:
+	Query Text: select "project_key", max("priced"."project_path"), count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced" group by "priced"."project_key" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't'
+	Sort  (cost=40181.86..40181.91 rows=20 width=112) (actual time=1179.749..1179.757 rows=20 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 26kB
+	  Buffers: shared hit=13687
+	  ->  GroupAggregate  (cost=37353.98..40181.43 rows=20 width=112) (actual time=1108.794..1179.672 rows=20 loops=1)
+	        Group Key: (COALESCE(conversations.project_key, 'unknown'::text))
+	        Buffers: shared hit=13687
+	        ->  Sort  (cost=37353.98..37825.18 rows=188480 width=79) (actual time=1101.474..1122.118 rows=188472 loops=1)
+	              Sort Key: (COALESCE(conversations.project_key, 'unknown'::text)), model_requests.conversation_id
+	              Sort Method: quicksort  Memory: 20826kB
+	              Buffers: shared hit=13687
+	              ->  Hash Join  (cost=10472.80..20839.31 rows=188480 width=79) (actual time=137.359..724.664 rows=188472 loops=1)
+	                    Hash Cond: (model_requests.conversation_id = conversations.id)
+	                    Buffers: shared hit=13687
+	                    ->  Hash Right Join  (cost=10385.84..20256.41 rows=188480 width=24) (actual time=136.592..558.483 rows=188472 loops=1)
+	                          Hash Cond: (valuations.request_id = model_requests.id)
+	                          Buffers: shared hit=13640
+	                          ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=24) (actual time=0.019..186.181 rows=188472 loops=1)
+	                                Filter: active
+	                                Buffers: shared hit=7491
+	                          ->  Hash  (cost=8032.04..8032.04 rows=188304 width=32) (actual time=136.457..136.459 rows=188472 loops=1)
+	                                Buckets: 262144  Batches: 1  Memory Usage: 13828kB
+	                                Buffers: shared hit=6149
+	                                ->  Seq Scan on model_requests  (cost=0.00..8032.04 rows=188304 width=32) (actual time=0.010..44.118 rows=188472 loops=1)
+	                                      Buffers: shared hit=6149
+	                    ->  Hash  (cost=64.76..64.76 rows=1776 width=50) (actual time=0.758..0.759 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 158kB
+	                          Buffers: shared hit=47
+	                          ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=50) (actual time=0.009..0.404 rows=1738 loops=1)
+	                                Buffers: shared hit=47
+
+2026-12-07 20:44:40.875 UTC [658] LOG:  duration: 1050.350 ms  plan:
+	Query Text: select count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), count(*) filter (where "priced"."unpriced"), sum("priced"."reasoning_tokens"), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced"
+	Query Parameters: $1 = 'unknown', $2 = 't'
+	Aggregate  (cost=42537.18..42537.19 rows=1 width=96) (actual time=1050.320..1050.328 rows=1 loops=1)
+	  Buffers: shared hit=13687
+	  ->  Sort  (cost=37353.98..37825.18 rows=188480 width=56) (actual time=925.539..964.186 rows=188472 loops=1)
+	        Sort Key: model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 19628kB
+	        Buffers: shared hit=13687
+	        ->  Hash Join  (cost=10472.80..20839.31 rows=188480 width=56) (actual time=212.467..644.182 rows=188472 loops=1)
+	              Hash Cond: (model_requests.conversation_id = conversations.id)
+	              Buffers: shared hit=13687
+	              ->  Hash Right Join  (cost=10385.84..20256.41 rows=188480 width=56) (actual time=211.950..574.799 rows=188472 loops=1)
+	                    Hash Cond: (valuations.request_id = model_requests.id)
+	                    Buffers: shared hit=13640
+	                    ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=32) (actual time=0.020..105.835 rows=188472 loops=1)
+	                          Filter: active
+	                          Buffers: shared hit=7491
+	                    ->  Hash  (cost=8032.04..8032.04 rows=188304 width=56) (actual time=210.980..210.982 rows=188472 loops=1)
+	                          Buckets: 262144  Batches: 1  Memory Usage: 18245kB
+	                          Buffers: shared hit=6149
+	                          ->  Seq Scan on model_requests  (cost=0.00..8032.04 rows=188304 width=56) (actual time=0.020..79.143 rows=188472 loops=1)
+	                                Buffers: shared hit=6149
+	              ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.507..0.508 rows=1738 loops=1)
+	                    Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                    Buffers: shared hit=47
+	                    ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.039..0.296 rows=1738 loops=1)
+	                          Buffers: shared hit=47
+
+2026-12-07 20:44:40.613 UTC [613] LOG:  duration: 775.177 ms  plan:
+	Query Text: select "provider", count(*), count(distinct "priced"."conversation_id"), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced" group by "priced"."provider" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't'
+	Sort  (cost=40652.41..40652.42 rows=2 width=70) (actual time=775.153..775.161 rows=2 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=13687
+	  ->  GroupAggregate  (cost=37353.98..40652.40 rows=2 width=70) (actual time=745.461..775.142 rows=2 loops=1)
+	        Group Key: model_requests.provider
+	        Buffers: shared hit=13687
+	        ->  Sort  (cost=37353.98..37825.18 rows=188480 width=38) (actual time=701.764..722.493 rows=188472 loops=1)
+	              Sort Key: model_requests.provider, model_requests.conversation_id
+	              Sort Method: quicksort  Memory: 16452kB
+	              Buffers: shared hit=13687
+	              ->  Hash Join  (cost=10472.80..20839.31 rows=188480 width=38) (actual time=212.557..434.121 rows=188472 loops=1)
+	                    Hash Cond: (model_requests.conversation_id = conversations.id)
+	                    Buffers: shared hit=13687
+	                    ->  Hash Right Join  (cost=10385.84..20256.41 rows=188480 width=38) (actual time=211.914..395.021 rows=188472 loops=1)
+	                          Hash Cond: (valuations.request_id = model_requests.id)
+	                          Buffers: shared hit=13640
+	                          ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=24) (actual time=0.017..62.149 rows=188472 loops=1)
+	                                Filter: active
+	                                Buffers: shared hit=7491
+	                          ->  Hash  (cost=8032.04..8032.04 rows=188304 width=46) (actual time=211.775..211.777 rows=188472 loops=1)
+	                                Buckets: 262144  Batches: 1  Memory Usage: 16773kB
+	                                Buffers: shared hit=6149
+	                                ->  Seq Scan on model_requests  (cost=0.00..8032.04 rows=188304 width=46) (actual time=0.015..103.896 rows=188472 loops=1)
+	                                      Buffers: shared hit=6149
+	                    ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.629..0.631 rows=1738 loops=1)
+	                          Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                          Buffers: shared hit=47
+	                          ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.017..0.364 rows=1738 loops=1)
+	                                Buffers: shared hit=47
+
+2026-12-07 20:44:42.195 UTC [658] LOG:  duration: 682.493 ms  plan:
+	Query Text: select "conversation_machines"."machine_id", coalesce(sum(case when "valuations"."active" then "valuations"."cost_usd" else 0 end), 0), count(distinct "model_requests"."conversation_id") from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" inner join "conversation_machines" on "conversation_machines"."conversation_id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $1)) group by "conversation_machines"."machine_id"
+	Query Parameters: $1 = 't'
+	GroupAggregate  (cost=39083.84..40928.32 rows=1 width=56) (actual time=682.474..682.482 rows=1 loops=1)
+	  Group Key: conversation_machines.machine_id
+	  Buffers: shared hit=13700
+	  ->  Sort  (cost=39083.84..39544.95 rows=184447 width=40) (actual time=628.966..647.436 rows=188472 loops=1)
+	        Sort Key: conversation_machines.machine_id, model_requests.conversation_id
+	        Sort Method: quicksort  Memory: 16683kB
+	        Buffers: shared hit=13700
+	        ->  Hash Join  (cost=10529.48..22951.32 rows=184447 width=40) (actual time=96.956..392.375 rows=188472 loops=1)
+	              Hash Cond: (model_requests.conversation_id = conversations.id)
+	              Buffers: shared hit=13700
+	              ->  Hash Right Join  (cost=10385.84..20256.41 rows=188480 width=24) (actual time=95.541..329.282 rows=188472 loops=1)
+	                    Hash Cond: (valuations.request_id = model_requests.id)
+	                    Buffers: shared hit=13640
+	                    ->  Seq Scan on valuations  (cost=0.00..9375.80 rows=188480 width=24) (actual time=0.015..93.243 rows=188472 loops=1)
+	                          Filter: active
+	                          Buffers: shared hit=7491
+	                    ->  Hash  (cost=8032.04..8032.04 rows=188304 width=32) (actual time=94.566..94.567 rows=188472 loops=1)
+	                          Buckets: 262144  Batches: 1  Memory Usage: 13828kB
+	                          Buffers: shared hit=6149
+	                          ->  Seq Scan on model_requests  (cost=0.00..8032.04 rows=188304 width=32) (actual time=0.020..29.443 rows=188472 loops=1)
+	                                Buffers: shared hit=6149
+	              ->  Hash  (cost=121.91..121.91 rows=1738 width=48) (actual time=1.407..1.409 rows=1738 loops=1)
+	                    Buckets: 2048  Batches: 1  Memory Usage: 152kB
+	                    Buffers: shared hit=60
+	                    ->  Hash Join  (cost=86.96..121.91 rows=1738 width=48) (actual time=0.558..1.137 rows=1738 loops=1)
+	                          Hash Cond: (conversation_machines.conversation_id = conversations.id)
+	                          Buffers: shared hit=60
+	                          ->  Seq Scan on conversation_machines  (cost=0.00..30.38 rows=1738 width=32) (actual time=0.011..0.132 rows=1738 loops=1)
+	                                Buffers: shared hit=13
+	                          ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=0.540..0.541 rows=1738 loops=1)
+	                                Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                Buffers: shared hit=47
+	                                ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.006..0.309 rows=1738 loops=1)
+	                                      Buffers: shared hit=47
+
+2026-12-07 20:44:40.364 UTC [1771] LOG:  duration: 525.348 ms  plan:
+	Query Text: select "model_id", "route", count(*), coalesce(sum("priced"."cost_usd"), 0), sum("priced"."input_tokens"), sum("priced"."cache_read_tokens"), sum("priced"."cache_write_tokens"), sum("priced"."output_tokens") from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced" group by "priced"."model_id", "priced"."route" order by coalesce(sum("priced"."cost_usd"), 0) desc
+	Query Parameters: $1 = 'unknown', $2 = 't'
+	Sort  (cost=19860.45..19862.95 rows=1000 width=118) (actual time=471.806..525.331 rows=5 loops=1)
+	  Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=13825
+	  ->  Finalize GroupAggregate  (cost=19519.78..19810.63 rows=1000 width=118) (actual time=471.785..525.320 rows=5 loops=1)
+	        Group Key: model_requests.model_id, model_requests.route
+	        Buffers: shared hit=13825
+	        ->  Gather Merge  (cost=19519.78..19753.13 rows=2000 width=118) (actual time=471.757..525.290 rows=15 loops=1)
+	              Workers Planned: 2
+	              Workers Launched: 2
+	              Buffers: shared hit=13825
+	              ->  Sort  (cost=18519.75..18522.25 rows=1000 width=118) (actual time=407.677..407.684 rows=5 loops=3)
+	                    Sort Key: model_requests.model_id, model_requests.route
+	                    Sort Method: quicksort  Memory: 25kB
+	                    Buffers: shared hit=13825
+	                    Worker 0:  Sort Method: quicksort  Memory: 25kB
+	                    Worker 1:  Sort Method: quicksort  Memory: 25kB
+	                    ->  Partial HashAggregate  (cost=18457.42..18469.92 rows=1000 width=118) (actual time=407.613..407.627 rows=5 loops=3)
+	                          Group Key: model_requests.model_id, model_requests.route
+	                          Batches: 1  Memory Usage: 73kB
+	                          Buffers: shared hit=13809
+	                          Worker 0:  Batches: 1  Memory Usage: 73kB
+	                          Worker 1:  Batches: 1  Memory Usage: 73kB
+	                          ->  Hash Join  (cost=8001.31..16690.43 rows=78533 width=74) (actual time=143.978..368.406 rows=62824 loops=3)
+	                                Hash Cond: (model_requests.conversation_id = conversations.id)
+	                                Buffers: shared hit=13809
+	                                ->  Parallel Hash Right Join  (cost=7914.35..16396.83 rows=78533 width=90) (actual time=142.447..339.887 rows=62824 loops=3)
+	                                      Hash Cond: (valuations.request_id = model_requests.id)
+	                                      Buffers: shared hit=13640
+	                                      ->  Parallel Seq Scan on valuations  (cost=0.00..8276.33 rows=78533 width=24) (actual time=0.023..87.681 rows=62824 loops=3)
+	                                            Filter: active
+	                                            Buffers: shared hit=7491
+	                                      ->  Parallel Hash  (cost=6933.60..6933.60 rows=78460 width=98) (actual time=140.928..140.929 rows=62824 loops=3)
+	                                            Buckets: 262144  Batches: 1  Memory Usage: 22592kB
+	                                            Buffers: shared hit=6149
+	                                            ->  Parallel Seq Scan on model_requests  (cost=0.00..6933.60 rows=78460 width=98) (actual time=0.015..50.550 rows=62824 loops=3)
+	                                                  Buffers: shared hit=6149
+	                                ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=1.475..1.476 rows=1738 loops=3)
+	                                      Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                      Buffers: shared hit=141
+	                                      ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.032..1.196 rows=1738 loops=3)
+	                                            Buffers: shared hit=141
+
+2026-12-07 20:44:41.508 UTC [658] LOG:  duration: 307.529 ms  plan:
+	Query Text: select "conversation_id", coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced" group by "priced"."conversation_id" order by coalesce(sum("priced"."cost_usd"), 0) desc limit $3
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '10'
+	Limit  (cost=18646.60..18646.63 rows=10 width=48) (actual time=292.772..307.514 rows=10 loops=1)
+	  Buffers: shared hit=13801
+	  ->  Sort  (cost=18646.60..18650.65 rows=1618 width=48) (actual time=292.770..307.510 rows=10 loops=1)
+	        Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	        Sort Method: top-N heapsort  Memory: 26kB
+	        Buffers: shared hit=13801
+	        ->  Finalize GroupAggregate  (cost=18189.58..18611.64 rows=1618 width=48) (actual time=290.446..307.196 rows=1738 loops=1)
+	              Group Key: model_requests.conversation_id
+	              Buffers: shared hit=13801
+	              ->  Gather Merge  (cost=18189.58..18567.14 rows=3236 width=48) (actual time=290.429..305.844 rows=2745 loops=1)
+	                    Workers Planned: 2
+	                    Workers Launched: 2
+	                    Buffers: shared hit=13801
+	                    ->  Sort  (cost=17189.56..17193.61 rows=1618 width=48) (actual time=267.101..267.241 rows=915 loops=3)
+	                          Sort Key: model_requests.conversation_id
+	                          Sort Method: quicksort  Memory: 175kB
+	                          Buffers: shared hit=13801
+	                          Worker 0:  Sort Method: quicksort  Memory: 101kB
+	                          Worker 1:  Sort Method: quicksort  Memory: 100kB
+	                          ->  Partial HashAggregate  (cost=17083.10..17103.32 rows=1618 width=48) (actual time=266.247..266.769 rows=915 loops=3)
+	                                Group Key: model_requests.conversation_id
+	                                Batches: 1  Memory Usage: 577kB
+	                                Buffers: shared hit=13787
+	                                Worker 0:  Batches: 1  Memory Usage: 577kB
+	                                Worker 1:  Batches: 1  Memory Usage: 577kB
+	                                ->  Hash Join  (cost=8001.31..16690.43 rows=78533 width=24) (actual time=122.179..240.203 rows=62824 loops=3)
+	                                      Hash Cond: (model_requests.conversation_id = conversations.id)
+	                                      Buffers: shared hit=13787
+	                                      ->  Parallel Hash Right Join  (cost=7914.35..16396.83 rows=78533 width=24) (actual time=115.924..208.077 rows=62824 loops=3)
+	                                            Hash Cond: (valuations.request_id = model_requests.id)
+	                                            Buffers: shared hit=13640
+	                                            ->  Parallel Seq Scan on valuations  (cost=0.00..8276.33 rows=78533 width=24) (actual time=0.017..45.676 rows=62824 loops=3)
+	                                                  Filter: active
+	                                                  Buffers: shared hit=7491
+	                                            ->  Parallel Hash  (cost=6933.60..6933.60 rows=78460 width=32) (actual time=112.366..112.368 rows=62824 loops=3)
+	                                                  Buckets: 262144  Batches: 1  Memory Usage: 13888kB
+	                                                  Buffers: shared hit=6149
+	                                                  ->  Parallel Seq Scan on model_requests  (cost=0.00..6933.60 rows=78460 width=32) (actual time=0.027..32.969 rows=62824 loops=3)
+	                                                        Buffers: shared hit=6149
+	                                      ->  Hash  (cost=64.76..64.76 rows=1776 width=16) (actual time=6.220..6.221 rows=1738 loops=3)
+	                                            Buckets: 2048  Batches: 1  Memory Usage: 98kB
+	                                            Buffers: shared hit=141
+	                                            ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=16) (actual time=0.034..5.892 rows=1738 loops=3)
+	                                                  Buffers: shared hit=141
+
+2026-12-07 20:44:41.192 UTC [658] LOG:  duration: 307.286 ms  plan:
+	Query Text: select "model_id", "project_key", coalesce(sum("priced"."cost_usd"), 0) from (select "model_requests"."conversation_id", "model_requests"."provider", "model_requests"."model_id", "model_requests"."route", "model_requests"."requested_at", "model_requests"."input_tokens", "model_requests"."cache_read_tokens", "model_requests"."cache_write_tokens" + "model_requests"."cache_write_1h_tokens" as "cache_write_tokens", "model_requests"."output_tokens", "model_requests"."reasoning_tokens", coalesce("conversations"."project_key", $1) as "project_key", "conversations"."project_path", case when "valuations"."active" then "valuations"."cost_usd" else 0 end as "cost_usd", "valuations"."id" is null or "valuations"."cost_usd" is null as "unpriced" from "model_requests" inner join "conversations" on "conversations"."id" = "model_requests"."conversation_id" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $2))) "priced" group by "priced"."model_id", "priced"."project_key" order by coalesce(sum("priced"."cost_usd"), 0) desc limit $3
+	Query Parameters: $1 = 'unknown', $2 = 't', $3 = '40'
+	Limit  (cost=18313.77..18313.87 rows=40 width=78) (actual time=275.997..307.260 rows=40 loops=1)
+	  Buffers: shared hit=13825
+	  ->  Sort  (cost=18313.77..18314.02 rows=100 width=78) (actual time=275.995..307.254 rows=40 loops=1)
+	        Sort Key: (COALESCE(sum(CASE WHEN valuations.active THEN valuations.cost_usd ELSE '0'::numeric END), '0'::numeric)) DESC
+	        Sort Method: top-N heapsort  Memory: 29kB
+	        Buffers: shared hit=13825
+	        ->  Finalize GroupAggregate  (cost=18284.02..18310.61 rows=100 width=78) (actual time=271.397..307.169 rows=100 loops=1)
+	              Group Key: model_requests.model_id, (COALESCE(conversations.project_key, 'unknown'::text))
+	              Buffers: shared hit=13825
+	              ->  Gather Merge  (cost=18284.02..18307.36 rows=200 width=78) (actual time=271.370..306.768 rows=289 loops=1)
+	                    Workers Planned: 2
+	                    Workers Launched: 2
+	                    Buffers: shared hit=13825
+	                    ->  Sort  (cost=17284.00..17284.25 rows=100 width=78) (actual time=243.827..243.842 rows=96 loops=3)
+	                          Sort Key: model_requests.model_id, (COALESCE(conversations.project_key, 'unknown'::text))
+	                          Sort Method: quicksort  Memory: 35kB
+	                          Buffers: shared hit=13825
+	                          Worker 0:  Sort Method: quicksort  Memory: 35kB
+	                          Worker 1:  Sort Method: quicksort  Memory: 35kB
+	                          ->  Partial HashAggregate  (cost=17279.43..17280.68 rows=100 width=78) (actual time=243.626..243.667 rows=96 loops=3)
+	                                Group Key: model_requests.model_id, COALESCE(conversations.project_key, 'unknown'::text)
+	                                Batches: 1  Memory Usage: 80kB
+	                                Buffers: shared hit=13809
+	                                Worker 0:  Batches: 1  Memory Usage: 80kB
+	                                Worker 1:  Batches: 1  Memory Usage: 80kB
+	                                ->  Hash Join  (cost=8001.31..16690.43 rows=78533 width=54) (actual time=93.041..221.051 rows=62824 loops=3)
+	                                      Hash Cond: (model_requests.conversation_id = conversations.id)
+	                                      Buffers: shared hit=13809
+	                                      ->  Parallel Hash Right Join  (cost=7914.35..16396.83 rows=78533 width=38) (actual time=89.162..193.169 rows=62824 loops=3)
+	                                            Hash Cond: (valuations.request_id = model_requests.id)
+	                                            Buffers: shared hit=13640
+	                                            ->  Parallel Seq Scan on valuations  (cost=0.00..8276.33 rows=78533 width=24) (actual time=0.028..53.577 rows=62824 loops=3)
+	                                                  Filter: active
+	                                                  Buffers: shared hit=7491
+	                                            ->  Parallel Hash  (cost=6933.60..6933.60 rows=78460 width=46) (actual time=87.126..87.127 rows=62824 loops=3)
+	                                                  Buckets: 262144  Batches: 1  Memory Usage: 17056kB
+	                                                  Buffers: shared hit=6149
+	                                                  ->  Parallel Seq Scan on model_requests  (cost=0.00..6933.60 rows=78460 width=46) (actual time=0.023..31.921 rows=62824 loops=3)
+	                                                        Buffers: shared hit=6149
+	                                      ->  Hash  (cost=64.76..64.76 rows=1776 width=27) (actual time=3.761..3.761 rows=1738 loops=3)
+	                                            Buckets: 2048  Batches: 1  Memory Usage: 118kB
+	                                            Buffers: shared hit=141
+	                                            ->  Seq Scan on conversations  (cost=0.00..64.76 rows=1776 width=27) (actual time=0.041..3.153 rows=1738 loops=3)
+	                                                  Buffers: shared hit=141
+
+2026-12-07 20:44:42.559 UTC [612] LOG:  duration: 180.953 ms  plan:
+	Query Text: select "model_requests"."conversation_id", coalesce(sum("valuations"."cost_usd"), 0) from "model_requests" left join "valuations" on (("valuations"."request_id" = "model_requests"."id") and ("valuations"."active" = $1)) where "model_requests"."conversation_id" in ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11) group by "model_requests"."conversation_id"
+	Query Parameters: $1 = 't', $2 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $3 = '6e56b790-3d07-4e53-bdd7-be2d06c630cc', $4 = '71b84afd-e14a-4ce0-bc59-790ceaf365bf', $5 = 'f885dab8-d446-4c23-91e2-d47808e06810', $6 = '6742e2ce-14f8-4784-a726-431b366c1ec6', $7 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556', $8 = '92416aff-195b-40be-af01-f10cf82ef4a4', $9 = 'ec0a541d-bd74-47ec-aea4-4eda31b8cf68', $10 = '2c4ee230-19c0-46a9-b139-d9acefd0017b', $11 = 'e401072d-3dc9-48a3-9987-af6b09fbcb5d'
+	Finalize GroupAggregate  (cost=9059.33..9165.63 rows=832 width=48) (actual time=165.776..180.926 rows=10 loops=1)
+	  Group Key: model_requests.conversation_id
+	  Buffers: shared hit=160175 read=96
+	  ->  Gather Merge  (cost=9059.33..9150.10 rows=685 width=48) (actual time=164.893..180.883 rows=20 loops=1)
+	        Workers Planned: 1
+	        Workers Launched: 1
+	        Buffers: shared hit=160175 read=96
+	        ->  Partial GroupAggregate  (cost=8059.32..8073.02 rows=685 width=48) (actual time=155.585..161.248 rows=10 loops=2)
+	              Group Key: model_requests.conversation_id
+	              Buffers: shared hit=160175 read=96
+	              ->  Sort  (cost=8059.32..8061.04 rows=685 width=23) (actual time=155.462..156.624 rows=19810 loops=2)
+	                    Sort Key: model_requests.conversation_id
+	                    Sort Method: quicksort  Memory: 1475kB
+	                    Buffers: shared hit=160175 read=96
+	                    Worker 0:  Sort Method: quicksort  Memory: 1652kB
+	                    ->  Nested Loop Left Join  (cost=93.61..8027.06 rows=685 width=23) (actual time=2.345..149.373 rows=19810 loops=2)
+	                          Buffers: shared hit=160168 read=96
+	                          ->  Parallel Bitmap Heap Scan on model_requests  (cost=93.19..3036.80 rows=685 width=32) (actual time=2.273..9.307 rows=19810 loops=2)
+	                                Recheck Cond: (conversation_id = ANY (ARRAY[$2, $3, $4, $5, $6, $7, $8, $9, $10, $11]))
+	                                Heap Blocks: exact=590
+	                                Buffers: shared hit=1691 read=96
+	                                ->  Bitmap Index Scan on model_requests_identity  (cost=0.00..92.90 rows=1164 width=0) (actual time=4.329..4.330 rows=39671 loops=1)
+	                                      Index Cond: (conversation_id = ANY (ARRAY[$2, $3, $4, $5, $6, $7, $8, $9, $10, $11]))
+	                                      Buffers: shared hit=436 read=96
+	                          ->  Index Scan using valuations_request_catalog on valuations  (cost=0.42..7.28 rows=1 width=23) (actual time=0.006..0.007 rows=1 loops=39619)
+	                                Index Cond: (request_id = model_requests.id)
+	                                Filter: (active = $1)
+	                                Buffers: shared hit=158477
+
+2026-12-07 20:44:42.377 UTC [612] LOG:  duration: 0.097 ms  plan:
+	Query Text: select "id", "provider", "conversation_key", "parent_id", "parent_key", "title", "project_path", "project_key", "git_branch", "client_version", "started_at", "ended_at", "message_count", "request_count", "parser_version", "normalized_at" from "conversations" where "conversations"."id" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	Query Parameters: $1 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $2 = '6e56b790-3d07-4e53-bdd7-be2d06c630cc', $3 = '71b84afd-e14a-4ce0-bc59-790ceaf365bf', $4 = 'f885dab8-d446-4c23-91e2-d47808e06810', $5 = '6742e2ce-14f8-4784-a726-431b366c1ec6', $6 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556', $7 = '92416aff-195b-40be-af01-f10cf82ef4a4', $8 = 'ec0a541d-bd74-47ec-aea4-4eda31b8cf68', $9 = '2c4ee230-19c0-46a9-b139-d9acefd0017b', $10 = 'e401072d-3dc9-48a3-9987-af6b09fbcb5d'
+	Bitmap Heap Scan on conversations  (cost=17.17..43.41 rows=10 width=228) (actual time=0.067..0.083 rows=10 loops=1)
+	  Recheck Cond: (id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	  Heap Blocks: exact=9
+	  Buffers: shared hit=19
+	  ->  Bitmap Index Scan on conversations_pkey  (cost=0.00..17.17 rows=10 width=0) (actual time=0.056..0.056 rows=10 loops=1)
+	        Index Cond: (id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	        Buffers: shared hit=10
+
+2026-12-07 20:44:42.561 UTC [612] LOG:  duration: 0.075 ms  plan:
+	Query Text: select "conversation_id", "machine_id" from "conversation_machines" where "conversation_machines"."conversation_id" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	Query Parameters: $1 = '30cb37b8-29d1-414c-b363-d4bfc6230a8a', $2 = '6e56b790-3d07-4e53-bdd7-be2d06c630cc', $3 = '71b84afd-e14a-4ce0-bc59-790ceaf365bf', $4 = 'f885dab8-d446-4c23-91e2-d47808e06810', $5 = '6742e2ce-14f8-4784-a726-431b366c1ec6', $6 = '84fb07b2-7b3a-4b7e-9426-1b31d5706556', $7 = '92416aff-195b-40be-af01-f10cf82ef4a4', $8 = 'ec0a541d-bd74-47ec-aea4-4eda31b8cf68', $9 = '2c4ee230-19c0-46a9-b139-d9acefd0017b', $10 = 'e401072d-3dc9-48a3-9987-af6b09fbcb5d'
+	Index Only Scan using conversation_machines_pkey on conversation_machines  (cost=0.28..25.86 rows=10 width=32) (actual time=0.040..0.070 rows=10 loops=1)
+	  Index Cond: (conversation_id = ANY (ARRAY[$1, $2, $3, $4, $5, $6, $7, $8, $9, $10]))
+	  Heap Fetches: 0
+	  Buffers: shared hit=13
+
+2026-12-07 20:44:41.510 UTC [658] LOG:  duration: 0.041 ms  plan:
+	Query Text: select "id", "name", "os", "arch", "token_hash", "agent_version", "enrolled_at", "last_seen_at" from "machines" order by "machines"."name"
+	Sort  (cost=2.02..2.02 rows=1 width=119) (actual time=0.033..0.034 rows=1 loops=1)
+	  Sort Key: name
+	  Sort Method: quicksort  Memory: 25kB
+	  Buffers: shared hit=2
+	  ->  Seq Scan on machines  (cost=0.00..2.01 rows=1 width=119) (actual time=0.022..0.023 rows=1 loops=1)
+	        Buffers: shared hit=2
+
+2026-12-07 20:44:39.835 UTC [1771] LOG:  duration: 0.038 ms  plan:
+	Query Text: select min("requested_at") from "model_requests"
+	Result  (cost=0.46..0.47 rows=1 width=8) (actual time=0.035..0.036 rows=1 loops=1)
+	  Buffers: shared hit=4
+	  InitPlan 1
+	    ->  Limit  (cost=0.42..0.46 rows=1 width=8) (actual time=0.031..0.031 rows=1 loops=1)
+	          Buffers: shared hit=4
+	          ->  Index Only Scan using model_requests_time on model_requests  (cost=0.42..6760.35 rows=188304 width=8) (actual time=0.030..0.030 rows=1 loops=1)
+	                Heap Fetches: 0
+	                Buffers: shared hit=4
+
+2026-12-07 20:44:42.562 UTC [612] LOG:  duration: 0.023 ms  plan:
+	Query Text: select "provider", "name", "monthly_price", "currency", "started_on", "ended_on" from "subscription_plans" order by "subscription_plans"."started_on"
+	Sort  (cost=0.01..0.02 rows=1 width=120) (actual time=0.019..0.020 rows=0 loops=1)
+	  Sort Key: started_on
+	  Sort Method: quicksort  Memory: 25kB
+	  ->  Seq Scan on subscription_plans  (cost=0.00..0.00 rows=1 width=120) (actual time=0.011..0.011 rows=0 loops=1)
+
+2026-12-07 20:44:41.321 UTC [1770] LOG:  duration: 0.012 ms  plan:
+	Query Text: select 1 from "dirty_conversations" where "dirty_conversations"."marked_at" <= now() limit $1
+	Query Parameters: $1 = '1'
+	Limit  (cost=0.00..0.03 rows=1 width=4) (actual time=0.010..0.010 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on dirty_conversations  (cost=0.00..2.47 rows=98 width=4) (actual time=0.009..0.009 rows=0 loops=1)
+	        Filter: (marked_at <= now())
+	        Buffers: shared hit=1
+
+2026-12-07 20:44:41.324 UTC [1770] LOG:  duration: 0.010 ms  plan:
+	Query Text: select 1 from "pricing_catalogs" where (("pricing_catalogs"."pending" = $1) or (("pricing_catalogs"."recompute_from" is not null))) limit $2
+	Query Parameters: $1 = 't', $2 = '1'
+	Limit  (cost=0.00..1.01 rows=1 width=4) (actual time=0.009..0.009 rows=0 loops=1)
+	  Buffers: shared hit=1
+	  ->  Seq Scan on pricing_catalogs  (cost=0.00..1.01 rows=1 width=4) (actual time=0.008..0.008 rows=0 loops=1)
+	        Filter: (pending OR (recompute_from IS NOT NULL))
+	        Rows Removed by Filter: 1
+	        Buffers: shared hit=1

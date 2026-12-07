@@ -84,6 +84,16 @@ export interface Results {
     readonly ageMinutesAtStart: number;
   };
   checks: Array<Check>;
+  /** Autovacuum's progress on the main tables when the first drain finished. */
+  autovacuum: Array<{
+    readonly table: string;
+    readonly live: number;
+    readonly dead: number;
+    readonly modifiedSinceAnalyze: number;
+    readonly lastAnalyze: string;
+    readonly lastVacuum: string;
+  }>;
+  vacuumSeconds: number | null;
   serverIdleRssMb: number | null;
   rounds: { first?: SyncRound; incrementalA?: SyncRound; incrementalB?: SyncRound };
   reads: {
@@ -212,6 +222,17 @@ export const renderSummary = (results: Results): string => {
       ],
       roundRows(results),
     )}`,
+    `## Before the reads\n\nAutovacuum state when the first drain finished:\n\n${table(
+      ["table", "live", "dead", "modified since analyze", "last analyze", "last vacuum"],
+      results.autovacuum.map((row) => [
+        row.table,
+        `${row.live}`,
+        `${row.dead}`,
+        `${row.modifiedSinceAnalyze}`,
+        row.lastAnalyze,
+        row.lastVacuum,
+      ]),
+    )}\n\n${results.vacuumSeconds === null ? "The reads ran without a manual vacuum." : `\`VACUUM (ANALYZE)\` took ${results.vacuumSeconds} s before the reads, to match a database autovacuum has kept up with.`}`,
     `## Reads, idle worker\n\n${readTable(results.reads.idle)}\n\nCLI startup floor (\`turnstash --version\`): p50 ${cell(results.reads.cliFloor?.p50Ms)} ms.`,
     results.reads.duringDrain.length === 0
       ? ""

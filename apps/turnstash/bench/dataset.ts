@@ -1,4 +1,4 @@
-import { appendFile, mkdir, rm } from "node:fs/promises";
+import { appendFile, mkdir, rm, stat, truncate } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -263,7 +263,7 @@ class Transcript {
   line(value: Schema.JsonObject) {
     const text = `${JSON.stringify(value)}\n`;
     this.sink.write(text);
-    this.bytes += text.length;
+    this.bytes += Buffer.byteLength(text);
     this.records += 1;
   }
 
@@ -777,7 +777,8 @@ const writeConversation = async (
   };
   if (plan.provider === "claude") {
     const session: ClaudeSession = { sessionId, cwd, parentUuid: null, context: 12_000 };
-    while (transcript.bytes < plan.bytes) claudeTurn(writer, transcript, session, tracked);
+    do claudeTurn(writer, transcript, session, tracked);
+    while (transcript.bytes < plan.bytes);
   } else {
     const session: CodexSession = {
       sessionId,
@@ -807,7 +808,9 @@ const writeConversation = async (
         },
       },
     });
-    while (transcript.bytes < plan.bytes) codexTurn(writer, transcript, session, tracked);
+    // The session header alone can exceed a small budget, and a rollout without a turn is no conversation.
+    do codexTurn(writer, transcript, session, tracked);
+    while (transcript.bytes < plan.bytes);
   }
   await transcript.close();
   return {
@@ -896,7 +899,8 @@ export const generate = async (
     onProgress(written);
   }
   await Bun.write(
-    join(home, ".claude.json"),
+    // The runner sets CLAUDE_CONFIG_DIR, and Claude Code then keeps its state file inside that directory.
+    join(home, ".claude", ".claude.json"),
     JSON.stringify({
       cachedUsageUtilization: {
         fetchedAtMs: anchorMs,
@@ -1014,6 +1018,19 @@ export const parseSize = (value: string): number => {
 export const readManifest = async (root: string): Promise<Manifest | null> => {
   const file = Bun.file(manifestPath(root));
   return (await file.exists()) ? decodeManifest(await file.text()) : null;
+};
+
+/** Cuts the lines earlier runs appended, so every run starts from the generated transcripts. Returns the files cut. */
+export const removeAppends = async (root: string, manifest: Manifest) => {
+  const grown = await Promise.all(
+    manifest.conversations.map(async (entry) => {
+      const path = join(homeOf(root), entry.path);
+      return (await stat(path)).size > entry.bytes ? { path, bytes: entry.bytes } : null;
+    }),
+  );
+  const cut = grown.filter((file) => file !== null);
+  await Promise.all(cut.map((file) => truncate(file.path, file.bytes)));
+  return cut.length;
 };
 
 const defaultRoot = "/tmp/claude-1001/turnstash-bench";

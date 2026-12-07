@@ -16,6 +16,7 @@ import {
   type Manifest,
   parseSize,
   readManifest,
+  removeAppends,
   type WindowName,
   windowNames,
   windowStart,
@@ -53,6 +54,9 @@ const { values: flags } = parseArgs({
     "db-memory": { type: "string" },
     "drain-timeout": { type: "string", default: "5400" },
     keep: { type: "boolean", default: false },
+    profile: { type: "boolean", default: false },
+    "profile-agent": { type: "boolean", default: false },
+    "skip-vacuum": { type: "boolean", default: false },
   },
 });
 
@@ -72,6 +76,19 @@ const drainTimeoutMs = Number(flags["drain-timeout"]) * 1000;
 const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
 const resultsDir = join(root, "results", stamp);
 const out = (name: string) => join(resultsDir, name);
+// Profiles slow the work down, so a profiled run explains hot spots and its timings are not the baseline.
+// Bun's profiler grows with the agent's work, by about 40 MB/s while it scans even when sampling every
+// 10 ms, so the agent is only profiled on request and on a small dataset.
+const profiler = (name: string, enabled: boolean) =>
+  enabled
+    ? [
+        "--cpu-prof",
+        "--cpu-prof-md",
+        "--cpu-prof-interval=10000",
+        `--cpu-prof-dir=${out("profiles")}`,
+        `--cpu-prof-name=${name}`,
+      ]
+    : [];
 
 const exec = async (command: ReadonlyArray<string>, allowFailure = false) => {
   const proc = Bun.spawn([...command], { stdout: "pipe", stderr: "pipe" });
@@ -104,7 +121,11 @@ const scale: DatasetScale = {
 
 const datasetOf = async (): Promise<Manifest> => {
   const existing = flags.generate ? null : await readManifest(root);
-  if (existing !== null) return existing;
+  if (existing !== null) {
+    const cut = await removeAppends(root, existing);
+    if (cut > 0) console.error(`removed earlier appends from ${cut} transcripts`);
+    return existing;
+  }
   console.error(`generating ${flags.size} under ${home}`);
   return generate(root, scale, Date.now());
 };
@@ -133,6 +154,8 @@ const results: Results = {
     workerIntervalMs: 2000,
     normalizeSettleMs: 10000,
     statementTimeoutMs: 30000,
+    vacuumBeforeReads: !flags["skip-vacuum"],
+    profiled: flags.profile || flags["profile-agent"],
   },
   dataset: {
     ...datasetSummary,
@@ -147,6 +170,8 @@ const results: Results = {
     ageMinutesAtStart: Math.round((Date.now() - anchorMs) / 60_000),
   },
   checks: [],
+  autovacuum: [],
+  vacuumSeconds: null,
   serverIdleRssMb: null,
   rounds: {},
   reads: { idle: [], duringDrain: [], cliFloor: null },
@@ -201,7 +226,7 @@ const startDatabase = async () => {
 };
 
 const startServer = async () => {
-  const server = Bun.spawn(["bun", "src/main.ts"], {
+  const server = Bun.spawn(["bun", ...profiler("server", flags.profile), "src/main.ts"], {
     cwd: join(turnstash, "apps/server"),
     env: {
       PATH: process.env["PATH"] ?? "",
@@ -241,11 +266,23 @@ const agentEnv = {
 
 const timedAgent = async (sampler: Sampler, label: string, args: ReadonlyArray<string>) => {
   const report = out(`agent-${label}-time.txt`);
-  const proc = Bun.spawn(["/usr/bin/time", "-v", "-o", report, "bun", agentMain, ...args], {
-    env: agentEnv,
-    stdout: Bun.file(out(`agent-${label}-stdout.txt`)),
-    stderr: Bun.file(out(`agent-${label}-stderr.txt`)),
-  });
+  const proc = Bun.spawn(
+    [
+      "/usr/bin/time",
+      "-v",
+      "-o",
+      report,
+      "bun",
+      ...profiler(`agent-${label}`, flags["profile-agent"]),
+      agentMain,
+      ...args,
+    ],
+    {
+      env: agentEnv,
+      stdout: Bun.file(out(`agent-${label}-stdout.txt`)),
+      stderr: Bun.file(out(`agent-${label}-stderr.txt`)),
+    },
+  );
   sampler.agentPid = await childOf(proc.pid);
   await proc.exited;
   sampler.agentPid = null;
@@ -529,6 +566,24 @@ const checkFirstSync = async (db: SQL) => {
   check("conversations failing to normalize", 0, counts?.failing ?? -1);
 };
 
+const autovacuumState = (db: SQL) =>
+  db<Results["autovacuum"]>`
+    select relname as "table", n_live_tup::float8 as live, n_dead_tup::float8 as dead,
+      n_mod_since_analyze::float8 as "modifiedSinceAnalyze",
+      coalesce(greatest(last_autoanalyze, last_analyze)::text, 'never') as "lastAnalyze",
+      coalesce(greatest(last_autovacuum, last_vacuum)::text, 'never') as "lastVacuum"
+    from pg_stat_user_tables
+    where relname in ('source_records', 'messages', 'model_requests', 'valuations', 'conversations', 'tool_executions')
+    order by relname`;
+
+// Production tables have been vacuumed and analyzed many times; a bulk load has not, which changes plans and
+// turns index-only scans into heap fetches.
+const vacuum = async (db: SQL) => {
+  const started = performance.now();
+  await db`vacuum (analyze)`;
+  return Math.round(performance.now() - started) / 1000;
+};
+
 const sizes = async (db: SQL) => {
   const tables = await db<Array<TableSize>>`
     select c.relname as "table", greatest(c.reltuples, 0)::float8 as rows,
@@ -653,6 +708,8 @@ try {
   console.error("first sync");
   results.rounds.first = await syncRound(db, sampler, "first", null, null);
   await checkFirstSync(db);
+  results.autovacuum = await autovacuumState(db);
+  if (!flags["skip-vacuum"]) results.vacuumSeconds = await vacuum(db);
   await sizes(db);
   await flush();
 
@@ -689,7 +746,8 @@ try {
   sampler?.stop();
   if (sampler !== null) await Bun.write(out("trace.json"), JSON.stringify(sampler.trace));
   server?.kill("SIGTERM");
-  await Promise.race([server?.exited, Bun.sleep(10_000)]);
+  // The server writes its profiles while it exits, which takes a while for a large heap.
+  await Promise.race([server?.exited, Bun.sleep(flags.profile ? 120_000 : 10_000)]);
   server?.kill("SIGKILL");
   await db?.close();
   if (!flags.keep) await exec(["docker", "rm", "-f", "-v", container], true);
