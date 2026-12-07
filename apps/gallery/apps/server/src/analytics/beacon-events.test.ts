@@ -29,6 +29,7 @@ describe("planIncrements", () => {
       publishAll,
       allowAllArtworks,
     );
+    expect(result).toHaveLength(5);
     const byKey = new Map(
       result.map((r) => [`${r.entityKind}:${r.entityId}:${r.metric}:${r.artworkId}`, r.count]),
     );
