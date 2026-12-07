@@ -124,9 +124,4 @@ export interface Normalizer {
   // The record without copies of what other records hold and data only the provider can read, so
   // normalizing the trimmed record gives the same conversation. The archive also omits inline blobs.
   readonly trim?: (streamId: StreamId, payload: string) => string;
-  // The records of one conversation that repeat what its other records hold, each with the payload that drops the
-  // copy. Normalizing with these payloads gives the same conversation.
-  readonly withoutCopies?: <Row extends SourceRecordRow>(
-    records: ReadonlyArray<Row>,
-  ) => ReadonlyMap<Row, string>;
 }

@@ -362,65 +362,6 @@ test("tool output is stored on its execution and not repeated in the result part
   );
 });
 
-test("an API request blob is stored whole and loses what the transcript holds once its conversation is normalized", async () => {
-  await runTest(
-    Effect.gen(function* () {
-      yield* insertMachines;
-      const sessionId = "11111111-1111-4111-8111-111111111111";
-      const prompt = "please review the build output\n".repeat(40);
-      const notice = "<system-reminder>injected context\n</system-reminder>".repeat(30);
-      const blob = (content: ReadonlyArray<object>) =>
-        JSON.stringify({
-          type: "api-request-blob",
-          sessionId,
-          hash: "b".repeat(64),
-          message: { role: "user", content },
-        });
-      const wire = blob([
-        { type: "text", text: notice },
-        { type: "text", text: prompt },
-      ]);
-      const lines = [
-        JSON.stringify({
-          type: "user",
-          uuid: "00000000-0000-4000-8000-0000000000ac",
-          sessionId,
-          timestamp: "2026-09-21T10:00:05.000Z",
-          message: { role: "user", content: prompt },
-        }),
-        wire,
-      ];
-      const extra = lines.map((payload, index): WireRecord => ({
-        provider: "claude",
-        streamId: StreamId.make("fixture/jsonl/projects/example-slug/requests.jsonl"),
-        recordKey: RecordKey.make(String(index)),
-        contentHash: sha256Hex(payload),
-        payload,
-        observedAt: "2026-09-21T10:00:05.000Z",
-        redactions: 0,
-      }));
-      yield* applyBatch(
-        machineA,
-        batch("11111111-0000-4000-8000-0000000000bc", machineA, [...fixtureRecords(), ...extra]),
-      );
-      const db = yield* Db;
-      const storedWire = db
-        .select({ payload: sourceRecords.payload })
-        .from(sourceRecords)
-        .where(eq(sourceRecords.contentHash, sha256Hex(wire)));
-      expect((yield* storedWire).map((row) => row.payload)).toEqual([wire]);
-
-      yield* workOnce();
-      expect((yield* storedWire).map((row) => row.payload)).toEqual([
-        blob([
-          { type: "text", text: notice },
-          { type: "text", text: { omitted: "transcript", chars: prompt.length } },
-        ]),
-      ]);
-    }),
-  );
-});
-
 test("search finds a message by a path segment in the input of a tool call it made", async () => {
   await runTest(
     Effect.gen(function* () {
