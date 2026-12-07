@@ -1,0 +1,16 @@
+{
+  "name": "@aqt/turnstash-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "bun run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@aqt/config": "workspace:*",
+    "@aqt/turnstash-api": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  }
+}

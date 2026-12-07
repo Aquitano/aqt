@@ -339,6 +339,16 @@
         "vite-plus": "catalog:",
       },
     },
+    "apps/turnstash/bench": {
+      "name": "@aqt/turnstash-bench",
+      "devDependencies": {
+        "@aqt/config": "workspace:*",
+        "@aqt/turnstash-api": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "apps/turnstash/packages/analysis": {
       "name": "@aqt/turnstash-analysis",
       "version": "0.1.0",
@@ -530,6 +540,8 @@
     "@aqt/turnstash-analysis": ["@aqt/turnstash-analysis@workspace:apps/turnstash/packages/analysis"],
 
     "@aqt/turnstash-api": ["@aqt/turnstash-api@workspace:apps/turnstash/packages/api"],
+
+    "@aqt/turnstash-bench": ["@aqt/turnstash-bench@workspace:apps/turnstash/bench"],
 
     "@aqt/turnstash-core": ["@aqt/turnstash-core@workspace:apps/turnstash/packages/core"],
 

@@ -8,6 +8,7 @@
       "apps/gallery/apps/*",
       "apps/gallery/packages/*",
       "apps/turnstash/apps/*",
+      "apps/turnstash/bench",
       "apps/turnstash/packages/*",
       "apps/img/cli",
       "apps/bank/internal/webui/app",
