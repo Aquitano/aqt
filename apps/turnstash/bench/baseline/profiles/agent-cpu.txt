@@ -1,0 +1,69 @@
+Agent CPU profile: first sync of a 32 MB dataset (14,273 records), Bun --cpu-prof every 10 ms. Larger runs cannot be profiled: the profiler grows by about 40 MB/s of agent work.
+Ranked by sample count.
+
+samples 359
+-- self
+ 35.1% run :0
+ 11.7% /(?!(?<=:\/\/[\w.~%+-]{0,64})(?:[a-z0-9_-]*(?:password|passwd|secret|token)|[a-z0-9_-]*[_-](?:key|pass)|(?:api|access|secret|private)key):[^\s/]{0,256}@)\b([a-z0-9_-]*(?:password|passwd|secret|token)|[a-z0-9_-]*[_-](?:key|pass)|(?:api|access|secret|private)key)(["']?)[^\S\r\n]*([=:])[^\S\r\n]*("(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|[^\s"'\\,;]+)/gi :0
+  9.5% stringify :0
+  3.9% all :0
+  2.5% encode :0
+  2.2% decode :0
+  2.2% /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:)([^\s/]+)@/gi :0
+  1.9% redactText packages/core/src/redact.ts:129
+  1.9% parse :0
+  1.9% /^([^\S\r\n]*)(["']?)([a-z0-9_-]*(?:password|passwd|secret|token)|[a-z0-9_-]*[_-](?:key|pass)|(?:api|access|secret|private)key)\2([^\S\r\n]*:[^\S\r\n]*\r?\n[^\S\r\n]+)("(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|[^\s"'\\,;]+)/gim :0
+  1.7% (anon) apps/agent/src/extract/jsonl.ts:177
+  1.4% needsRedaction packages/core/src/redact.ts:179
+  1.4% /KEY|TOKEN|SECRET|PASS|:\/\/[^\s:@/]*:[^\s@/]+@|cb_|sk-|sk_|pk_|gh[opusr]_|github_pat_|xox[abprs]-|AKIA|AIza|glpat-|npm_|pypi-|SG\.|\.ey|PRIVATE KEY|Bearer|Basic/i :0
+  1.1% map :1
+  1.1% update :0
+  1.1% isCredentialName packages/core/src/redact.ts:16
+  0.8% (anon) effect@4.1.4/node_modules/effect/dist/SchemaAST.js:1656
+  0.6% anonymous :0
+-- inclusive, apps/turnstash
+ 27.9% (anon) apps/agent/src/collect.ts:109
+ 27.3% (anon) apps/agent/src/collect.ts:116
+ 25.1% redact packages/core/src/redact.ts:205
+ 23.1% needsRedaction packages/core/src/redact.ts:179
+ 20.1% redactText packages/core/src/redact.ts:129
+ 15.0% (anon) apps/agent/src/state.ts:330
+ 12.8% (anon) apps/agent/src/state.ts:246
+ 11.1% (anon) apps/agent/src/state.ts:470
+  8.6% encodedJsonBytes packages/core/src/records.ts:50
+  4.5% (anon) apps/agent/src/extract/jsonl.ts:177
+  3.9% (anon) apps/agent/src/state.ts:271
+  3.1% (anon) packages/core/src/records.ts:74
+  2.8% (anon) apps/agent/src/state.ts:208
+  2.5% (anon) apps/agent/src/state.ts:237
+  1.9% parseJson packages/core/src/json.ts:60
+  1.7% sha256Hex packages/core/src/hash.ts:1
+  1.7% isCredentialName packages/core/src/redact.ts:16
+  1.1% (anon) apps/agent/src/state.ts:125
+  1.1% (anon) packages/core/src/records.ts:27
+  1.1% rowsForBatch apps/agent/src/state.ts:164
+  0.8% (anon) apps/agent/src/state.ts:471
+  0.6% (module) apps/agent/src/ui.ts:1
+  0.6% (anon) apps/agent/src/state.ts:220
+  0.3% (module) packages/core/src/records.ts:1
+  0.3% (module) packages/api/src/api.ts:1
+  0.3% (module) apps/agent/src/main.ts:2
+  0.3% (anon) apps/agent/src/collect.ts:231
+  0.3% (anon) apps/agent/src/collect.ts:150
+  0.3% (anon) apps/agent/src/extract/jsonl.ts:47
+  0.3% extractionLimits apps/agent/src/extract/limits.ts:16
+
+-- callers of run (samples, nearest app frames)
+36 anon@apps/agent/src/state.ts:470
+32 anon@apps/agent/src/state.ts:246
+14 anon@apps/agent/src/state.ts:271 < anon@apps/agent/src/state.ts:246
+14 (no app frame)
+13 anon@apps/agent/src/state.ts:330
+10 anon@apps/agent/src/state.ts:208
+4 anon@apps/agent/src/state.ts:125
+3 anon@apps/agent/src/state.ts:471 < anon@apps/agent/src/state.ts:470
+
+-- callers of stringify (samples, nearest app frames)
+13 encodedJsonBytes@packages/core/src/records.ts:50 < anon@apps/agent/src/state.ts:330
+12 (no app frame)
+9 encodedJsonBytes@packages/core/src/records.ts:50 < anon@packages/core/src/records.ts:74

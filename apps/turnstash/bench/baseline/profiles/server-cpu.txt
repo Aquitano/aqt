@@ -1,0 +1,77 @@
+Server CPU profile: 400 MB dataset with both 110 MB giants, Bun --cpu-prof every 10 ms, whole server lifetime (first sync, drain, incremental rounds, reads).
+Ranked by sample count, which measures CPU. Bun's Markdown summary charges idle gaps to the preceding sample (266 gaps over 100 ms add up to 176 s of the 266 s span), so its Self times are not CPU.
+
+samples 4249
+-- self
+ 12.2% parse :0
+ 10.7% writeBuffered :0
+  4.3% stringify :0
+  3.1% set :0
+  2.6% Uint8Array :0
+  2.1% get @effect+sql-pg@4.1.4+72de0b2d9c666615/node_modules/@effect/sql-pg/dist/PgConnection.js:742
+  2.0% entries :0
+  1.8% collectSQL drizzle-orm@1.0.0-rc.5+fe11f7fe3d0a374d/node_modules/drizzle-orm/sql/sql.js:71
+  1.7% collectBoundValue drizzle-orm@1.0.0-rc.5+fe11f7fe3d0a374d/node_modules/drizzle-orm/sql/sql.js:226
+  1.7% utf8Slice :0
+  1.5% encodeInto :0
+  1.4% runLoop effect@4.1.4/node_modules/effect/dist/internal/effect.js:464
+  1.3% utf8 @effect+sql-pg@4.1.4+72de0b2d9c666615/node_modules/@effect/sql-pg/dist/PgProtocol.js:284
+  1.2% Date :0
+  1.2% escapeParam drizzle-orm@1.0.0-rc.5+fe11f7fe3d0a374d/node_modules/drizzle-orm/pg-core/dialect.js:47
+  1.1% normalize packages/providers/src/claude/normalize.ts:218
+  1.1% scrubText apps/server/src/scrub.ts:5
+  0.9% toISOString :0
+-- inclusive, apps/turnstash
+ 11.0% (anon) apps/server/src/ingest.ts:86
+  9.0% parseJson packages/core/src/json.ts:60
+  7.6% (anon) apps/server/src/normalize.ts:511
+  7.6% parseJsonObject packages/core/src/json.ts:68
+  5.4% normalize packages/providers/src/claude/normalize.ts:218
+  5.3% extractInlineBlobs packages/core/src/blobs.ts:105
+  5.2% replaceBlobs packages/core/src/blobs.ts:88
+  3.8% withoutBlobs packages/core/src/blobs.ts:58
+  3.8% (anon) apps/server/src/normalize.ts:235
+  3.6% encodedJsonBytes packages/core/src/records.ts:50
+  3.6% (anon) packages/core/src/records.ts:74
+  3.1% conversationKeyOf apps/server/src/ingest.ts:75
+  3.1% orderedEntries packages/providers/src/claude/normalize.ts:70
+  3.1% (anon) packages/providers/src/claude/normalize.ts:72
+  3.0% (anon) apps/server/src/normalize.ts:261
+  2.9% conversationKeyOf packages/providers/src/claude/normalize.ts:55
+  2.9% (anon) packages/core/src/blobs.ts:80
+  2.4% storedRecordOf apps/server/src/registry.ts:19
+  2.2% (anon) apps/server/src/normalize.ts:490
+  2.1% analyzeConversation packages/analysis/src/turns.ts:171
+  1.7% normalize packages/providers/src/codex/normalize.ts:271
+  1.5% (anon) apps/server/src/ingest.ts:65
+  1.5% trim packages/providers/src/codex/normalize.ts:592
+  1.4% (anon) apps/server/src/ingest.ts:80
+  1.3% scrub apps/server/src/scrub.ts:10
+  1.3% (anon) apps/server/src/limits.ts:181
+  1.1% turnFactsOf packages/analysis/src/turns.ts:132
+  1.1% scrubText apps/server/src/scrub.ts:5
+  1.1% orderedEnvelopes packages/providers/src/codex/normalize.ts:90
+  1.0% (anon) packages/providers/src/codex/normalize.ts:91
+
+-- callers of writeBuffered (samples, nearest app frames)
+456 (no app frame)
+
+-- callers of parse (samples, nearest app frames)
+124 parseJson@packages/core/src/json.ts:60 < parseJsonObject@packages/core/src/json.ts:68 < conversationKeyOf@packages/providers/src/claude/normalize.ts:55
+121 (no app frame)
+114 parseJson@packages/core/src/json.ts:60 < parseJsonObject@packages/core/src/json.ts:68 < anon@packages/providers/src/claude/normalize.ts:72
+58 parseJson@packages/core/src/json.ts:60 < replaceBlobs@packages/core/src/blobs.ts:88 < extractInlineBlobs@packages/core/src/blobs.ts:105
+53 parseJson@packages/core/src/json.ts:60 < parseJsonObject@packages/core/src/json.ts:68 < trim@packages/providers/src/codex/normalize.ts:592
+29 parseJson@packages/core/src/json.ts:60 < parseJsonObject@packages/core/src/json.ts:68 < envelopeOf@packages/providers/src/codex/normalize.ts:72
+10 normalize@packages/providers/src/claude/normalize.ts:218 < anon@apps/server/src/normalize.ts:511
+5 isoTimestampOf@packages/core/src/timestamps.ts:3 < isoOf@packages/providers/src/codex/normalize.ts:36 < envelopeOf@packages/providers/src/codex/normalize.ts:72
+
+-- callers of stringify (samples, nearest app frames)
+130 encodedJsonBytes@packages/core/src/records.ts:50 < anon@packages/core/src/records.ts:74
+36 (no app frame)
+3 anon@apps/server/src/conversation-locks.ts:8
+3 textValues@apps/server/src/db/sql.ts:7 < anon@apps/server/src/normalize.ts:235
+3 storedRecordOf@apps/server/src/registry.ts:19 < anon@apps/server/src/ingest.ts:86
+3 textValues@apps/server/src/db/sql.ts:7 < anon@apps/server/src/normalize.ts:324
+2 handleTokenCount@packages/providers/src/codex/normalize.ts:489 < normalize@packages/providers/src/codex/normalize.ts:271 < anon@apps/server/src/normalize.ts:511
+1 textValues@apps/server/src/db/sql.ts:7 < uuidValues@apps/server/src/db/sql.ts:10 < anon@apps/server/src/valuation.ts:280
