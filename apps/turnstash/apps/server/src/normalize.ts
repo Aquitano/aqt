@@ -11,7 +11,6 @@ import {
   type NormalizedToolExecution,
   type ProviderId,
   RecordKey,
-  type SourceRecordRow,
   StreamId,
   textOfParts,
 } from "@aqt/turnstash-core";
@@ -118,6 +117,8 @@ const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   const db = yield* Db;
   return yield* db
     .select({
+      id: sourceRecords.id,
+      contentHash: sourceRecords.contentHash,
       streamId: sourceStreams.streamId,
       machineId: sourceStreams.machineId,
       recordKey: sourceRecords.recordKey,
@@ -526,12 +527,21 @@ export const normalizeConversation = Effect.fn("Normalize.conversation")(functio
     .where(and(eq(tombstones.provider, provider), eq(tombstones.conversationKey, conversationKey)));
   if (deleted.length > 0) return null;
   const records = yield* loadRecords(provider, conversationKey);
-  const rows = records.map((row): SourceRecordRow => ({
+  const rows = records.map((row) => ({
+    id: row.id,
+    contentHash: row.contentHash,
     streamId: StreamId.make(row.streamId),
     recordKey: RecordKey.make(row.recordKey),
     payload: row.payload,
     observedAt: row.observedAt.toISOString(),
   }));
+  // Copies that only the whole conversation shows to be redundant are dropped while it is locked. A record
+  // replaced since it was read keeps the new version.
+  for (const [row, payload] of normalizer.withoutCopies?.(rows) ?? [])
+    yield* db
+      .update(sourceRecords)
+      .set({ payload })
+      .where(and(eq(sourceRecords.id, row.id), eq(sourceRecords.contentHash, row.contentHash)));
   const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, rows);
   if (normalized === null) {
     yield* db
