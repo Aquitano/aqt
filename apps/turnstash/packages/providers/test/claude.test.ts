@@ -433,26 +433,34 @@ test("trimming drops tool output the result block repeats, and nothing else", as
   ]);
 });
 
-test("a long attachment is named in the transcript without its body", () => {
+test("a long listing attachment is named in the transcript without its body, and a long queued message is shown", () => {
   const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
-  const attachment = { type: "skill_listing", content: "skill ".repeat(600) };
+  const listing = { type: "skill_listing", content: "skill ".repeat(600) };
+  const queued = { type: "queued_command", prompt: "subagent report ".repeat(200) };
   const rows = jsonlRows(
     streamId,
-    JSON.stringify({
-      type: "attachment",
-      uuid: "00000000-0000-4000-8000-0000000000ab",
-      sessionId: session,
-      timestamp: "2026-09-21T12:00:01.000Z",
-      attachment,
-    }),
+    [listing, queued]
+      .map((attachment, index) =>
+        JSON.stringify({
+          type: "attachment",
+          uuid: `00000000-0000-4000-8000-0000000000a${index}`,
+          sessionId: session,
+          timestamp: "2026-09-21T12:00:01.000Z",
+          attachment,
+        }),
+      )
+      .join("\n"),
     "2026-09-21T12:00:00.000Z",
   );
-  expect(claudeNormalizer.normalize(session, rows)?.messages[0]?.parts).toEqual([
+  expect(
+    claudeNormalizer.normalize(session, rows)?.messages.flatMap((message) => message.parts),
+  ).toEqual([
     {
       type: "opaque",
       kind: "attachment:skill_listing",
-      data: { omitted: "attachment", chars: JSON.stringify(attachment).length },
+      data: { omitted: "attachment", chars: JSON.stringify(listing).length },
     },
+    { type: "opaque", kind: "attachment:queued_command", data: queued },
   ]);
 });
 
