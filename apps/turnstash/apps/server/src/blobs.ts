@@ -31,14 +31,17 @@ export const setRecordBlobs = Effect.fn("Blobs.setForRecords")(function* (
   if (records.length === 0) return;
   const db = yield* Db;
   const recordIds = records.map((record) => record.id);
+  // A trimmed segment can hand over more records than one statement takes parameters, so their ids travel as
+  // one array.
+  const linksOfRecords = sql`${recordBlobs.recordId} = ANY(${sql.param(recordIds)}::bigint[])`;
   const unlinked = yield* db
     .select({ sha256: recordBlobs.sha256 })
     .from(recordBlobs)
-    .where(inArray(recordBlobs.recordId, recordIds));
+    .where(linksOfRecords);
   const files = new Map(records.flatMap((record) => [...record.blobs]));
   const requested = [...new Set(records.flatMap((record) => [...record.sha256s]))];
   yield* lockBlobs([...files.keys(), ...requested, ...unlinked.map((row) => row.sha256)]);
-  yield* db.delete(recordBlobs).where(inArray(recordBlobs.recordId, recordIds));
+  yield* db.delete(recordBlobs).where(linksOfRecords);
   if (files.size > 0)
     yield* db
       .insert(blobs)
