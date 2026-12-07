@@ -3,10 +3,11 @@ import { constants, zstdCompress, zstdDecompress } from "node:zlib";
 
 import type { ProviderId } from "@aqt/turnstash-core";
 import { and, asc, eq, isNotNull, type SQL, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
+import { failureSummary } from "./db/errors.ts";
 import { dirtyConversations, recordSegments, sourceRecords } from "./db/schema.ts";
 
 const compress = promisify(zstdCompress);
@@ -170,14 +171,24 @@ export const sealConversation = Effect.fn("Segments.sealConversation")(function*
 }, inTransaction);
 
 // The idle conversations are listed once, because the listing reads every unsealed record, which is the whole
-// archive the first time.
+// archive the first time. One that fails to seal waits for the next pass instead of holding up the rest.
 export const sealIdle = Effect.fn("Segments.sealIdle")(function* (idleDays: number) {
   const idle = yield* idleConversations(idleDays);
   let conversations = 0;
   let records = 0;
   for (const { provider, conversationKey } of idle) {
     if (conversationKey === null) continue;
-    const sealed = yield* sealConversation(provider, conversationKey, idleDays);
+    const sealed = yield* sealConversation(provider, conversationKey, idleDays).pipe(
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterrupts(cause),
+        (cause) =>
+          Effect.logWarning("sealing a conversation failed", {
+            provider,
+            conversationKey,
+            ...failureSummary(cause),
+          }).pipe(Effect.as(0)),
+      ),
+    );
     if (sealed > 0) conversations += 1;
     records += sealed;
   }
