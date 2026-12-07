@@ -208,6 +208,13 @@ export default defineConfig({
         },
       },
       {
+        // Measurements run one after another so they do not compete with each other.
+        files: ["apps/turnstash/bench/**"],
+        rules: {
+          "no-await-in-loop": "off",
+        },
+      },
+      {
         files: ["apps/turnstash/packages/providers/src/**"],
         rules: {
           "anti-slop/no-runtime-typeof": "off",
