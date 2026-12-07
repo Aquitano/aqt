@@ -2,7 +2,7 @@ import { promisify } from "node:util";
 import { constants, zstdCompress, zstdDecompress } from "node:zlib";
 
 import type { ProviderId } from "@aqt/turnstash-core";
-import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
 import { lockConversations } from "./conversation-locks.ts";
@@ -100,14 +100,44 @@ const chunksOf = (rows: ReadonlyArray<{ readonly id: number; readonly payload: s
   return chunks;
 };
 
+// Conversations whose every unsealed record arrived at least this long ago. One waiting to be normalized is
+// left out, because normalizing is about to read it.
+const idleConversations = (idleDays: number, ...only: ReadonlyArray<SQL>) =>
+  Effect.flatMap(Db, (db) =>
+    db
+      .select({ provider: sourceRecords.provider, conversationKey: sourceRecords.conversationKey })
+      .from(sourceRecords)
+      .where(
+        and(
+          isNotNull(sourceRecords.payload),
+          isNotNull(sourceRecords.conversationKey),
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${dirtyConversations}
+            WHERE ${dirtyConversations.provider} = ${sourceRecords.provider}
+              AND ${dirtyConversations.conversationKey} = ${sourceRecords.conversationKey})`,
+          ...only,
+        ),
+      )
+      .groupBy(sourceRecords.provider, sourceRecords.conversationKey)
+      .having(sql`max(${sourceRecords.ingestedAt}) <= now() - make_interval(days => ${idleDays})`),
+  );
+
 // The rows are locked as they are read. Ingest locks the conversation a record arrives in, which is another
 // one when a replaced record moves, and its upsert then waits here instead of being overwritten by the seal.
+// A conversation that received records after it was listed is left for a later pass.
 export const sealConversation = Effect.fn("Segments.sealConversation")(function* (
   provider: ProviderId,
   conversationKey: string,
+  idleDays: number,
 ) {
   const db = yield* Db;
   yield* lockConversations([{ provider, conversationKey }]);
+  const [idle] = yield* idleConversations(
+    idleDays,
+    eq(sourceRecords.provider, provider),
+    eq(sourceRecords.conversationKey, conversationKey),
+  );
+  if (idle === undefined) return 0;
   const rows = yield* db
     .select({ id: sourceRecords.id, payload: sql<string>`${sourceRecords.payload}` })
     .from(sourceRecords)
@@ -139,30 +169,19 @@ export const sealConversation = Effect.fn("Segments.sealConversation")(function*
   return rows.length;
 }, inTransaction);
 
-// Seals conversations whose every unsealed record arrived at least this long ago. One waiting to be
-// normalized is left alone, because normalizing is about to read it. The idle ones are listed once: the
-// listing reads every unsealed record, which is the whole archive the first time.
+// The idle conversations are listed once, because the listing reads every unsealed record, which is the whole
+// archive the first time.
 export const sealIdle = Effect.fn("Segments.sealIdle")(function* (idleDays: number) {
-  const db = yield* Db;
-  const idle = yield* db
-    .select({ provider: sourceRecords.provider, conversationKey: sourceRecords.conversationKey })
-    .from(sourceRecords)
-    .where(
-      and(
-        isNotNull(sourceRecords.payload),
-        isNotNull(sourceRecords.conversationKey),
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${dirtyConversations}
-          WHERE ${dirtyConversations.provider} = ${sourceRecords.provider}
-            AND ${dirtyConversations.conversationKey} = ${sourceRecords.conversationKey})`,
-      ),
-    )
-    .groupBy(sourceRecords.provider, sourceRecords.conversationKey)
-    .having(sql`max(${sourceRecords.ingestedAt}) <= now() - make_interval(days => ${idleDays})`);
+  const idle = yield* idleConversations(idleDays);
+  let conversations = 0;
   let records = 0;
-  for (const { provider, conversationKey } of idle)
-    if (conversationKey !== null) records += yield* sealConversation(provider, conversationKey);
-  return { conversations: idle.length, records };
+  for (const { provider, conversationKey } of idle) {
+    if (conversationKey === null) continue;
+    const sealed = yield* sealConversation(provider, conversationKey, idleDays);
+    if (sealed > 0) conversations += 1;
+    records += sealed;
+  }
+  return { conversations, records };
 });
 
 export const deleteConversationSegments = Effect.fn("Segments.deleteForConversation")(function* (

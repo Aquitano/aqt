@@ -33,7 +33,7 @@ import { applyBatch } from "../src/ingest.ts";
 import { normalizeConversation } from "../src/normalize.ts";
 import { Normalizers } from "../src/registry.ts";
 import { reprocessArchive } from "../src/reprocess.ts";
-import { payloadsOf, sealIdle } from "../src/segments.ts";
+import { payloadsOf, sealConversation, sealIdle } from "../src/segments.ts";
 import { workOnce } from "../src/worker.ts";
 import { runTest } from "./support.ts";
 
@@ -589,6 +589,22 @@ test("a sealed conversation that receives a new record normalizes with it and le
       expect((yield* stored).map((row) => row.payload)).toEqual(
         records.map((record) => record.payload),
       );
+    }),
+  );
+});
+
+test("a conversation that received records after the idle listing stays unsealed", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      yield* insertMachine;
+      const records = codexRecords();
+      const key = "00000000-0000-7000-0000-00000000bbbb";
+      yield* ingest("11111111-0000-4000-8000-000000000030", records);
+
+      expect(yield* sealConversation("codex", key, 0)).toBe(0);
+      yield* workOnce();
+      expect(yield* sealConversation("codex", key, 1)).toBe(0);
+      expect(yield* sealConversation("codex", key, 0)).toBe(records.length);
     }),
   );
 });
