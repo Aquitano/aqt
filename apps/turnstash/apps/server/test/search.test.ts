@@ -270,6 +270,52 @@ test("tool output is found on the message that made the call, and only without a
   );
 });
 
+test("the search limit counts messages, so several matching calls of one message leave room for another", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      yield* db.insert(messages).values(
+        ["parallel", "single"].map((messageKey, seq) => ({
+          conversationId: id,
+          messageKey,
+          seq,
+          role: "assistant" as const,
+          createdAt: at,
+          parts: [],
+          text: "run the build",
+        })),
+      );
+      const call = (messageKey: string, toolKey: string, output: string) => ({
+        conversationId: id,
+        messageKey,
+        toolKey,
+        name: "shell",
+        output,
+        status: "ok" as const,
+      });
+      yield* db
+        .insert(toolExecutions)
+        .values([
+          call("parallel", "first", "lighthouse lighthouse"),
+          call("parallel", "second", "lighthouse lighthouse failed"),
+          call("single", "third", "lighthouse compiled after a long wait for the remote builders"),
+        ]);
+      const hits = (yield* search({ q: "lighthouse", limit: 2 })).hits;
+      expect(hits.map((hit) => hit.messageKey)).toEqual(["parallel", "single"]);
+    }),
+  );
+});
+
 const keysFor = (q: string) =>
   search({ q }).pipe(Effect.map((result) => result.hits.map((hit) => hit.messageKey).toSorted()));
 
