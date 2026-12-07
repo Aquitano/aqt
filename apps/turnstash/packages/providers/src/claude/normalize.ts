@@ -22,6 +22,7 @@ import {
   type StreamId,
   textOfParts,
   type Usage,
+  withJsonField,
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
 
@@ -215,6 +216,20 @@ const limitWindowOf = (text: string): number | undefined => {
   return undefined;
 };
 
+// These kinds repeat the same prompt, skill, tool and agent lists in every session and run to many kilobytes. The
+// transcript names a long one and the archived record keeps its body. Other kinds, such as a queued message, can
+// be the only place the transcript shows their text.
+const repeatedAttachmentKinds: ReadonlySet<string> = new Set([
+  "prompt_snapshot",
+  "skill_listing",
+  "instructions",
+  "agent_listing_delta",
+  "mcp_instructions_delta",
+  "deferred_tools_delta",
+  "deferred_tools_record",
+]);
+const shownAttachmentChars = 2048;
+
 const normalize = (
   conversationKey: string,
   records: ReadonlyArray<SourceRecordRow>,
@@ -402,10 +417,15 @@ const normalize = (
     } else if (type === "attachment") {
       const attachment = asObject(record["attachment"]);
       if (attachment === undefined) continue;
+      const kind = asString(attachment["type"]) ?? "unknown";
+      const chars = JSON.stringify(attachment).length;
       parts.push({
         type: "opaque",
-        kind: `attachment:${asString(attachment["type"]) ?? "unknown"}`,
-        data: attachment,
+        kind: `attachment:${kind}`,
+        data:
+          repeatedAttachmentKinds.has(kind) && chars > shownAttachmentChars
+            ? { omitted: "attachment", chars }
+            : attachment,
       });
     } else if (type === "system") {
       const subtype = asString(record["subtype"]);
@@ -479,9 +499,51 @@ const normalize = (
   };
 };
 
+const repeatedChars = 1024;
+
+const toolResultTexts = (record: Schema.JsonObject): ReadonlyArray<string> =>
+  asArray(asObject(record["message"])?.["content"]).flatMap((value) => {
+    const block = asObject(value);
+    if (block === undefined || asString(block["type"]) !== "tool_result") return [];
+    const text = textOfContent(block["content"]);
+    return text === null ? [] : [text];
+  });
+
+// Returns the value itself when nothing inside it changed.
+const withoutHeldText = (value: Json, isHeld: (text: string) => boolean): Json => {
+  if (typeof value === "string")
+    return value.length > repeatedChars && isHeld(value)
+      ? { omitted: "tool_result", chars: value.length }
+      : value;
+  if (isArray(value)) {
+    const items = value.map((item) => withoutHeldText(item, isHeld));
+    return items.some((item, index) => item !== value[index]) ? items : value;
+  }
+  const object = asObject(value);
+  if (object === undefined) return value;
+  const entries = Object.entries(object).map(([key, item]): [string, Json] => [
+    key,
+    withoutHeldText(item, isHeld),
+  ]);
+  return entries.some(([key, item]) => item !== object[key]) ? Object.fromEntries(entries) : value;
+};
+
+// toolUseResult is the harness's structured copy of a tool result, and loses only the text its own tool_result
+// block repeats in full.
+const trim = (_streamId: StreamId, payload: string): string => {
+  if (payload.length <= repeatedChars || !payload.includes('"toolUseResult"')) return payload;
+  const record = parseJsonObject(payload);
+  const result = record?.["toolUseResult"];
+  if (record === undefined || result === undefined) return payload;
+  const texts = toolResultTexts(record);
+  const kept = withoutHeldText(result, (value) => texts.some((text) => text.includes(value)));
+  return kept === result ? payload : JSON.stringify(withJsonField(record, "toolUseResult", kept));
+};
+
 export const claudeNormalizer: Normalizer = {
   id: "claude",
-  parserVersion: 4,
+  parserVersion: 5,
   conversationKeyOf,
   normalize,
+  trim,
 };

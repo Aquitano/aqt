@@ -219,3 +219,151 @@ test("stable message links seek into a transcript and paginate surrounding conte
     }),
   );
 });
+
+test("tool output is found on the message that made the call, and only without a role or as a tool match", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      yield* db.insert(messages).values({
+        conversationId: id,
+        messageKey: "caller",
+        seq: 0,
+        role: "assistant",
+        createdAt: at,
+        parts: [],
+        text: "run the build",
+      });
+      yield* db.insert(toolExecutions).values([
+        {
+          conversationId: id,
+          messageKey: "caller",
+          toolKey: "first",
+          name: "shell",
+          output: "lighthouse failed to compile",
+          status: "error",
+        },
+        {
+          conversationId: id,
+          messageKey: "caller",
+          toolKey: "second",
+          name: "shell",
+          output: "lighthouse compiled",
+          status: "ok",
+        },
+      ]);
+      const hits = (yield* search({ q: "lighthouse" })).hits;
+      expect(hits.map((hit) => [hit.messageKey, hit.role])).toEqual([["caller", "tool"]]);
+      expect(hits[0]?.snippet).toContain("<b>lighthouse</b>");
+      expect((yield* search({ q: "lighthouse", role: "tool" })).hits).toHaveLength(1);
+      expect((yield* search({ q: "lighthouse", role: "assistant" })).hits).toEqual([]);
+    }),
+  );
+});
+
+test("the search limit counts messages, so several matching calls of one message leave room for another", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      yield* db.insert(messages).values(
+        ["parallel", "single"].map((messageKey, seq) => ({
+          conversationId: id,
+          messageKey,
+          seq,
+          role: "assistant" as const,
+          createdAt: at,
+          parts: [],
+          text: "run the build",
+        })),
+      );
+      const call = (messageKey: string, toolKey: string, output: string) => ({
+        conversationId: id,
+        messageKey,
+        toolKey,
+        name: "shell",
+        output,
+        status: "ok" as const,
+      });
+      yield* db
+        .insert(toolExecutions)
+        .values([
+          call("parallel", "first", "lighthouse lighthouse"),
+          call("parallel", "second", "lighthouse lighthouse failed"),
+          call("single", "third", "lighthouse compiled after a long wait for the remote builders"),
+        ]);
+      const hits = (yield* search({ q: "lighthouse", limit: 2 })).hits;
+      expect(hits.map((hit) => hit.messageKey)).toEqual(["parallel", "single"]);
+    }),
+  );
+});
+
+const keysFor = (q: string) =>
+  search({ q }).pipe(Effect.map((result) => result.hits.map((hit) => hit.messageKey).toSorted()));
+
+test("a word of an identifier finds it in message text and tool output, and the identifier matches only itself", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      yield* db.insert(messages).values([
+        {
+          conversationId: id,
+          messageKey: "identifier",
+          seq: 0,
+          role: "assistant",
+          createdAt: at,
+          parts: [],
+          text: "call normalizeConversation next",
+        },
+        {
+          conversationId: id,
+          messageKey: "prose",
+          seq: 1,
+          role: "assistant",
+          createdAt: at,
+          parts: [],
+          text: "normalize every conversation",
+        },
+      ]);
+      yield* db.insert(toolExecutions).values({
+        conversationId: id,
+        messageKey: "prose",
+        toolKey: "query",
+        name: "shell",
+        output: "relation source_records does not exist",
+        status: "error",
+      });
+      expect(yield* keysFor("normalize")).toEqual(["identifier", "prose"]);
+      expect(yield* keysFor("normalizeConversation")).toEqual(["identifier"]);
+      expect(yield* keysFor("records")).toEqual(["prose"]);
+    }),
+  );
+});
