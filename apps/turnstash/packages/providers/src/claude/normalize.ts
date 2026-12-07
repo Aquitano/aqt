@@ -216,8 +216,18 @@ const limitWindowOf = (text: string): number | undefined => {
   return undefined;
 };
 
-// Prompt snapshots, skill listings and tool lists repeat in every session and run to many kilobytes. The
-// transcript names such an attachment and the archived record keeps its body.
+// These kinds repeat the same prompt, skill, tool and agent lists in every session and run to many kilobytes. The
+// transcript names a long one and the archived record keeps its body. Other kinds, such as a queued message, can
+// be the only place the transcript shows their text.
+const repeatedAttachmentKinds: ReadonlySet<string> = new Set([
+  "prompt_snapshot",
+  "skill_listing",
+  "instructions",
+  "agent_listing_delta",
+  "mcp_instructions_delta",
+  "deferred_tools_delta",
+  "deferred_tools_record",
+]);
 const shownAttachmentChars = 2048;
 
 const normalize = (
@@ -407,11 +417,15 @@ const normalize = (
     } else if (type === "attachment") {
       const attachment = asObject(record["attachment"]);
       if (attachment === undefined) continue;
+      const kind = asString(attachment["type"]) ?? "unknown";
       const chars = JSON.stringify(attachment).length;
       parts.push({
         type: "opaque",
-        kind: `attachment:${asString(attachment["type"]) ?? "unknown"}`,
-        data: chars > shownAttachmentChars ? { omitted: "attachment", chars } : attachment,
+        kind: `attachment:${kind}`,
+        data:
+          repeatedAttachmentKinds.has(kind) && chars > shownAttachmentChars
+            ? { omitted: "attachment", chars }
+            : attachment,
       });
     } else if (type === "system") {
       const subtype = asString(record["subtype"]);
@@ -517,7 +531,7 @@ const withoutHeldText = (value: Json, isHeld: (text: string) => boolean): Json =
 // toolUseResult is the harness's structured copy of a tool result, and loses only the text its own tool_result
 // block repeats in full.
 const trim = (_streamId: StreamId, payload: string): string => {
-  if (payload.length <= repeatedChars) return payload;
+  if (payload.length <= repeatedChars || !payload.includes('"toolUseResult"')) return payload;
   const record = parseJsonObject(payload);
   const result = record?.["toolUseResult"];
   if (record === undefined || result === undefined) return payload;
