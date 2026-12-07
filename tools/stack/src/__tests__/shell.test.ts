@@ -19,7 +19,9 @@ describe("BunShellRunner", () => {
     directories.push(root);
     const shell = new BunShellRunner();
     const destination = join(root, "app");
+    expect(await shell.exists(destination)).toBe(false);
     await shell.reserveDirectory(destination);
+    expect(await shell.exists(destination)).toBe(true);
     await shell.writeFile(join(destination, "package.json"), '{"name":"@aqt/example"}');
     await rejects(shell.reserveDirectory(destination));
     expect(await shell.readPackageJson(join(destination, "package.json"))).toEqual({

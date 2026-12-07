@@ -82,13 +82,17 @@ describe("workspace scaffold", () => {
   test("creates an app with shared tooling, @aqt/ui, ArkType, and root CI", async () => {
     const shell = new RecordingShell();
     await scaffold(config, shell, step, ROOT);
-    for (const arg of [APP, "--disable-git", "--skip-install"]) {
+    for (const arg of [APP, "--disable-git", "--skip-install", "--no-eslint", "--react-compiler"]) {
       expect(shell.calls[0]?.args).toContain(arg);
     }
     const pkg = await shell.readPackageJson(`${APP}/package.json`);
     expect(pkg.name).toBe("@aqt/example");
     expect(pkg.devDependencies?.["@aqt/config"]).toBe("workspace:*");
     expect(pkg.devDependencies?.typescript).toBe("7.0.2");
+    expect(pkg.devDependencies?.["vite-plus"]).toBe("catalog:");
+    expect(pkg.scripts?.test).toBe("vp test run");
+    expect(pkg.scripts?.lint).toBe("vp lint --nextjs-plugin");
+    expect(pkg.scripts?.typecheck).toContain("next typegen");
     expect(pkg.dependencies?.next).toBe("16.3.4");
     expect(pkg.dependencies?.["@aqt/ui"]).toBe("workspace:*");
     expect(pkg.dependencies?.react).toBe("catalog:");

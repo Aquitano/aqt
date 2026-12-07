@@ -223,8 +223,12 @@ test("catalog versions are stable across key order and refreshes carry dropped r
   expect(next.version).not.toBe(catalog.version);
   const million = { inputTokens: 1_000_000 };
   expect(
-    priced(next, "claude-sonnet-4-5", { ...million, cacheReadTokens: 1_000_000 }).costUsd,
-  ).toBeCloseTo(4.4);
+    priced(next, "claude-sonnet-4-5", {
+      ...million,
+      outputTokens: 1_000_000,
+      cacheReadTokens: 1_000_000,
+    }).costUsd,
+  ).toBeCloseTo(24.4);
   for (const model of ["composer-2", "gpt-5.5"]) {
     expect(priced(next, model, million)).toEqual(priced(catalog, model, million));
   }

@@ -42,6 +42,11 @@ test("search and stable message URLs preserve reserved characters and validate f
 
 test("query highlights use literal text and escape transcript markup", () => {
   expect(
+    highlightSegments("a.b aXb", "a.b")
+      .filter((segment) => segment.matched)
+      .map((segment) => segment.text),
+  ).toEqual(["a.b"]);
+  expect(
     highlightSegments("go north north south", '"go north" OR -south')
       .filter((segment) => segment.matched)
       .map((segment) => segment.text),

@@ -29,14 +29,16 @@ describe("planIncrements", () => {
       publishAll,
       allowAllArtworks,
     );
-    const byKey = new Map(result.map((r) => [`${r.metric}:${r.artworkId}:${r.entityId}`, r.count]));
+    const byKey = new Map(
+      result.map((r) => [`${r.entityKind}:${r.entityId}:${r.metric}:${r.artworkId}`, r.count]),
+    );
     expect(byKey).toEqual(
       new Map([
-        ["page_view::m1", 2],
-        ["session_entered::m1", 1],
-        ["inspect_open:a1:m1", 2],
-        ["inspect_open:a2:m1", 1],
-        ["page_view::e2", 1],
+        ["exhibition:m1:page_view:", 2],
+        ["exhibition:m1:session_entered:", 1],
+        ["exhibition:m1:inspect_open:a1", 2],
+        ["exhibition:m1:inspect_open:a2", 1],
+        ["exhibition:e2:page_view:", 1],
       ]),
     );
   });
