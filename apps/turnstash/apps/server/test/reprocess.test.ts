@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -589,6 +590,42 @@ test("a sealed conversation that receives a new record normalizes with it and le
       expect((yield* stored).map((row) => row.payload)).toEqual(
         records.map((record) => record.payload),
       );
+    }),
+  );
+});
+
+test("a sealed conversation whose segment compresses poorly reads back", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      yield* insertMachine;
+      const sessionId = "11111111-1111-4111-8111-111111111112";
+      const streamId = StreamId.make(`fixture/jsonl/projects/example-slug/${sessionId}.jsonl`);
+      const records = Array.from({ length: 4 }, (_, index) =>
+        wire(
+          "claude",
+          streamId,
+          String(index),
+          JSON.stringify({
+            type: "user",
+            uuid: `00000000-0000-4000-8000-00000000010${index}`,
+            sessionId,
+            timestamp: observedAt,
+            message: { role: "user", content: randomBytes(4_500_000).toString("base64") },
+          }),
+        ),
+      );
+      for (const [index, record] of records.entries())
+        yield* ingest(`11111111-0000-4000-8000-00000000003${index}`, [record]);
+      yield* workOnce();
+      expect(yield* sealIdle(0)).toEqual({ conversations: 1, records: 4 });
+
+      yield* normalizeConversation("claude", sessionId);
+      const db = yield* Db;
+      const [normalized] = yield* db
+        .select({ messages: conversations.messageCount })
+        .from(conversations)
+        .where(eq(conversations.conversationKey, sessionId));
+      expect(normalized?.messages).toBe(4);
     }),
   );
 });

@@ -23,6 +23,9 @@ export const PgLive = Layer.unwrap(
     PgClient.layer({
       url: config.databaseUrl,
       maxConnections: 10,
+      // A sealed segment holds up to 32M characters, and one that compresses poorly, such as records that still
+      // carry inline images, reads back larger than the driver's 16 MiB default.
+      maxMessageSize: 256 * 1024 * 1024,
       startupParameters: { statement_timeout: String(config.statementTimeoutMillis) },
     }),
   ),

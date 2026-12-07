@@ -65,6 +65,7 @@ export const WorkerLive = Layer.effectDiscard(
 export const SealingLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const { sealAfterDays } = yield* ServerConfig;
+    if (sealAfterDays === 0) return;
     yield* Effect.gen(function* () {
       const sealed = yield* sealIdle(sealAfterDays);
       const dropped = yield* deleteUnreferencedSegments();
