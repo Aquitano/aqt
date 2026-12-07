@@ -54,4 +54,4 @@ Peak RSS per phase comes from `VmHWM` after resetting it through `/proc/<pid>/cl
 
 ## Baseline
 
-`baseline/` holds the summary, the full results and three analyzed plans from the default-scale run on 2026-12-07, with the product code at `4ea085a1`. Compare a later run against `baseline/results.json`. The devbox is shared with other agents and its load average was 8 to 16 during the runs, so a timing must move by more than about 20% before it counts; two baseline runs differed that much on the agent's first sync.
+`baseline/` holds the summary, the full results and three analyzed plans from the default-scale run on 2026-12-07, with the product code at `4ea085a1`. `summary-db-memory-1g.md` is the same run with `--db-memory 1g`, which leaves Postgres about 640 MB of page cache for a 3 GB database. Compare a later run against `baseline/results.json`. The devbox is shared with other agents and its load average was 8 to 16 during the runs, so a timing must move by more than about 20% before it counts; two baseline runs differed that much on the agent's first sync.
