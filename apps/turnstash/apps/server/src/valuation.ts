@@ -353,6 +353,9 @@ const swapToPending = Effect.fn("Valuation.swapToPending")(function* (catalog: C
 // its catalog, and every refresh would otherwise leave a row per request behind.
 export const pruneValuations = Effect.fn("Valuation.prune")(function* () {
   const db = yield* Db;
+  // The prune at startup can drop several catalogs of rows at once, and a timeout there would keep the server
+  // from starting.
+  yield* db.execute(sql`SET LOCAL statement_timeout = 0`);
   const [pruned] = yield* db.execute<{ count: number }>(
     sql`
     WITH stale AS (
@@ -365,7 +368,7 @@ export const pruneValuations = Effect.fn("Valuation.prune")(function* () {
     "objects",
   );
   return pruned?.count ?? 0;
-});
+}, inTransaction);
 
 export const hasCatalogWork = Effect.fn("Valuation.hasCatalogWork")(function* () {
   const db = yield* Db;
