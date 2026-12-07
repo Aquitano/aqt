@@ -12,6 +12,7 @@ import {
   streamIdOf,
   type WireRecord,
 } from "@aqt/turnstash-core";
+import { claudeNormalizer } from "@aqt/turnstash-providers";
 import { asc, eq, isNotNull, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
 
@@ -541,6 +542,53 @@ test("reprocessing trims sealed records, and deleting the conversation removes i
       yield* deleteConversation(id);
       expect(yield* db.select({ id: recordSegments.id }).from(recordSegments)).toEqual([]);
       expect(yield* db.select({ id: sourceRecords.id }).from(sourceRecords)).toEqual([]);
+    }),
+  );
+});
+
+test("a sealed conversation that receives a new record normalizes with it and leaves its sealed records as they are", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      yield* insertMachine;
+      const sessionId = "11111111-1111-4111-8111-111111111111";
+      const streamId = StreamId.make(`fixture/jsonl/projects/example-slug/${sessionId}.jsonl`);
+      const prompt = "please review the build output\n".repeat(40);
+      const user = (uuid: string, content: string) =>
+        JSON.stringify({
+          type: "user",
+          uuid,
+          sessionId,
+          timestamp: observedAt,
+          message: { role: "user", content },
+        });
+      const records = [
+        wire("claude", streamId, "0", user("00000000-0000-4000-8000-000000000001", "build it")),
+        wire(
+          "claude",
+          streamId,
+          "100",
+          JSON.stringify({
+            type: "api-request-blob",
+            sessionId,
+            hash: "b".repeat(64),
+            message: { role: "user", content: [{ type: "text", text: prompt }] },
+          }),
+        ),
+        wire("claude", streamId, "5000", user("00000000-0000-4000-8000-000000000002", prompt)),
+      ];
+      yield* ingest("11111111-0000-4000-8000-000000000020", records.slice(0, 2));
+      yield* workOnce();
+      expect(yield* sealIdle(0)).toEqual({ conversations: 1, records: 2 });
+
+      yield* ingest("11111111-0000-4000-8000-000000000021", records.slice(2));
+      yield* normalizeConversation("claude", sessionId);
+      const expected = claudeNormalizer.normalize(sessionId, records);
+      expect((yield* conversation).messages.map((message) => message.key)).toEqual(
+        expected?.messages.map((message) => message.messageKey) ?? [],
+      );
+      expect((yield* stored).map((row) => row.payload)).toEqual(
+        records.map((record) => record.payload),
+      );
     }),
   );
 });
