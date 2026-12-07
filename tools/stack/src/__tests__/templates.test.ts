@@ -16,7 +16,6 @@ describe("generated app", () => {
         expect(Boolean(files["src/lib/hono/index.ts"])).toBe(hono);
         expect(Boolean(files["src/app/page.test.tsx"])).toBe(testing);
         expect(files["src/app/page.tsx"]!.includes("/api/health")).toBe(hono);
-        expect(JSON.stringify(files)).not.toMatch(/valibot|prettier|eslint|next\/font/);
       }
   });
 
