@@ -11,6 +11,7 @@ import {
   type NormalizedToolExecution,
   type ProviderId,
   RecordKey,
+  type SourceRecordRow,
   StreamId,
   textOfParts,
 } from "@aqt/turnstash-core";
@@ -119,7 +120,6 @@ const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   return yield* db
     .select({
       id: sourceRecords.id,
-      contentHash: sourceRecords.contentHash,
       streamId: sourceStreams.streamId,
       machineId: sourceStreams.machineId,
       recordKey: sourceRecords.recordKey,
@@ -529,24 +529,12 @@ export const normalizeConversation = Effect.fn("Normalize.conversation")(functio
   if (deleted.length > 0) return null;
   const records = yield* loadRecords(provider, conversationKey);
   const payloads = yield* payloadsOf(records);
-  const rows = records.map((row) => ({
-    id: row.id,
-    contentHash: row.contentHash,
-    sealed: row.segmentRef !== null,
+  const rows = records.map((row): SourceRecordRow => ({
     streamId: StreamId.make(row.streamId),
     recordKey: RecordKey.make(row.recordKey),
     payload: payloads.get(row.id) ?? "",
     observedAt: row.observedAt.toISOString(),
   }));
-  // Copies that only the whole conversation shows to be redundant are dropped while it is locked. A record
-  // replaced since it was read keeps the new version. A sealed record keeps its copy, which compressing its
-  // segment already shrinks, and still proves what an unsealed one repeats.
-  for (const [row, payload] of normalizer.withoutCopies?.(rows) ?? [])
-    if (!row.sealed)
-      yield* db
-        .update(sourceRecords)
-        .set({ payload })
-        .where(and(eq(sourceRecords.id, row.id), eq(sourceRecords.contentHash, row.contentHash)));
   const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, rows);
   if (normalized === null) {
     yield* db

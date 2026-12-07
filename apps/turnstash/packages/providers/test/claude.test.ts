@@ -433,62 +433,6 @@ test("trimming drops tool output the result block repeats, and nothing else", as
   ]);
 });
 
-test("an API request blob loses only the text another record of the conversation holds", async () => {
-  const prompt = "please review the build output\n".repeat(40);
-  const notice = "<system-reminder>injected context\n</system-reminder>".repeat(30);
-  const streamId = streamIdOf({
-    kind: "jsonl",
-    root: configRoot,
-    relativePath: `projects/extra/${session}.jsonl`,
-  });
-  const blob = (hash: string, content: ReadonlyArray<object>) =>
-    JSON.stringify({
-      type: "api-request-blob",
-      sessionId: session,
-      hash: hash.repeat(64),
-      message: { role: "user", content },
-    });
-  const wire = blob("b", [
-    { type: "text", text: notice },
-    { type: "text", text: prompt },
-  ]);
-  const rows = [
-    ...(await conversationRows()),
-    ...jsonlRows(
-      streamId,
-      [
-        JSON.stringify({
-          type: "user",
-          uuid: "00000000-0000-4000-8000-0000000000ac",
-          sessionId: session,
-          timestamp: "2026-09-21T12:00:01.000Z",
-          message: { role: "user", content: prompt },
-        }),
-        wire,
-        blob("c", [{ type: "text", text: notice }]),
-      ].join("\n"),
-      "2026-09-21T12:00:00.000Z",
-    ),
-  ];
-  const kept = claudeNormalizer.withoutCopies?.(rows) ?? new Map<SourceRecordRow, string>();
-
-  expect([...kept].map(([row, payload]) => [row.payload, payload])).toEqual([
-    [
-      wire,
-      blob("b", [
-        { type: "text", text: notice },
-        { type: "text", text: { omitted: "transcript", chars: prompt.length } },
-      ]),
-    ],
-  ]);
-  expect(
-    claudeNormalizer.normalize(
-      session,
-      rows.map((row) => ({ ...row, payload: kept.get(row) ?? row.payload })),
-    ),
-  ).toEqual(claudeNormalizer.normalize(session, rows));
-});
-
 test("a long attachment is named in the transcript without its body", () => {
   const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
   const attachment = { type: "skill_listing", content: "skill ".repeat(600) };
