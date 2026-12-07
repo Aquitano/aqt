@@ -379,10 +379,10 @@ test("a rate limit error becomes a limit hit that names its window", () => {
   ]);
 });
 
-test("trimming drops API request copies and tool output the result block repeats, and nothing else", async () => {
+test("trimming drops tool output the result block repeats, and nothing else", async () => {
   const output = "line of build output\n".repeat(80);
   const file = "export const kept = true;\n".repeat(80);
-  const toolResult = JSON.stringify({
+  const toolResult = {
     type: "user",
     uuid: "00000000-0000-4000-8000-0000000000aa",
     sessionId: session,
@@ -392,18 +392,12 @@ test("trimming drops API request copies and tool output the result block repeats
       content: [{ type: "tool_result", tool_use_id: "toolu_trim", content: output }],
     },
     toolUseResult: { stdout: output, stderr: "", interrupted: false, originalFile: file },
-  });
+  };
   const wireCopy = JSON.stringify({
     type: "api-request-blob",
     sessionId: session,
     hash: "b".repeat(64),
     message: { role: "user", content: [{ type: "text", text: output }] },
-  });
-  const systemCopy = JSON.stringify({
-    type: "api-request-blob",
-    sessionId: session,
-    hash: "c".repeat(64),
-    message: { role: "system", content: [{ type: "text", text: output }] },
   });
   const rows = [
     ...(await conversationRows()),
@@ -413,7 +407,7 @@ test("trimming drops API request copies and tool output the result block repeats
         root: configRoot,
         relativePath: `projects/extra/${session}.jsonl`,
       }),
-      [toolResult, wireCopy, systemCopy].join("\n"),
+      [JSON.stringify(toolResult), wireCopy].join("\n"),
       "2026-09-21T12:00:00.000Z",
     ),
   ];
@@ -426,24 +420,73 @@ test("trimming drops API request copies and tool output the result block repeats
   );
   expect(trimmed.map((row) => trimOf(row.payload))).toEqual(trimmed.map((row) => row.payload));
   const changed = trimmed.filter((row, index) => row.payload !== rows[index]?.payload);
-  expect(changed.map((row) => JSON.parse(row.payload))).toEqual([
-    {
-      ...JSON.parse(toolResult),
+  expect(changed.map((row) => row.payload)).toEqual([
+    JSON.stringify({
+      ...toolResult,
       toolUseResult: {
         stdout: { omitted: "tool_result", chars: output.length },
         stderr: "",
         interrupted: false,
         originalFile: file,
       },
-    },
-    {
-      ...JSON.parse(wireCopy),
-      message: {
-        omitted: "api-request",
-        chars: JSON.stringify(JSON.parse(wireCopy).message).length,
-      },
-    },
+    }),
   ]);
+});
+
+test("an API request blob loses only the text another record of the conversation holds", async () => {
+  const prompt = "please review the build output\n".repeat(40);
+  const notice = "<system-reminder>injected context\n</system-reminder>".repeat(30);
+  const streamId = streamIdOf({
+    kind: "jsonl",
+    root: configRoot,
+    relativePath: `projects/extra/${session}.jsonl`,
+  });
+  const blob = (hash: string, content: ReadonlyArray<object>) =>
+    JSON.stringify({
+      type: "api-request-blob",
+      sessionId: session,
+      hash: hash.repeat(64),
+      message: { role: "user", content },
+    });
+  const wire = blob("b", [
+    { type: "text", text: notice },
+    { type: "text", text: prompt },
+  ]);
+  const rows = [
+    ...(await conversationRows()),
+    ...jsonlRows(
+      streamId,
+      [
+        JSON.stringify({
+          type: "user",
+          uuid: "00000000-0000-4000-8000-0000000000ac",
+          sessionId: session,
+          timestamp: "2026-09-21T12:00:01.000Z",
+          message: { role: "user", content: prompt },
+        }),
+        wire,
+        blob("c", [{ type: "text", text: notice }]),
+      ].join("\n"),
+      "2026-09-21T12:00:00.000Z",
+    ),
+  ];
+  const kept = claudeNormalizer.withoutCopies?.(rows) ?? new Map<SourceRecordRow, string>();
+
+  expect([...kept].map(([row, payload]) => [row.payload, payload])).toEqual([
+    [
+      wire,
+      blob("b", [
+        { type: "text", text: notice },
+        { type: "text", text: { omitted: "transcript", chars: prompt.length } },
+      ]),
+    ],
+  ]);
+  expect(
+    claudeNormalizer.normalize(
+      session,
+      rows.map((row) => ({ ...row, payload: kept.get(row) ?? row.payload })),
+    ),
+  ).toEqual(claudeNormalizer.normalize(session, rows));
 });
 
 test("a long attachment is named in the transcript without its body", () => {

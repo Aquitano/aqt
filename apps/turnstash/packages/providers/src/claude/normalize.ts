@@ -485,8 +485,7 @@ const normalize = (
   };
 };
 
-const repeatedOutputChars = 1024;
-const transcriptRoles = new Set(["user", "assistant"]);
+const repeatedChars = 1024;
 
 const toolResultTexts = (record: Schema.JsonObject): ReadonlyArray<string> =>
   asArray(asObject(record["message"])?.["content"]).flatMap((value) => {
@@ -497,46 +496,73 @@ const toolResultTexts = (record: Schema.JsonObject): ReadonlyArray<string> =>
   });
 
 // Returns the value itself when nothing inside it changed.
-const withoutRepeatedText = (value: Json, texts: ReadonlyArray<string>): Json => {
+const withoutHeldText = (value: Json, isHeld: (text: string) => boolean, omitted: string): Json => {
   if (typeof value === "string")
-    return value.length > repeatedOutputChars && texts.some((text) => text.includes(value))
-      ? { omitted: "tool_result", chars: value.length }
-      : value;
+    return value.length > repeatedChars && isHeld(value) ? { omitted, chars: value.length } : value;
   if (isArray(value)) {
-    const items = value.map((item) => withoutRepeatedText(item, texts));
+    const items = value.map((item) => withoutHeldText(item, isHeld, omitted));
     return items.some((item, index) => item !== value[index]) ? items : value;
   }
   const object = asObject(value);
   if (object === undefined) return value;
   const entries = Object.entries(object).map(([key, item]): [string, Json] => [
     key,
-    withoutRepeatedText(item, texts),
+    withoutHeldText(item, isHeld, omitted),
   ]);
   return entries.some(([key, item]) => item !== object[key]) ? Object.fromEntries(entries) : value;
 };
 
-// Claude Code logs each API request beside the transcript: an api-request-blob holds one wire message. The
-// transcript records already carry what a user or assistant message says; a system message exists only in its
-// blob and is kept. toolUseResult is the harness's structured copy of a tool result, and loses only the text
-// its own tool_result block repeats in full.
+const collectLongTexts = (value: Json, into: Set<string>): void => {
+  if (typeof value === "string") {
+    if (value.length > repeatedChars) into.add(value);
+  } else if (isArray(value)) for (const item of value) collectLongTexts(item, into);
+  else {
+    const object = asObject(value);
+    if (object !== undefined)
+      for (const item of Object.values(object)) collectLongTexts(item, into);
+  }
+};
+
+// toolUseResult is the harness's structured copy of a tool result, and loses only the text its own tool_result
+// block repeats in full.
 const trim = (_streamId: StreamId, payload: string): string => {
-  if (payload.length <= repeatedOutputChars) return payload;
+  if (payload.length <= repeatedChars) return payload;
   const record = parseJsonObject(payload);
-  if (record === undefined) return payload;
-  const wireMessage = asObject(record["message"]);
-  if (record["type"] === "api-request-blob")
-    return wireMessage === undefined || !transcriptRoles.has(asString(wireMessage["role"]) ?? "")
-      ? payload
-      : JSON.stringify(
-          withJsonField(record, "message", {
-            omitted: "api-request",
-            chars: JSON.stringify(wireMessage).length,
-          }),
-        );
-  const result = record["toolUseResult"];
-  if (result === undefined) return payload;
-  const kept = withoutRepeatedText(result, toolResultTexts(record));
+  const result = record?.["toolUseResult"];
+  if (record === undefined || result === undefined) return payload;
+  const texts = toolResultTexts(record);
+  const kept = withoutHeldText(
+    result,
+    (value) => texts.some((text) => text.includes(value)),
+    "tool_result",
+  );
   return kept === result ? payload : JSON.stringify(withJsonField(record, "toolUseResult", kept));
+};
+
+const isApiRequestBlob = (record: Schema.JsonObject | undefined) =>
+  record?.["type"] === "api-request-blob";
+
+// Claude Code logs each API request beside the transcript, and an api-request-blob holds one wire message. Most
+// of it repeats transcript records. A user message can also carry an injected notice that no record holds, so a
+// blob loses only text that another record of the conversation holds verbatim. Blobs never prove each other.
+const withoutCopies = <Row extends SourceRecordRow>(
+  records: ReadonlyArray<Row>,
+): ReadonlyMap<Row, string> => {
+  if (!records.some((row) => row.payload.includes("api-request-blob"))) return new Map();
+  const parsed = records.map((row) => ({ row, record: parseJsonObject(row.payload) }));
+  const held = new Set<string>();
+  for (const { record } of parsed)
+    if (record !== undefined && !isApiRequestBlob(record)) collectLongTexts(record, held);
+  return new Map(
+    parsed.flatMap(({ row, record }) => {
+      const message = record?.["message"];
+      if (record === undefined || message === undefined || !isApiRequestBlob(record)) return [];
+      const kept = withoutHeldText(message, (text) => held.has(text), "transcript");
+      return kept === message
+        ? []
+        : [[row, JSON.stringify(withJsonField(record, "message", kept))]];
+    }),
+  );
 };
 
 export const claudeNormalizer: Normalizer = {
@@ -545,4 +571,5 @@ export const claudeNormalizer: Normalizer = {
   conversationKeyOf,
   normalize,
   trim,
+  withoutCopies,
 };

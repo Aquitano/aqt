@@ -27,15 +27,23 @@ interface SnippetRow extends Record<string, unknown> {
 }
 
 // Message text and tool output each have a BM25 index. A match in tool output is reported on the message
-// that made the call, where the transcript shows the output.
+// that made the call, where the transcript shows the output. Several calls of one message can match, and only
+// the best of them is kept, so the limit counts messages.
 const indexes = {
-  messages: { table: sql`messages`, field: "text", role: sql`messages.role`, join: sql`` },
+  messages: {
+    table: sql`messages`,
+    field: "text",
+    role: sql`messages.role`,
+    join: sql``,
+    severalPerMessage: false,
+  },
   toolOutput: {
     table: sql`tool_executions`,
     field: "output",
     role: sql`'tool'::message_role`,
     join: sql`join messages on messages.conversation_id = tool_executions.conversation_id
               and messages.message_key = tool_executions.message_key`,
+    severalPerMessage: true,
   },
 } as const;
 
@@ -47,14 +55,17 @@ const searchIndex = Effect.fn("Search.index")(function* (
 ) {
   const db = yield* Db;
   const matches = sql`paradedb.parse_with_field(${index.field}, ${q}, lenient => true)`;
-  const rows = yield* db.execute<SearchRow>(
-    sql`
+  const hits = sql`
     select ${index.table}.id as hit_id, messages.conversation_id, messages.id as message_id, messages.message_key,
            messages.seq, ${index.role} as role, conversations.provider, conversations.title,
            conversations.project_key, messages.created_at, paradedb.score(${index.table}.id) as score
     from ${index.table} ${index.join} join conversations on conversations.id = messages.conversation_id
-    where ${index.table}.id @@@ ${matches} and ${filters}
-    order by score desc limit ${limit}`,
+    where ${index.table}.id @@@ ${matches} and ${filters}`;
+  const ranked = index.severalPerMessage
+    ? sql`select distinct on (message_id) * from (${hits}) as hits order by message_id, score desc`
+    : hits;
+  const rows = yield* db.execute<SearchRow>(
+    sql`select * from (${ranked}) as ranked order by score desc limit ${limit}`,
     "objects",
   );
   // The BM25 scan builds a snippet for every match it returns, before the join and the limit, so snippets are
