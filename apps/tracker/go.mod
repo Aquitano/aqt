@@ -7,7 +7,7 @@ require (
 	fyne.io/systray v1.12.2
 	github.com/andybalholm/cascadia v1.3.5
 	github.com/aquitano/aqt/packages/go/pgschema v0.0.0
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
