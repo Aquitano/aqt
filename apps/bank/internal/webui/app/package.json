@@ -15,7 +15,7 @@
   "dependencies": {
     "@aqt/ui": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-query": "^5.108.5",
     "arktype": "^2.2.10",
     "lucide-react": "catalog:",
     "react": "^19.3.1",

@@ -12,9 +12,9 @@
     "@aqt/turnstash-analysis": "workspace:*",
     "@aqt/turnstash-api": "workspace:*",
     "@aqt/ui": "workspace:*",
-    "@tanstack/react-query": "^5.108.4",
-    "@tanstack/react-router": "^1.170.46",
-    "@tanstack/react-virtual": "^3.14.28",
+    "@tanstack/react-query": "^5.108.5",
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-virtual": "^3.14.32",
     "cn": "^0.5.2",
     "effect": "catalog:",
     "lucide-react": "catalog:",
@@ -22,9 +22,9 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "recharts": "3.11.2",
+    "recharts": "3.11.3",
     "remark-gfm": "^4.0.1",
-    "simple-icons": "^16.38.1"
+    "simple-icons": "^16.39.0"
   },
   "devDependencies": {
     "@aqt/config": "workspace:*",
