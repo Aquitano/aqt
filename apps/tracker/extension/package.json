@@ -11,7 +11,7 @@
     "test": "vp test run"
   },
   "dependencies": {
-    "arktype": "^2.2.10",
+    "arktype": "^3.0.4",
     "oauth4webapi": "^3.8.9"
   },
   "devDependencies": {
