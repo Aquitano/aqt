@@ -1,5 +1,7 @@
 import {
   encodedJsonBytes,
+  type Normalizer,
+  omitInlineImages,
   RecordKey,
   type RawRecord,
   type SqliteTableSource,
@@ -8,7 +10,12 @@ import {
 import { Effect, Schema } from "effect";
 
 import { openSqlite, type SqliteRow, sqliteOperation } from "../sqlite.ts";
-import { type ExtractionLimits, extractionLimits, type SkippedRecord } from "./limits.ts";
+import {
+  type ExtractionLimits,
+  extractionLimits,
+  maxRawBytes,
+  type SkippedRecord,
+} from "./limits.ts";
 
 const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 export const SqliteKey = Schema.Union([Schema.String, Schema.Finite, Schema.BigInt]);
@@ -36,7 +43,10 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
   streamId: StreamId,
   absolutePath: string,
   source: SqliteTableSource,
-  options: Partial<ExtractionLimits> & { readonly after?: SqliteKey } = {},
+  options: Partial<ExtractionLimits> & {
+    readonly after?: SqliteKey;
+    readonly trim?: Normalizer["trim"];
+  } = {},
 ) {
   const limits = yield* extractionLimits(options);
   const db = yield* openSqlite(absolutePath, { readonly: true });
@@ -76,7 +86,12 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
         recordKey: RecordKey.make(String(key)),
         payload: canonicalJson(row),
       };
-      const recordBytes = encodedJsonBytes(record);
+      let recordBytes = encodedJsonBytes(record);
+      if (recordBytes > limits.maxBytes && recordBytes <= maxRawBytes) {
+        const trimmed = options.trim?.(streamId, record.payload) ?? record.payload;
+        record.payload = omitInlineImages(trimmed);
+        recordBytes = encodedJsonBytes(record);
+      }
       // A row larger than the limit can never be sent; paging past it keeps later rows flowing.
       if (recordBytes > limits.maxBytes) {
         skipped.push({ recordKey: record.recordKey, bytes: recordBytes });

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   MachineId,
+  omitInlineImages,
   parseJsonObject,
   RecordKey,
   sha256Hex,
@@ -155,7 +156,7 @@ const image = "iVBOR".padEnd(2000, "A");
 const imageData = Buffer.from(image, "base64");
 const imageSha256 = sha256Hex(imageData);
 
-const claudePrompt = (session: string) =>
+const claudePrompt = (session: string, result?: string) =>
   wire(
     "claude",
     StreamId.make(`fixture/jsonl/projects/example-slug/${session}.jsonl`),
@@ -169,6 +170,7 @@ const claudePrompt = (session: string) =>
         role: "user",
         content: [
           { type: "text", text: "what is this" },
+          ...(result ? [{ type: "tool_result", tool_use_id: "read", content: result }] : []),
           { type: "image", source: { type: "base64", media_type: "image/png", data: image } },
         ],
       },
@@ -228,6 +230,42 @@ test("reprocessing retains old blob references when a record also gains an attac
       expect((yield* db.select().from(recordBlobs)).length).toBe(2);
       expect((yield* reprocessArchive()).trimmed).toBe(0);
       expect(yield* getBlob(imageSha256)).toEqual(imageData);
+    }),
+  );
+});
+
+test("an image-free edit retains only files already linked to that record", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      yield* insertMachine;
+      const db = yield* Db;
+      const originalSession = "22222222-2222-4222-8222-222222222222";
+      const data = Buffer.from("tool image");
+      const original = claudePrompt(
+        originalSession,
+        `data:image/png;base64,${data.toString("base64")}`,
+      );
+      const other = claudePrompt("33333333-3333-4333-8333-333333333333");
+      yield* ingest(crypto.randomUUID(), [original]);
+      const updated = original.payload.replace("what is this", "what changed");
+      yield* ingest(crypto.randomUUID(), [
+        { ...original, payload: omitInlineImages(updated), contentHash: sha256Hex(updated) },
+        { ...other, payload: omitInlineImages(other.payload) },
+      ]);
+      yield* workOnce();
+      expect(yield* getBlob(imageSha256)).toEqual(imageData);
+      expect(yield* getBlob(sha256Hex(data))).toEqual(data);
+      const linked = yield* db
+        .select({ record: sourceRecords.conversationKey })
+        .from(recordBlobs)
+        .innerJoin(sourceRecords, eq(sourceRecords.id, recordBlobs.recordId));
+      expect(linked.map((item) => item.record)).toEqual([originalSession, originalSession]);
+      const files = (yield* conversation).messages.flatMap((message) =>
+        message.parts.filter((part) => part.type === "image"),
+      );
+      expect(files).toHaveLength(3);
+      expect(files.some((file) => file.sha256 === sha256Hex(data))).toBe(true);
+      expect(files.filter((file) => file.sha256 === imageSha256)).toHaveLength(1);
     }),
   );
 });

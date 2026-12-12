@@ -321,15 +321,17 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     ) {
       const metadata = yield* Schema.decodeUnknownEffect(IngestBatchMetadata)(input);
       const { maxRecords, maxBytes } = yield* extractionLimits(options);
-      if (encodedJsonBytes({ ...metadata, records: [] }) > maxBytes) {
+      const envelope = encodedJsonBytes({ ...metadata, records: [] });
+      if (envelope > maxBytes) {
         return yield* Effect.fail(new BatchEnvelopeTooLarge({ maxBytes }));
       }
       // Immediate, because a deferred transaction that reads before writing fails at once with
       // SQLITE_BUSY_SNAPSHOT when another sync commits in between, without waiting on busy_timeout.
       return yield* sqliteOperation("claimBatch", path, () => {
         const claim = db.transaction(() => {
-          let bytes = encodedJsonBytes({ ...metadata, records: [] });
+          let bytes = envelope;
           const claimed: Array<number> = [];
+          const records: Array<WireRecord> = [];
           // A cached statement left mid-iteration by an early break resumes after the break point on the next
           // claim, silently skipping the row that did not fit, so the candidates are read eagerly.
           const pending = db
@@ -344,7 +346,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
           for (const row of pending) {
             const { id, ...record } = Schema.decodeUnknownSync(OutboxRow)(row);
             const recordBytes = encodedJsonBytes(record);
-            const singleBatchBytes = encodedJsonBytes({ ...metadata, records: [record] });
+            const singleBatchBytes = envelope + recordBytes;
             if (singleBatchBytes > maxBytes) {
               reject.run(id, singleBatchBytes);
               continue;
@@ -352,6 +354,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             const addedBytes = recordBytes + (claimed.length > 0 ? 1 : 0);
             if (bytes + addedBytes > maxBytes) break;
             claimed.push(id);
+            records.push(record);
             bytes += addedBytes;
             if (claimed.length === maxRecords) break;
           }
@@ -362,7 +365,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
               "INSERT INTO outbox_batches (batch_id, machine_id, agent_version) VALUES (?, ?, ?)",
             ).run(metadata.batchId, metadata.machineId, metadata.agentVersion);
           }
-          return { ...metadata, records: rowsForBatch(metadata.batchId) };
+          return { ...metadata, records };
         });
         return claim.immediate();
       });

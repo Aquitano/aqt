@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { extractInlineBlobs, omitInlineBlobs } from "../src/blobs.ts";
+import { extractInlineBlobs, omitInlineBlobs, omitInlineImages } from "../src/blobs.ts";
 import { sha256Hex } from "../src/hash.ts";
 
 test("inline base64 images give way to their size while signatures and plain records stay as they were", () => {
@@ -45,6 +45,85 @@ test("inline base64 images give way to their size while signatures and plain rec
   );
   const plain = '{ "type": "user",  "text": "spacing kept" }';
   expect(omitInlineBlobs(plain)).toBe(plain);
+});
+
+test("image bodies are removed even in tool JSON without changing text fields or other media", () => {
+  const data = Buffer.from([251, 255, 222, 250]).toString("base64");
+  const url = "data:image/png;charset=UTF-8;base64," + encodeURIComponent(data);
+  const reference = { omitted: "base64", bytes: 4, sha256: sha256Hex(Buffer.from(data, "base64")) };
+  const marker = { ...reference, mediaType: "image/png" };
+  const doc = { type: "application/pdf", base64: "JVBERi0xLjQ=" };
+  const source = {
+    url,
+    text: url,
+    caption: "Screenshot ![](data:image/png;base64,iVBORw0KGgoA\nAAANSUhEUgAA\nAAAA==) below.",
+    untyped: { base64: doc.base64 },
+    png: { base64: "iVBORw0KGgoA\nAAANSUhEUgAA" },
+    output: JSON.stringify({ type: "image", mimeType: "image/png", data }),
+    doc,
+    image: "alpine:3.18",
+    images: [{ data }, { data: [1, 2, 255] }],
+    generated: { type: "image_generation_call", result: data },
+    signature: "AAAA/9j/" + "A".repeat(150),
+  };
+  const clean = omitInlineImages(JSON.stringify(source));
+  expect(JSON.parse(clean)).toEqual({
+    url: marker,
+    text: marker,
+    caption: "Screenshot ![]([image]) below.",
+    untyped: source.untyped,
+    png: {
+      base64: {
+        omitted: "base64",
+        bytes: 18,
+        sha256: sha256Hex(Buffer.from(source.png.base64, "base64")),
+      },
+    },
+    output: JSON.stringify({ type: "image", mimeType: "image/png", data: marker }),
+    doc,
+    image: source.image,
+    images: [
+      { data: reference },
+      { data: { omitted: "base64", bytes: 3, sha256: sha256Hex(Buffer.from([1, 2, 255])) } },
+    ],
+    generated: { type: "image_generation_call", result: reference },
+    signature: source.signature,
+  });
+  expect(omitInlineImages(clean)).toBe(clean);
+  const gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw";
+  const escaped = gif.replace("///", "%2F%2F%2F");
+  for (const uri of [
+    gif,
+    escaped,
+    escaped + "%3D%3D",
+    escaped + "%3D%3D%0D%0A",
+    escaped.replace("IAAA", "IAAA%0D%0A"),
+  ]) {
+    for (const line of ["OK", "NAME=value"]) {
+      const text = uri + "\n" + line;
+      const expected = "[image]\n" + line;
+      expect(omitInlineImages(text)).toBe(expected);
+      expect(omitInlineImages(JSON.stringify([text]))).toBe(JSON.stringify([expected]));
+    }
+  }
+  expect(omitInlineImages(gif + "\n100% complete")).toBe("[image]\n100% complete");
+  expect(omitInlineImages(gif.replace("AOw", "A\nOw") + " after")).toBe("[image] after");
+  expect(omitInlineImages(gif + "\nI checked this.")).toBe("[image]\nI checked this.");
+  expect(omitInlineImages(gif + "\nThanks.")).toBe("[image]\nThanks.");
+  expect(omitInlineImages(gif + "\nOK\nI checked this.")).toBe("[image]\nOK\nI checked this.");
+  expect(omitInlineImages(JSON.stringify([gif + "\nOK"]))).toBe(JSON.stringify(["[image]\nOK"]));
+  expect(omitInlineImages("iVBORw0KGgoA \r\n  AAANSUhEUgAA\t\nAAAA==")).toBe("[image]");
+  expect(omitInlineImages("data:image/png;base64,ABCD\nEFGH after")).toBe("[image] after");
+  expect(omitInlineImages("data:image/png;base64,QUJD\nKeep this text")).toBe(
+    "[image]\nKeep this text",
+  );
+  expect(omitInlineImages("data:image/png;base64,YQ== keep this text")).toBe(
+    "[image] keep this text",
+  );
+  expect(omitInlineImages("before data:image/svg+xml,<svg width='10'></svg> after")).toBe(
+    "before [image] after",
+  );
+  expect(omitInlineImages("see ![](" + url + ") below")).toBe("see ![]([image]) below");
 });
 
 test("extracting names each inline file by its sha256 in the marker and returns it once", () => {

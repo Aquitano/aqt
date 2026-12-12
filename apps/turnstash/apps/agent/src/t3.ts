@@ -6,6 +6,7 @@ import {
   type MachineId,
   type ProviderId,
   providerIds,
+  omitInlineImages,
   redact,
   T3Run,
   T3Thread,
@@ -91,7 +92,8 @@ const Timestamp = Schema.NullOr(IsoTimestamp);
 const Flag = Schema.NullOr(Schema.Number);
 
 const fastOf = (value: number | null) => (value === null ? null : value === 1);
-const redactedOrNull = (value: string | null) => (value === null ? null : redact(value).text);
+const redactedOrNull = (value: string | null) =>
+  value === null ? null : omitInlineImages(redact(value).text);
 
 const ThreadRow = Schema.Struct({
   id: Schema.String,
@@ -146,7 +148,9 @@ const threadOf = (row: typeof ThreadRow.Type): T3Thread => ({
   fast: fastOf(row.fast),
   branch: redactedOrNull(row.branch),
   worktreePath: redactedOrNull(row.worktree_path),
-  pullRequests: row.pull_requests.flatMap((url) => (url === null ? [] : [redact(url).text])),
+  pullRequests: row.pull_requests.flatMap((url) =>
+    url === null ? [] : [omitInlineImages(redact(url).text)],
+  ),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   archivedAt: row.archived_at,

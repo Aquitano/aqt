@@ -48,7 +48,7 @@ export const batchLimits = {
 } as const;
 
 export const encodedJsonBytes = (value: Schema.Json): number =>
-  new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  Buffer.byteLength(JSON.stringify(value));
 
 export const WireRecord = Schema.Struct({
   provider: ProviderId,

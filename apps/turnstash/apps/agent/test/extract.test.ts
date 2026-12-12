@@ -81,10 +81,20 @@ test("a line over the send limit is sent without its inline images when that mak
     const page = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 1000 }));
     expect(page.skipped).toEqual([]);
     expect(page.records.map((record) => record.payload)).toEqual([
-      JSON.stringify(image({ omitted: "base64", bytes: 3000 })),
+      JSON.stringify(
+        image({ omitted: "base64", bytes: 3000, sha256: sha256Hex(Buffer.alloc(3000)) }),
+      ),
     ]);
     expect(page.checkpoint.byteOffset).toBe(Buffer.byteLength(line) + 1);
     expect(page.hasMore).toBe(true);
+
+    const snapshot = join(directory, "session.json");
+    await Bun.write(snapshot, JSON.stringify({ text: "keep me", output: line }));
+    const saved = await run(extractWholeFile(streamId, snapshot, { maxBytes: 1000 }));
+    expect(JSON.parse(saved.payload)).toEqual({
+      text: "keep me",
+      output: page.records[0]?.payload,
+    });
   }));
 
 test("a line over the send limit nested too deeply to strip is skipped", () =>
@@ -244,6 +254,29 @@ test("SQLite extraction pages by the native key and sees updates on a fresh scan
     expect(oversized.records).toEqual([]);
     expect(oversized.skipped.map((record) => String(record.recordKey))).toEqual(["1", "2", "10"]);
     expect(oversized.nextKey).toBeNull();
+    const images = new Database(path);
+    images.query("UPDATE records SET value = ? WHERE id = 10").run(
+      JSON.stringify({
+        text: "keep me",
+        image_url: "data:image/png;base64," + "A".repeat(4000),
+      }),
+    );
+    images.close();
+    const compact = await run(
+      extractSqliteTable(streamId, path, source, { after: 2, maxBytes: 500 }),
+    );
+    expect(compact.skipped).toEqual([]);
+    expect(JSON.parse(compact.records[0]?.payload ?? "")).toMatchObject({
+      value: JSON.stringify({
+        text: "keep me",
+        image_url: {
+          omitted: "base64",
+          bytes: 3000,
+          sha256: sha256Hex(Buffer.alloc(3000)),
+          mediaType: "image/png",
+        },
+      }),
+    });
     const missing = await run(extractSqliteTable(streamId, path, { ...source, table: "missing" }));
     expect(missing).toEqual({ records: [], skipped: [], nextKey: null });
   }));

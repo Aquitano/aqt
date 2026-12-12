@@ -120,8 +120,15 @@ const runPush = <A, E>(
 
 test("a batch whose ack is lost is retried with the same id and applied once", async () => {
   const server = makeServer();
+  const image = "data:image/png;base64,c2NyZWVuc2hvdA==";
+  const blob = Buffer.from(JSON.stringify({ images: [{ image_url: image }] })).toString("base64");
   let dropNextAck = true;
   const fetchImpl = fetchVia(async (request) => {
+    if (request.url.endsWith("/api/ingest/batches")) {
+      const body = await request.clone().text();
+      expect(body).not.toContain("c2NyZWVuc2hvdA==");
+      expect(body).not.toContain(blob);
+    }
     const response = await server.handler(request);
     if (dropNextAck && request.url.endsWith("/api/ingest/batches")) {
       dropNextAck = false;
@@ -137,9 +144,17 @@ test("a batch whose ack is lost is retried with the same id and applied once", a
         "claude",
         streamId,
         { byteOffset: 4 },
-        [record("0"), record("2")],
+        [{ ...record("0"), payload: JSON.stringify({ image_url: image }) }],
         now,
       );
+      yield* state.commitScan(
+        "cursor",
+        streamId,
+        { byteOffset: 4 },
+        [{ ...record("2"), provider: "cursor", payload: JSON.stringify({ value: blob }) }],
+        now,
+      );
+      yield* state.claimBatch({ batchId: crypto.randomUUID(), machineId, agentVersion: "old" });
       const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
       const result = yield* push(client, { machineId, agentVersion: "test" });
       return {

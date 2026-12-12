@@ -190,6 +190,18 @@ const imagePartOf = (block: Schema.JsonObject): MessagePart => {
   };
 };
 
+const inlinePartOf = (value: Json | undefined): MessagePart | undefined => {
+  if (typeof value === "string") return { type: "text", text: value };
+  if (!isArray(value) && isOmittedBlob(value) && value.mediaType?.startsWith("image/"))
+    return {
+      type: "image",
+      mediaType: value.mediaType,
+      bytes: value.bytes,
+      ...storedBlobOf(value),
+    };
+  return undefined;
+};
+
 const textOfContent = (content: Json | undefined): string | null => {
   if (typeof content === "string") return content;
   if (!isArray(content)) return null;
@@ -317,16 +329,14 @@ const normalize = (
       }
 
       const content = message["content"];
-      const blocks =
-        typeof content === "string"
-          ? [{ type: "text", text: content } satisfies Schema.JsonObject]
-          : asArray(content);
-      for (const value of blocks) {
+      const inline = inlinePartOf(content);
+      if (inline) draft.parts.push(inline);
+      for (const value of asArray(content)) {
         const block = asObject(value);
         if (block === undefined) continue;
         const blockType = asString(block["type"]);
         if (blockType === "text") {
-          draft.parts.push({ type: "text", text: asString(block["text"]) ?? "" });
+          draft.parts.push(inlinePartOf(block["text"]) ?? { type: "text", text: "" });
         } else if (blockType === "thinking") {
           draft.parts.push({ type: "thinking", text: asString(block["thinking"]) ?? "" });
         } else if (blockType === "tool_use") {
@@ -380,27 +390,32 @@ const normalize = (
 
     if (type === "user") {
       const content = asObject(record["message"])?.["content"];
-      if (typeof content === "string") {
-        parts.push({ type: "text", text: content });
+      const inline = inlinePartOf(content);
+      if (inline) {
+        parts.push(inline);
       } else {
         for (const value of asArray(content)) {
           const block = asObject(value);
           if (block === undefined) continue;
           const blockType = asString(block["type"]);
           if (blockType === "text") {
-            parts.push({ type: "text", text: asString(block["text"]) ?? "" });
+            parts.push(inlinePartOf(block["text"]) ?? { type: "text", text: "" });
           } else if (blockType === "image") {
             parts.push(imagePartOf(block));
           } else if (blockType === "tool_result") {
             role = "tool";
             const toolKey = asString(block["tool_use_id"]) ?? fallbackKey;
-            const output = textOfContent(block["content"]);
+            const result = block["content"];
+            const output = textOfContent(result);
             const isError = block["is_error"] === true;
             parts.push({ type: "tool_result", toolKey, output, ...(isError ? { isError } : {}) });
-            for (const nested of asArray(block["content"])) {
-              const nestedBlock = asObject(nested);
-              if (nestedBlock !== undefined && asString(nestedBlock["type"]) === "image") {
-                parts.push(imagePartOf(nestedBlock));
+            for (const item of isArray(result) ? result : [result]) {
+              const nested = asObject(item);
+              if (nested?.["type"] === "image") {
+                parts.push(imagePartOf(nested));
+              } else {
+                const part = inlinePartOf(nested?.["type"] === "text" ? nested["text"] : item);
+                if (part?.type === "image") parts.push(part);
               }
             }
             const tool = tools.get(toolKey);

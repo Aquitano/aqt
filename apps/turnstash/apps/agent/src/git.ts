@@ -5,6 +5,7 @@ import {
   type MachineId,
   normalizeRemoteUrl,
   redact,
+  omitInlineImages,
   type RepositoryPath,
   type RepositoryTask,
 } from "@aqt/turnstash-core";
@@ -142,7 +143,7 @@ export const readCommits = Effect.fn("Git.readCommits")(function* (
       parents: (parents ?? "").split(" ").filter((parent) => parent !== ""),
       authoredAt: authored,
       committedAt: committed,
-      subject: redact(subject ?? "").text.slice(0, 200),
+      subject: omitInlineImages(redact(subject ?? "").text).slice(0, 200),
       ref: redact(shortRef(ref ?? "")).text,
       onDefaultBranch: onDefault.has(sha),
     });

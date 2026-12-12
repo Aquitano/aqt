@@ -1,5 +1,12 @@
 import { Api } from "@aqt/turnstash-api";
-import { batchLimits, type IngestBatch, type MachineId, type Tombstone } from "@aqt/turnstash-core";
+import {
+  batchLimits,
+  omitInlineImages,
+  type IngestBatch,
+  type MachineId,
+  type Tombstone,
+} from "@aqt/turnstash-core";
+import { normalizers } from "@aqt/turnstash-providers";
 import { Effect, Option, type Redacted, Schedule } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -113,7 +120,18 @@ export const push = Effect.fn("Agent.push")(function* (
   // A refused batch is split in half until the record the server turns down is alone in its batch.
   let recordLimit: number = batchLimits.maxRecords;
   const send = Effect.fn("Agent.send")(function* (batch: IngestBatch) {
-    const result = yield* client.ingest.pushBatch({ payload: batch }).pipe(
+    // A previous agent can leave both claimed and unclaimed payloads in the outbox.
+    const records = batch.records.map((record) => {
+      const { provider, streamId, payload } = record;
+      // These providers also store JSON in SQLite BLOBs. Older agents queued it as base64.
+      const trimmed =
+        provider === "cursor" || provider === "opencode"
+          ? (normalizers[provider].trim?.(streamId, payload) ?? payload)
+          : payload;
+      const clean = omitInlineImages(trimmed);
+      return clean === payload ? record : { ...record, payload: clean };
+    });
+    const result = yield* client.ingest.pushBatch({ payload: { ...batch, records } }).pipe(
       Effect.map(Option.some),
       Effect.catchIf(isRefusal, () => Effect.succeedNone),
     );

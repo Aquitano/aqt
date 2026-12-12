@@ -1,6 +1,7 @@
 import {
   filePathOf,
   type HostEnv,
+  omitInlineImages,
   type ProviderId,
   type RawRecord,
   redact,
@@ -97,7 +98,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
 ) {
   const path = yield* Path.Path;
   const state = yield* AgentState.Service;
-  const { conversationKeyOf } = yield* Providers;
+  const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
   const absolutePath = path.join(descriptor.root.path, filePathOf(descriptor));
   const fingerprint = yield* fingerprintOf(descriptor, absolutePath);
@@ -115,19 +116,21 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     );
     return records.flatMap((record): ReadonlyArray<WireRecord> => {
       const redacted = redact(record.payload);
+      // Keep the source hash so an upgrade cannot replace an archived image on an unchanged rescan.
       const contentHash = sha256Hex(redacted.text);
       if (known.get(record.recordKey) === contentHash) return [];
       if (tombstoned.size > 0) {
-        const key = conversationKeyOf(provider, streamId, redacted.text);
+        const key = normalizer.conversationKeyOf(streamId, redacted.text);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
+      const trimmed = normalizer.trim?.(streamId, redacted.text) ?? redacted.text;
       return [
         {
           provider,
           streamId,
           recordKey: record.recordKey,
           contentHash,
-          payload: redacted.text,
+          payload: omitInlineImages(trimmed),
           observedAt,
           redactions: redacted.count,
         },
@@ -178,12 +181,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     case "sqlite": {
       let after: SqliteKey | undefined;
       while (true) {
-        const page = yield* extractSqliteTable(
-          streamId,
-          absolutePath,
-          descriptor,
-          after === undefined ? {} : { after },
-        );
+        const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
+          ...(after === undefined ? {} : { after }),
+          trim: normalizer.trim,
+        });
         const changed = yield* changedOf(page.records);
         yield* commit({ byteOffset: 0 }, changed, page.skipped);
         records += changed.length;

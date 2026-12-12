@@ -3,14 +3,16 @@ import { join } from "node:path";
 
 import {
   type HostEnv,
+  omitInlineImages,
   RecordKey,
+  sha256Hex,
   type SourceDescriptor,
   type SourceRecordRow,
   type SourceRoot,
   streamIdOf,
 } from "@aqt/turnstash-core";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option } from "effect";
+import { Effect, Option, type Schema } from "effect";
 
 import { claudeNormalizer, claudeSource } from "../src/claude/index.ts";
 import { claudeStateFiles } from "../src/claude/source.ts";
@@ -333,6 +335,38 @@ test("an image the agent sent without its data still records its size", () => {
   expect(conversation?.messages.flatMap((message) => message.parts)).toEqual([
     { type: "image", mediaType: "image/png", bytes: 3000 },
   ]);
+});
+
+test("image URIs remain visible as standalone messages and beside text in tool results", () => {
+  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
+  const image = "data:image/png;base64,AQID";
+  const part = {
+    type: "image",
+    mediaType: "image/png",
+    bytes: 3,
+    sha256: sha256Hex(new Uint8Array([1, 2, 3])),
+  } as const;
+  const partsOf = (content: Schema.Json) => {
+    const payload = omitInlineImages(
+      JSON.stringify({ type: "user", sessionId: session, message: { role: "user", content } }),
+    );
+    return claudeNormalizer.normalize(session, [
+      { streamId, recordKey: RecordKey.make("0"), payload, observedAt: "2026-09-21T12:00:00.000Z" },
+    ])?.messages[0]?.parts;
+  };
+  expect(partsOf(image)).toEqual([part]);
+  expect(
+    partsOf([
+      {
+        type: "tool_result",
+        tool_use_id: "read",
+        content: [
+          { type: "text", text: "caption" },
+          { type: "text", text: image },
+        ],
+      },
+    ]),
+  ).toEqual([{ type: "tool_result", toolKey: "read", output: "caption" }, part]);
 });
 
 test("a rate limit error becomes a limit hit that names its window", () => {

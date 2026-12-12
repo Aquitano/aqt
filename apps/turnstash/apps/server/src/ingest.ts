@@ -6,7 +6,6 @@ import type {
   ProviderId,
   StreamId,
   Tombstone,
-  WireRecord,
 } from "@aqt/turnstash-core";
 import { ConversationKey } from "@aqt/turnstash-core";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -20,6 +19,7 @@ import {
   dirtyConversations,
   ingestBatches,
   machines,
+  recordBlobs,
   sourceRecords,
   sourceStreams,
   tombstones,
@@ -72,13 +72,14 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
       streamId: record.streamId,
     });
 
-  const conversationKeyOf = (record: WireRecord): string | null =>
-    Option.getOrNull(
+  const records = batch.records.map((record) => ({
+    record,
+    conversationKey: Option.getOrNull(
       normalizers[record.provider].conversationKeyOf(record.streamId, record.payload),
-    );
+    ),
+  }));
   const providers = [...new Set(batch.records.map((record) => record.provider))];
-  const conversationKeys = batch.records.flatMap((record) => {
-    const conversationKey = conversationKeyOf(record);
+  const conversationKeys = records.flatMap(({ record, conversationKey }) => {
     return conversationKey === null ? [] : [{ provider: record.provider, conversationKey }];
   });
 
@@ -169,6 +170,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           ? []
           : yield* tx
               .select({
+                sha256: recordBlobs.sha256,
                 streamRef: sourceRecords.streamRef,
                 recordKey: sourceRecords.recordKey,
                 contentHash: sourceRecords.contentHash,
@@ -176,6 +178,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
                 observedAt: sourceRecords.observedAt,
               })
               .from(sourceRecords)
+              .leftJoin(recordBlobs, eq(sourceRecords.id, recordBlobs.recordId))
               .where(
                 and(
                   inArray(sourceRecords.streamRef, [...streamRefs.values()]),
@@ -184,11 +187,24 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
                   ]),
                 ),
               );
-      const known = new Map(existing.map((row) => [recordRef(row.streamRef, row.recordKey), row]));
+      // Only a digest already linked to this record can preserve an image on a metadata-only update.
+      const linked = new Map<string, Set<string>>();
+      const noFiles = new Set<string>();
+      const known = new Map(
+        existing.map(({ sha256, ...row }) => {
+          const ref = recordRef(row.streamRef, row.recordKey);
+          if (sha256 !== null) {
+            const hashes = linked.get(ref) ?? new Set<string>();
+            hashes.add(sha256);
+            linked.set(ref, hashes);
+          }
+          return [ref, row] as const;
+        }),
+      );
 
       const pending = new Map<string, typeof sourceRecords.$inferInsert>();
       const pendingBlobs = new Map<string, ReturnType<typeof storedRecordOf>>();
-      for (const record of batch.records) {
+      for (const { record, conversationKey } of records) {
         const streamRef = streamRefs.get(streamKey(record.provider, record.streamId));
         if (streamRef === undefined) continue;
         const ref = recordRef(streamRef, record.recordKey);
@@ -202,7 +218,6 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           note(record.provider, "duplicate");
           continue;
         }
-        const conversationKey = conversationKeyOf(record);
         if (isTombstoned(record.provider, conversationKey)) {
           note(record.provider, "duplicate");
           continue;
@@ -211,6 +226,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           normalizers[record.provider],
           record.streamId,
           record.payload,
+          linked.get(ref) ?? noFiles,
         );
         const row = {
           streamRef,
