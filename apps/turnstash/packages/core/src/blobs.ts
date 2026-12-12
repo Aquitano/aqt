@@ -65,19 +65,68 @@ const encodedImage = new RegExp(
   "g",
 );
 const imageType = /^image\//i;
-const imageFields = new Set(["data", "base64", "value", "bytes", "result"]);
+const imageFields = new Set(["data", "base64", "bytes"]);
 
-const mapItems = (values: Schema.JsonArray, f: (item: Schema.Json) => Schema.Json) => {
-  const items = values.map(f);
-  return items.some((item, index) => item !== values[index]) ? items : values;
+type MapFields = (
+  value: Schema.JsonObject | Schema.JsonArray,
+  map: (key: string, item: Schema.Json) => Schema.Json,
+) => Schema.Json;
+
+const jsonToken = (value: Schema.Json) =>
+  isJsonArray(value) || isJsonObject(value) ? value : JSON.stringify(value);
+
+// Bun can parse deeper JSON than it can stringify. Fall back to an explicit stack for
+// those records, leaving string escaping and primitive encoding to the native serializer.
+const serializeJson = (root: Schema.Json) => {
+  const encoded = Result.try(() => JSON.stringify(root));
+  if (Result.isSuccess(encoded)) return encoded.success;
+  const chunks: Array<string> = [];
+  const stack = [jsonToken(root)];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item === undefined) break;
+    if (Predicate.isString(item)) {
+      chunks.push(item);
+      continue;
+    }
+    const array = isJsonArray(item);
+    chunks.push(array ? "[" : "{");
+    stack.push(array ? "]" : "}");
+    const entries = Object.entries<Schema.Json>(item);
+    for (let entry = entries.pop(); entry; entry = entries.pop()) {
+      const [key, value] = entry;
+      stack.push(jsonToken(value));
+      if (!array) stack.push(JSON.stringify(key) + ":");
+      if (entries.length > 0) stack.push(",");
+    }
+  }
+  return chunks.join("");
 };
 
-const mapFields = (
-  value: Schema.JsonObject,
-  f: (key: string, item: Schema.Json) => Schema.Json,
+// Only the freshly parsed tree is mutable. Queue each container so deeply nested tool data
+// cannot exhaust the call stack, and keep the original spelling of unchanged JSON.
+const rewriteJson = (
+  text: string,
+  rewrite: (value: Schema.Json, fields: MapFields) => Schema.Json,
 ) => {
-  const entries = Object.entries(value).map(([key, item]) => [key, f(key, item)] as const);
-  return entries.some(([key, item]) => item !== value[key]) ? Object.fromEntries(entries) : value;
+  const parsed = parseJson(text);
+  if (parsed === undefined) return undefined;
+  const pending: Array<() => void> = [];
+  let changed = false;
+  const fields: MapFields = (value, map) => {
+    pending.push(() => {
+      for (const [key, item] of Object.entries<Schema.Json>(value)) {
+        const next = map(key, item);
+        if (next === item) continue;
+        Reflect.set(value, key, next);
+        changed = true;
+      }
+    });
+    return value;
+  };
+  const root = rewrite(parsed, fields);
+  while (pending.length > 0) pending.pop()?.();
+  return changed || root !== parsed ? serializeJson(root) : text;
 };
 
 const byte = (value: Schema.Json): value is number =>
@@ -118,6 +167,15 @@ const afterImage = (encoded: string): string | undefined => {
   let size: number;
   if (body.startsWith("UklGR") && data.length >= 12) {
     size = data.readUInt32LE(4) + 8;
+  } else if (/^data:image\/svg\+xml[;,]/i.test(encoded)) {
+    const close = data.lastIndexOf("</svg>");
+    if (close >= 0) size = close + "</svg>".length;
+    else {
+      const start = data.indexOf("<svg");
+      const end = data.indexOf(">", start);
+      if (start < 0 || end < 0 || data[end - 1] !== 0x2f) return undefined;
+      size = end + 1;
+    }
   } else {
     const trailer = imageTrailers.find(([start]) => start.test(body))?.[1];
     if (!trailer) return undefined;
@@ -140,7 +198,7 @@ const afterImage = (encoded: string): string | undefined => {
 const imageMarker = (uri: string) => {
   const match = imageUri.exec(uri);
   const encoded = match?.[2];
-  if (!match || !encoded || afterImage(encoded)) return undefined;
+  if (!match || !encoded || afterImage(uri)) return undefined;
   const body = decodeBody(encoded);
   if (!body) return undefined;
   const mime = match[1]?.slice(5).split(";", 1)[0]?.toLowerCase();
@@ -149,22 +207,33 @@ const imageMarker = (uri: string) => {
 
 type ImageMode = "reference" | "placeholder";
 
-const withoutImages = (value: Schema.Json, mode: ImageMode, inImage = false): Schema.Json => {
+const withoutImages = (
+  value: Schema.Json,
+  fields: MapFields,
+  mode: ImageMode,
+  inImage = false,
+): Schema.Json => {
   if (Predicate.isString(value))
     return (mode === "reference" ? imageMarker(value) : undefined) ?? omitInlineImages(value, mode);
-  if (isJsonArray(value)) return mapItems(value, (item) => withoutImages(item, mode, inImage));
+  if (isJsonArray(value))
+    return fields(value, (_, item) => withoutImages(item, fields, mode, inImage));
   if (!isJsonObject(value)) return value;
   const type = jsonStringAt(value, "type", "kind");
-  const mime = jsonStringAt(value, ...mediaTypeKeys) ?? (type?.includes("/") ? type : undefined);
+  const mime =
+    jsonStringAt(value, ...mediaTypeKeys, "contentType", "content_type") ??
+    (type?.includes("/") ? type : undefined);
   const image =
     mime !== undefined
       ? imageType.test(mime)
       : inImage || type === "image" || type === "input_image" || type === "image_generation_call";
-  return mapFields(value, (key, item) => {
+  const base64 = type === "base64" || jsonStringAt(value, "encoding", "format") === "base64";
+  return fields(value, (key, item) => {
     const source = key === "image_url" || key === "image" || (image && key === "source");
     const payload =
       key === "b64_json" ||
       (image && imageFields.has(key)) ||
+      (key === "result" && type === "image_generation_call") ||
+      (image && (key === "value" || key === "result") && (base64 || isJsonArray(item))) ||
       ((key === "data" || key === "base64") &&
         Predicate.isString(item) &&
         item.search(imageSignature) === 0);
@@ -182,7 +251,7 @@ const withoutImages = (value: Schema.Json, mode: ImageMode, inImage = false): Sc
             : "[image]";
       }
     }
-    return withoutImages(item, mode, source || key === "images");
+    return withoutImages(item, fields, mode, source || key === "images");
   });
 };
 
@@ -201,11 +270,8 @@ export const omitInlineImages = (text: string, mode: ImageMode = "reference"): s
   if (!imageHint.test(text)) return text;
   const first = text.trimStart()[0];
   if (first === "{" || first === "[") {
-    const parsed = parseJson(text);
-    if (parsed !== undefined) {
-      const clean = withoutImages(parsed, mode);
-      return clean === parsed ? text : JSON.stringify(clean);
-    }
+    const clean = rewriteJson(text, (value, fields) => withoutImages(value, fields, mode));
+    if (clean !== undefined) return clean;
   }
   return text
     .replace(base64Uri, imagePlaceholder)
@@ -213,9 +279,9 @@ export const omitInlineImages = (text: string, mode: ImageMode = "reference"): s
     .replace(encodedImage, imagePlaceholder);
 };
 
-// Returns the value itself when nothing inside it changed.
 const withoutBlobs = (
   value: Schema.Json,
+  fields: MapFields,
   marker: MarkerOf,
   minChars: number,
   reference?: (value: OmittedBlob) => OmittedBlob,
@@ -231,13 +297,13 @@ const withoutBlobs = (
       : marker(decoded.success, match[1]);
   }
   if (isJsonArray(value))
-    return mapItems(value, (item) => withoutBlobs(item, marker, minChars, reference));
+    return fields(value, (_, item) => withoutBlobs(item, fields, marker, minChars, reference));
   if (!isJsonObject(value)) return value;
   if (reference && isOmittedBlob(value)) return reference(value);
-  return mapFields(value, (key, item) =>
+  return fields(value, (key, item) =>
     isBlob(value, key, item, minChars)
       ? marker(item, undefined)
-      : withoutBlobs(item, marker, minChars, reference),
+      : withoutBlobs(item, fields, marker, minChars, reference),
   );
 };
 
@@ -248,10 +314,11 @@ const replaceBlobs = (
   reference?: (value: OmittedBlob) => OmittedBlob,
 ): string => {
   if (payload.length <= minChars) return payload;
-  const parsed = parseJson(payload);
-  if (parsed === undefined) return payload;
-  const stripped = withoutBlobs(parsed, marker, minChars, reference);
-  return stripped === parsed ? payload : JSON.stringify(stripped);
+  return (
+    rewriteJson(payload, (value, fields) =>
+      withoutBlobs(value, fields, marker, minChars, reference),
+    ) ?? payload
+  );
 };
 
 export const omitInlineBlobs = (payload: string): string =>

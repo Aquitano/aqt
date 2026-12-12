@@ -58,6 +58,9 @@ test("image bodies are removed even in tool JSON without changing text fields or
     text: url,
     caption: "Screenshot ![](data:image/png;base64,iVBORw0KGgoA\nAAANSUhEUgAA\nAAAA==) below.",
     untyped: { base64: doc.base64 },
+    bitmap: { contentType: "image/bmp", data: "Qk1maWxl" },
+    literal: JSON.stringify({ type: "image", value: "test", result: "done" }),
+    encoded: { type: "image", encoding: "base64", value: data },
     png: { base64: "iVBORw0KGgoA\nAAANSUhEUgAA" },
     output: JSON.stringify({ type: "image", mimeType: "image/png", data }),
     doc,
@@ -72,6 +75,17 @@ test("image bodies are removed even in tool JSON without changing text fields or
     text: marker,
     caption: "Screenshot ![]([image]) below.",
     untyped: source.untyped,
+    bitmap: {
+      contentType: "image/bmp",
+      data: {
+        omitted: "base64",
+        bytes: 6,
+        mediaType: "image/bmp",
+        sha256: sha256Hex(Buffer.from("BMfile")),
+      },
+    },
+    literal: source.literal,
+    encoded: { type: "image", encoding: "base64", value: reference },
     png: {
       base64: {
         omitted: "base64",
@@ -93,6 +107,9 @@ test("image bodies are removed even in tool JSON without changing text fields or
   const gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw";
   const escaped = gif.replace("///", "%2F%2F%2F");
   for (const uri of [
+    "data:image/svg+xml;base64,PHN2Zy8+",
+    "data:image/svg+xml;base64,PHN2\nZy8+",
+    "data:image/svg+xml;base64," + Buffer.from("<svg>1</svg>").toString("base64"),
     gif,
     escaped,
     escaped + "%3D%3D",
@@ -124,6 +141,18 @@ test("image bodies are removed even in tool JSON without changing text fields or
     "before [image] after",
   );
   expect(omitInlineImages("see ![](" + url + ") below")).toBe("see ![]([image]) below");
+});
+
+test("deeply nested tool data survives image removal and archive extraction", () => {
+  const depth = 20_000;
+  const record = (item: string) =>
+    '{"image":' + "[".repeat(depth) + item + "]".repeat(depth) + ',"text":"kept"}';
+  const uri = '"data:image/svg+xml;base64,PHN2Zy8+"';
+  const clean = omitInlineImages(record(uri));
+  expect(clean).not.toContain("PHN2Zy8+");
+  expect(extractInlineBlobs(clean, new Set()).payload).toBe(
+    record('{"omitted":"base64","bytes":6,"mediaType":"image/svg+xml"}'),
+  );
 });
 
 test("extracting names each inline file by its sha256 in the marker and returns it once", () => {

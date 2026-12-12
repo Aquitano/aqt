@@ -124,6 +124,49 @@ test("sessions list pages the archive with a read token and leaves collector sta
     ]);
   }));
 
+test("search removes image bodies split by highlighting before rendering or printing JSON", () =>
+  withDirectory(async (directory) => {
+    const hit = {
+      conversationId: sessionId,
+      messageId: machineId,
+      messageKey: "step-1",
+      seq: 1,
+      role: "user",
+      provider: "claude",
+      title: null,
+      projectKey: null,
+      createdAt: "2026-10-07T12:00:00.000Z",
+      score: 1,
+    };
+    const snippet = "before data:<b>image</b>/svg+xml;base64,PHN2Zy8+ after";
+    const suffix = "AIAAAAAAAP///ywAAAAAAQABAAACAUwAOw";
+    const context = [
+      { seq: 0, role: "user", text: "see data:image/gif;base64,R0lGODlhAQAB\n" + suffix },
+    ];
+    await withServer(
+      () =>
+        Response.json({
+          hits: [
+            { ...hit, snippet, context },
+            { ...hit, snippet: "<b>image</b> caption" },
+          ],
+        }),
+      async (server) => {
+        const args = ["search", "image", "--server", server];
+        const env = { TURNSTASH_READ_TOKEN: "read" };
+        const json = await runCli(directory, [...args, "--json"], env);
+        expect(JSON.parse(json.stdout)).toMatchObject({
+          hits: [{ snippet: "before [image] after" }, { snippet: "<b>image</b> caption" }],
+        });
+        const text = await runCli(directory, args, env);
+        expect(text.stdout).toContain("before [image] after");
+        expect(text.stdout).toContain("see [image]");
+        expect(text.stdout).not.toContain(suffix);
+        expect(text.stdout).not.toContain("PHN2Zy8+");
+      },
+    );
+  }));
+
 test("messages seek directly to a search hit and print no image bodies even from an older server", () =>
   withDirectory(async (directory) => {
     const data = "c2NyZWVuc2hvdA==";

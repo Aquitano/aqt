@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  extractInlineBlobs,
+  omitInlineImages,
   RecordKey,
   sha256Hex,
   type SourceRecordRow,
@@ -166,6 +168,16 @@ const records = (): Array<SourceRecordRow> => [
     }),
   ),
 ];
+
+test("an image-only step survives sync and normalization", () => {
+  const uri = "data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+";
+  const source = JSON.stringify({ ...transcript[0], content: uri });
+  const stored = extractInlineBlobs(omitInlineImages(source), new Set());
+  const conversation = antigravityNormalizer.normalize("cascade-1", [
+    row(transcriptStream, "0", stored.payload),
+  ]);
+  expect(conversation?.messages[0]).toMatchObject({ role: "user", text: "[image]" });
+});
 
 test("conversation keys derive from the database name and the brain directory", () => {
   expect(antigravityNormalizer.conversationKeyOf(usageStream, "")).toEqual(

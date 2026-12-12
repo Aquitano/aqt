@@ -223,6 +223,7 @@ const statsFilterOf = Effect.fn("Archive.statsFilter")(function* (
 
 // Archive JSON must keep strings as strings, including fields that contained only an image.
 const displayText = (text: string) => omitInlineImages(text, "placeholder");
+const excerpt = (text: string, max: number) => oneLine(displayText(text), max);
 
 const output = <A>(
   flags: Connection,
@@ -243,7 +244,7 @@ const modelLabel = ({ modelId, route }: ModelRow) =>
 
 // Untitled sessions show a dimmed fallback, such as their project, as in the web UI.
 const labelOf = (title: string | null, fallback: string, max: number) =>
-  title === null ? dim(oneLine(fallback, max)) : oneLine(title, max);
+  title === null ? dim(excerpt(fallback, max)) : excerpt(title, max);
 
 const sessionRows = (sessions: ReadonlyArray<ConversationSummary>) =>
   table(
@@ -282,7 +283,7 @@ const describeSession = ({
   commits,
   turns,
 }: ConversationDetail) => [
-  `${bold(oneLine(conversation.title ?? conversation.projectKey ?? conversation.conversationKey, 100))}  ${dim(conversation.id)}`,
+  `${bold(excerpt(conversation.title ?? conversation.projectKey ?? conversation.conversationKey, 100))}  ${dim(conversation.id)}`,
   ...table([
     [
       dim("Provider"),
@@ -318,7 +319,7 @@ const describeSession = ({
         turn.category,
         formatUsd(turn.costUsd),
         turnWork(turn),
-        oneLine(turn.userExcerpt, 60),
+        excerpt(turn.userExcerpt, 60),
       ]),
       ["right", "left", "right", "left", "left"],
     ),
@@ -331,7 +332,7 @@ const describeSession = ({
         table(
           commits.map((commit) => [
             commit.sha.slice(0, 7),
-            oneLine(commit.subject, 60),
+            excerpt(commit.subject, 60),
             dim(commit.repo),
           ]),
         ),
@@ -393,10 +394,17 @@ const describeMessages = (page: MessagePage) => {
 const highlight = (snippet: string) =>
   snippet.replace(/<b>(.*?)<\/b>/g, (_, term: string) => bold(term));
 
+// A search highlight can split the image header or the encoded bytes.
+const cleanHit = (hit: SearchHit): SearchHit => {
+  const plain = hit.snippet.replace(/<\/?b>/g, "");
+  const snippet = displayText(plain);
+  return snippet === plain ? hit : { ...hit, snippet };
+};
+
 const describeHit = (hit: SearchHit) => {
   const nearby = hit.context ?? [];
   const line = ({ seq, role, text }: (typeof nearby)[number]) =>
-    `  ${dim(`#${seq} ${role}`)}  ${oneLine(text, 240)}`;
+    `  ${dim(`#${seq} ${role}`)}  ${excerpt(text, 240)}`;
   return [
     `${formatTime(hit.createdAt)}  ${providerLabels[hit.provider]}  ${labelOf(hit.title, hit.projectKey ?? hit.conversationId.slice(0, 12), 60)}  ${dim(`${hit.conversationId} #${hit.seq} ${hit.role}`)}`,
     ...nearby.filter((item) => item.seq < hit.seq).map(line),
@@ -724,7 +732,7 @@ const search = Command.make(
         limit: Option.getOrElse(flags.limit, () => (Option.isSome(flags.context) ? 5 : 50)),
       },
     });
-    yield* output(flags, result, describeSearch);
+    yield* output(flags, { ...result, hits: result.hits.map(cleanHit) }, describeSearch);
   }, explainFailures),
 ).pipe(
   Command.withDescription("Search messages, tool inputs and outputs across archived sessions"),
@@ -797,7 +805,7 @@ const insights = Command.make(
 );
 
 const cellOf = (value: QueryResult["rows"][number][number]) =>
-  oneLine(displayText(Predicate.isString(value) ? value : JSON.stringify(value)), 60);
+  excerpt(Predicate.isString(value) ? value : JSON.stringify(value), 60);
 
 const describeQuery = ({ columns, rows, truncated }: QueryResult) =>
   rows.length === 0

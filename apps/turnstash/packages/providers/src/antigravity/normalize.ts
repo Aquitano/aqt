@@ -9,9 +9,10 @@ import {
   type NormalizedRequest,
   type NormalizedToolExecution,
   type Normalizer,
+  OmittedBlob,
   textOfParts,
 } from "@aqt/turnstash-core";
-import { Option, Schema } from "effect";
+import { Option, Schema, SchemaGetter } from "effect";
 
 import {
   field,
@@ -25,14 +26,21 @@ import {
 
 const conversationOfStream = /\/(?:conversations\/([^/#]+)\.db#|brain\/([^/]+)\/)/;
 
+const StepText = Schema.Union([Schema.String, OmittedBlob]).pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((value) => (typeof value === "string" ? value : "[image]")),
+    encode: SchemaGetter.passthrough(),
+  }),
+);
+
 const TranscriptStep = Schema.Struct({
   step_index: Schema.Int,
   type: Schema.String,
   source: Schema.optionalKey(Schema.String),
   status: Schema.optionalKey(Schema.String),
   created_at: Schema.optionalKey(Schema.String),
-  content: Schema.optionalKey(Schema.String),
-  thinking: Schema.optionalKey(Schema.String),
+  content: Schema.optionalKey(StepText),
+  thinking: Schema.optionalKey(StepText),
 });
 type TranscriptStep = typeof TranscriptStep.Type;
 const decodeStep = Schema.decodeUnknownOption(Schema.fromJsonString(TranscriptStep));
