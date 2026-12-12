@@ -8,6 +8,7 @@ import type {
   EffectPgQueryEffectHKT,
   EffectPgQueryResultHKT,
 } from "drizzle-orm/effect-postgres/session";
+import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import type { PgEffectDatabase } from "drizzle-orm/pg-core/effect";
 import { Context, Effect, Layer } from "effect";
 
@@ -62,5 +63,15 @@ export const runMigrations = Effect.fn("Db.migrate")(function* () {
   );
 });
 
-export const inTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Db, (db) => db.transaction((tx) => effect.pipe(Effect.provideService(Db, tx))));
+const transaction =
+  (config?: PgTransactionConfig) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(Db, (db) =>
+      db.transaction((tx) => effect.pipe(Effect.provideService(Db, tx)), config),
+    );
+
+export const inTransaction = transaction();
+export const inReadSnapshot = transaction({
+  isolationLevel: "repeatable read",
+  accessMode: "read only",
+});

@@ -171,6 +171,11 @@ test("stable message links seek into a transcript and paginate surrounding conte
       const count = 20;
       const target = "10 / & ? # +";
       const key = (index: number) => (index === 10 ? target : `message-${index}`);
+      const parts = (index: number) => {
+        if (index === 9) return [{ type: "text" as const }];
+        if (index === 11) return [{ type: "thinking" as const }];
+        return [{ type: "text" as const, text: key(index) }];
+      };
       yield* db.insert(conversations).values({
         id,
         provider: "claude",
@@ -186,10 +191,7 @@ test("stable message links seek into a transcript and paginate surrounding conte
           seq: index * 3,
           role: "assistant" as const,
           createdAt: at,
-          parts:
-            index === 9
-              ? [{ type: "text" as const }]
-              : [{ type: "text" as const, text: key(index) }],
+          parts: parts(index),
           text: key(index),
         })),
       );
@@ -220,7 +222,7 @@ test("stable message links seek into a transcript and paginate surrounding conte
       const [hit] = (yield* search({ q: "compass", context: 1 })).hits;
       expect(hit?.context).toEqual([
         { seq: 27, role: "assistant", text: "message-9" },
-        { seq: 33, role: "assistant", text: "message-11" },
+        { seq: 33, role: "assistant", text: "[thinking]" },
       ]);
       const page = yield* getMessages(id, undefined, 6, { message: target });
       expect(page.items.map((message) => message.messageKey)).toEqual(

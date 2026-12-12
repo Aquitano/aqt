@@ -64,6 +64,7 @@ const contextWindow = (count: number) => {
     cross join lateral (
       select string_agg(case part->>'type'
         when 'text' then coalesce(part->>'text', nearby.text)
+        when 'thinking' then '[thinking]'
         when 'tool_call' then part->>'name'
         when 'tool_result' then '[tool result]'
         when 'image' then '[image]'

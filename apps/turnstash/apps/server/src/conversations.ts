@@ -34,7 +34,7 @@ import { Effect } from "effect";
 import { conversationTurnViews } from "./analysis.ts";
 import { deleteUnlinkedBlobs } from "./blobs.ts";
 import { lockConversations } from "./conversation-locks.ts";
-import { Db, inTransaction } from "./db/client.ts";
+import { Db, inReadSnapshot, inTransaction } from "./db/client.ts";
 import {
   conversationMachines,
   conversations,
@@ -469,7 +469,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
     previousCursor: hasEarlier && first !== undefined ? String(first.seq) : null,
     nextCursor: hasLater && last !== undefined ? String(last.seq) : null,
   } satisfies MessagePage;
-});
+}, inReadSnapshot);
 
 export const getToolOutput = Effect.fn("Conversations.toolOutput")(function* (id: string) {
   const db = yield* Db;

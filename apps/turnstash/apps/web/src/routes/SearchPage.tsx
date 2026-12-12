@@ -251,7 +251,7 @@ export const SearchPage = () => {
                         ? "match"
                         : "matches"}
                   </span>
-                  {!conversationId && (
+                  {(!conversationId || group === "session") && (
                     <label className="flex cursor-pointer items-center gap-2">
                       <Checkbox
                         checked={group === "session"}
