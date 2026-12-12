@@ -250,8 +250,10 @@ test("preserves JSON numbers and handles deeply nested records while redacting",
 });
 
 test("redacts JSON values that follow a multi-megabyte string", () => {
-  const input = JSON.stringify({ output: "x".repeat(5 * 1024 * 1024), password: "abc" });
-  expect(redact(input)).toEqual({ text: input.replace('"abc"', '"[REDACTED]"'), count: 1 });
+  for (const output of ["x".repeat(5 * 1024 * 1024), '"'.repeat(2 * 1024 * 1024)]) {
+    const input = JSON.stringify({ output, password: "abc" });
+    expect(redact(input)).toEqual({ text: input.replace('"abc"', '"[REDACTED]"'), count: 1 });
+  }
 });
 
 test("redacts quoted keys in plain text, credential flags and pass-suffixed names", () => {
