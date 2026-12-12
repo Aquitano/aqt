@@ -49,7 +49,25 @@ test("request outliers link to the turn and an unknown cache lifetime yields no 
     costUsd: 2,
   } as const;
   const result = insightsOf(
-    { ...analysis, reviewTurns: [example], byTaskModel: [row] },
+    {
+      ...analysis,
+      byCategory: [
+        ...analysis.byCategory,
+        {
+          category: "planning",
+          turns: 10,
+          editTurns: 0,
+          retries: 0,
+          costUsd: 1,
+          medianRequests: 40,
+        },
+      ],
+      reviewTurns: [
+        example,
+        { ...example, category: "planning", requests: 40, messageKey: "normal" },
+      ],
+      byTaskModel: [row],
+    },
     {
       breaks: 1,
       withinLifetime: 0,

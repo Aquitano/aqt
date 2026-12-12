@@ -91,15 +91,14 @@ export const insightsOf = (analysis: Analysis, cache?: CacheBreakReport) => {
       });
     }
   }
-  const longest = examples.toSorted((a, b) => b.requests - a.requests)[0];
-  const peers = analysis.byCategory.find((row) => row.category === longest?.category);
-  if (
-    longest &&
-    peers &&
-    peers.turns >= 10 &&
-    peers.medianRequests &&
-    longest.requests >= Math.max(10, 3 * peers.medianRequests)
-  ) {
+  for (const longest of examples.toSorted((a, b) => b.requests - a.requests)) {
+    const peers = analysis.byCategory.find((row) => row.category === longest.category);
+    if (
+      !peers?.medianRequests ||
+      peers.turns < 10 ||
+      longest.requests < Math.max(10, 3 * peers.medianRequests)
+    )
+      continue;
     suggestions.push({
       kind: "requests",
       title: "Inspect a long turn",
@@ -108,6 +107,7 @@ export const insightsOf = (analysis: Analysis, cache?: CacheBreakReport) => {
         "Look for repeated searches or test runs. Give the agent the relevant file and a stopping condition on the next similar task.",
       example: longest,
     });
+    break;
   }
   const pricedTurns = analysis.byTaskModel?.reduce(
     (sum, row) => (row.unpricedRequests ? sum : sum + row.turns),

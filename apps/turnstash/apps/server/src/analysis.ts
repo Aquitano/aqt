@@ -198,7 +198,8 @@ const reviewTurns = jsonRows(sql`
   WITH examples AS (
     (SELECT conversation_id, turn_index FROM facts WHERE retries > 0 ORDER BY retries DESC, requests DESC, conversation_id, turn_index LIMIT 1)
     UNION
-    (SELECT conversation_id, turn_index FROM facts ORDER BY requests DESC, cost_usd DESC, conversation_id, turn_index LIMIT 1)
+    (SELECT DISTINCT ON (category) conversation_id, turn_index FROM facts
+      WHERE requests >= 10 ORDER BY category, requests DESC, cost_usd DESC, conversation_id, turn_index)
     UNION
     (SELECT conversation_id, turn_index FROM facts WHERE cost_usd > 0 ORDER BY cost_usd DESC, requests DESC, conversation_id, turn_index LIMIT 1)
   )
