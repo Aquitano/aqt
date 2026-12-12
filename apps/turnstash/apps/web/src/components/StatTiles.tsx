@@ -58,6 +58,52 @@ const totalsByCurrency = (rows: ReadonlyArray<SubscriptionValue>): ReadonlyArray
   return [...totals].map(([currency, amount]) => ({ currency, amount }));
 };
 
+const CostChange = ({
+  current,
+  previous,
+}: {
+  readonly current: Overall;
+  readonly previous: Overall | null;
+}) => {
+  if (
+    !previous ||
+    !previous.requests ||
+    !current.requests ||
+    previous.unpricedRequests ||
+    current.unpricedRequests
+  )
+    return null;
+  const before = previous.costUsd / previous.requests;
+  const after = current.costUsd / current.requests;
+  const requestChange = current.requests - previous.requests;
+  const volume = requestChange * before;
+  const rate = (after - before) * current.requests;
+  const delta = current.costUsd - previous.costUsd;
+  if (Math.abs(volume) < 0.01 && Math.abs(rate) < 0.01) return null;
+  if (Math.abs(delta) < 0.01) return null;
+  return (
+    <div className="min-w-0 text-[13px] leading-relaxed sm:max-w-sm lg:max-w-md">
+      <h3 className="font-medium">
+        {usd(Math.abs(delta))} {delta > 0 ? "more" : "less"} than the previous period
+      </h3>
+      <p className="text-muted-foreground">
+        {Math.abs(volume) >= 0.01 && (
+          <>
+            At the previous average cost, {int(Math.abs(requestChange))}{" "}
+            {volume > 0 ? "more" : "fewer"} {Math.abs(requestChange) === 1 ? "request" : "requests"}{" "}
+            {volume > 0 ? "added" : "cut"} {usd(Math.abs(volume))}.{" "}
+          </>
+        )}
+        {Math.abs(rate) >= 0.01 && (
+          <>
+            The change in cost per request {rate > 0 ? "added" : "cut"} {usd(Math.abs(rate))}.
+          </>
+        )}
+      </p>
+    </div>
+  );
+};
+
 const Figure = ({
   label,
   value,
@@ -106,30 +152,33 @@ export const StatTiles = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <div className="min-w-0">
-        <h2 className="text-sm font-medium text-muted-foreground">API-equivalent cost</h2>
-        <p className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-          <span className="text-4xl leading-none font-semibold tracking-tight sm:text-[44px]">
-            {usd(overall.costUsd)}
-          </span>
-          <Delta now={overall.costUsd} previous={previous === null ? null : previous.costUsd} />
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">
-          What these requests would cost at pay-as-you-go API rates. {usd(perConversation)} per
-          conversation
-          {overall.unpricedRequests > 0 && (
-            <>
-              ,{" "}
-              <Link
-                to="/settings"
-                className="text-foreground underline underline-offset-2 hover:decoration-primary"
-              >
-                {int(overall.unpricedRequests)} requests unpriced
-              </Link>
-            </>
-          )}
-          .
-        </p>
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+        <div className="min-w-0">
+          <h2 className="text-sm font-medium text-muted-foreground">API-equivalent cost</h2>
+          <p className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <span className="text-4xl leading-none font-semibold tracking-tight sm:text-[44px]">
+              {usd(overall.costUsd)}
+            </span>
+            <Delta now={overall.costUsd} previous={previous === null ? null : previous.costUsd} />
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            What these requests would cost at pay-as-you-go API rates. {usd(perConversation)} per
+            conversation
+            {overall.unpricedRequests > 0 && (
+              <>
+                ,{" "}
+                <Link
+                  to="/settings"
+                  className="text-foreground underline underline-offset-2 hover:decoration-primary"
+                >
+                  {int(overall.unpricedRequests)} requests unpriced
+                </Link>
+              </>
+            )}
+            .
+          </p>
+        </div>
+        <CostChange current={overall} previous={previous} />
       </div>
       <dl className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 border-t pt-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0 lg:divide-x lg:divide-border">
         {subscriptions.length > 0 && (

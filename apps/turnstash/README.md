@@ -144,17 +144,24 @@ printf 'Read token: '
 read -r -s TURNSTASH_READ_TOKEN
 printf '\n'
 export TURNSTASH_READ_TOKEN
-turnstash sessions list --limit 50
+turnstash sessions list --query "invoice" --limit 10
+turnstash search "pricing catalog" --role user --sort newest --sessions --context 2 --json
+turnstash search "migration" --session <id> --limit 5
 turnstash sessions show <id>
-turnstash sessions messages <id> --limit 100
+turnstash sessions messages <id> --around 42 --compact --json
+turnstash sessions messages <id> --tail --limit 10
 turnstash sessions export <id> --tools > session.md
-turnstash search "pricing catalog" --role user
+turnstash insights --from 2026-09-01 --project <key>
 turnstash stats --from 2026-09-01
 turnstash analysis --provider codex
 turnstash sql "select model_id, sum(cost_usd) from requests group by 1 order by 2 desc nulls last"
 ```
 
-The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `stats` and `analysis` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every command takes `--json` to print the server's response unchanged, for scripts and agents.
+The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `search`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
+
+For an agent, start with `turnstash search "words" --sessions --context 2 --json`. `--context` takes 1 to 5 messages on each side of each hit. It returns up to 500 characters per message and defaults to five hits. Filters apply to the matches. Nearby messages can fall outside the selected role or date range. Pass a hit's `conversationId` to `sessions messages` with `--message <messageKey>` for a stable link or `--around <seq>` for the printed number. Both positions return up to 11 messages by default. Use `--compact --json` for text, tool names, statuses and image references without thinking blocks, tool payloads or request details. Use `--tail`, `--before` or `--cursor` to page from a different position. Search also returns a `nextCursor` for the same query and filters.
+
+**Analysis** and `turnstash insights` summarize usage in the selected window and point to examples of repeated edits, unusually long turns and cache rewrites. A retry means another edit to a file after a shell command that did more than inspect files. It does not imply failure. The model comparison excludes turns with requests outside the date range. Activity totals still include every request in the range. Suggestions require at least ten fully priced turns per model in the same task category and a difference of at least 25% in average cost per turn. The first model to answer gets the whole turn's cost. Compare outcomes on similar tasks before switching. These checks use archive counts and prices locally and send no transcript to a model.
 
 `turnstash sql` runs one `SELECT` against stable views in the `analytics` schema: `sessions`, `requests`, `turns`, `messages`, `tools`, `machines`, `plans`, `commits`, `bookmarks`, `limit_samples`, `limit_hits`, `t3_threads` and `t3_runs`. A request's `cost_usd` comes from its active valuation and is null when unpriced. `select table_name, column_name from information_schema.columns where table_schema = 'analytics'` lists the columns. Pass `-` to read the query from stdin. The server runs it on a fresh connection as the `turnstash_reader` login role, which can read only those views. The connection is read-only and limited by `DB_STATEMENT_TIMEOUT_MS`. Results stop at `--limit` rows, 500 by default and at most 5000, and at 16 MB. `--json` prints `columns` and each row as an array in that order, so two columns with the same name both survive. A column holding a number that a JavaScript double cannot hold exactly, such as a large `numeric`, comes back as its decimal string. A number nested inside an array or JSON value comes back as a JSON number and can round, so cast it to text when its exact digits matter. The server creates that role at startup and derives its password from `DATABASE_URL`, so its database user needs the `CREATEROLE` privilege, which the Compose setup's user has. Without the role, the endpoint fails and everything else keeps working.
 

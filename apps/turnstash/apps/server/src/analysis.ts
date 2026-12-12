@@ -1,16 +1,12 @@
-import type {
-  AllocationRow,
+import {
   Analysis,
-  CacheBreak,
-  CacheBreakReport,
-  CategoryRow,
-  ModelComparisonRow,
-  StatsFilter,
-  TurnView,
+  type CacheBreak,
+  type CacheBreakReport,
+  type StatsFilter,
+  type TurnView,
 } from "@aqt/turnstash-api";
-import type { TaskCategory } from "@aqt/turnstash-core";
-import { and, asc, count, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { and, asc, count, eq, gte, lt, or, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
 
 import { Db } from "./db/client.ts";
 import {
@@ -20,44 +16,36 @@ import {
   modelRequests,
   valuations,
 } from "./db/schema.ts";
+import { jsonRows } from "./db/sql.ts";
 import { activeCost, activeValuation, dateWindow, number, requestConditions } from "./filters.ts";
 
 // Every request in the filter lands in exactly one bucket: its turn, or "unattributed" when it has no turn.
 const turnCosts = (filter: StatsFilter) => sql`
   SELECT ${modelRequests.conversationId} AS conversation_id, ${modelRequests.turnIndex} AS turn_index,
     ${activeCost} AS cost_usd, count(*) AS requests,
+    count(*) FILTER (WHERE ${valuations.costUsd} IS NULL) AS unpriced,
     coalesce(sum(${modelRequests.inputTokens}), 0) AS input_tokens,
     coalesce(sum(${modelRequests.cacheReadTokens}), 0) AS cache_read_tokens
   FROM ${modelRequests}
-  JOIN ${conversations} ON ${conversations.id} = ${modelRequests.conversationId}
+  ${filter.projectKey === undefined ? sql`` : sql`JOIN ${conversations} ON ${conversations.id} = ${modelRequests.conversationId}`}
   LEFT JOIN ${valuations} ON ${activeValuation}
   WHERE ${requestConditions(filter) ?? sql`true`}
   GROUP BY ${modelRequests.conversationId}, ${modelRequests.turnIndex}`;
 
 type AllocationColumn = "tools" | "commands" | "skills" | "mcp_servers";
 
-const allocation = (column: AllocationColumn, filter: StatsFilter) => sql`
-  WITH tc AS (${turnCosts(filter)})
-  SELECT name, count(*)::int AS turns, coalesce(sum(tc.cost_usd / cardinality(t.${sql.raw(column)})), 0)::text AS cost_usd
-  FROM tc
-  JOIN ${conversationTurns} AS t ON t.conversation_id = tc.conversation_id AND t.turn_index = tc.turn_index
-  CROSS JOIN unnest(t.${sql.raw(column)}) AS name
-  GROUP BY name
-  ORDER BY sum(tc.cost_usd / cardinality(t.${sql.raw(column)})) DESC, name
-  LIMIT 60`;
-
-type AllocationRaw = {
-  readonly name: string;
-  readonly turns: number;
-  readonly cost_usd: string;
-};
-
-const allocationRows = (rows: ReadonlyArray<AllocationRaw>): Array<AllocationRow> =>
-  rows.map((row) => ({
-    name: row.name,
-    turns: number(row.turns),
-    estimatedCostUsd: number(row.cost_usd),
-  }));
+// A cheap tool can lead by turn count without appearing in the cost ranking.
+const allocation = (column: AllocationColumn) =>
+  jsonRows(sql`
+  WITH usage AS (
+    SELECT name, count(*) AS turns, sum(cost_usd / cardinality(${sql.identifier(column)})) AS "estimatedCostUsd"
+    FROM facts CROSS JOIN unnest(${sql.identifier(column)}) AS name
+    GROUP BY name
+  )
+  (SELECT * FROM usage ORDER BY "estimatedCostUsd" DESC, name LIMIT 60)
+  UNION
+  (SELECT * FROM usage ORDER BY turns DESC, name LIMIT 1)
+  ORDER BY "estimatedCostUsd" DESC, name`);
 
 // A rewrite this small is ordinary growth at the end of a conversation's cached prefix.
 const minimumRewriteTokens = 20_000;
@@ -86,7 +74,7 @@ const cacheBreakRows = (filter: StatsFilter) => {
         lag(${modelRequests.requestedAt}) OVER turn AS previous_at,
         lag(${cached}) OVER turn AS previous_cached
       FROM ${modelRequests}
-      JOIN ${conversations} ON ${conversations.id} = ${modelRequests.conversationId}
+      ${filter.projectKey === undefined ? sql`` : sql`JOIN ${conversations} ON ${conversations.id} = ${modelRequests.conversationId}`}
       WHERE ${requestConditions(scanned) ?? sql`true`}
       WINDOW turn AS (PARTITION BY ${modelRequests.conversationId} ORDER BY ${modelRequests.requestedAt}, ${modelRequests.id})
     )
@@ -124,34 +112,31 @@ type CacheBreakRaw = {
 
 export const cacheBreaks = Effect.fn("Analysis.cacheBreaks")(function* (filter: StatsFilter) {
   const db = yield* Db;
-  const matches = cacheBreakRows(filter);
-  const [totals] = yield* db.execute<{
-    readonly breaks: number;
-    readonly within_lifetime: number;
-    readonly unknown_lifetime: number;
-    readonly rewrite_cost: string;
-    readonly written: string;
-  }>(
+  const rows = yield* db.execute<
+    CacheBreakRaw & {
+      readonly breaks: number;
+      readonly alive: number;
+      readonly unknown_lifetime: number;
+      readonly total_cost: string;
+      readonly total_written: string;
+    }
+  >(
     sql`
-    WITH matches AS (${matches})
-    SELECT count(*)::int AS breaks, count(*) FILTER (WHERE within_lifetime)::int AS within_lifetime,
-      count(*) FILTER (WHERE within_lifetime IS NULL)::int AS unknown_lifetime,
-      coalesce(sum(rewrite_cost), 0)::text AS rewrite_cost, coalesce(sum(written), 0)::text AS written
-    FROM matches`,
+    WITH matches AS (${cacheBreakRows(filter)})
+    SELECT *, count(*) OVER () AS breaks,
+      count(*) FILTER (WHERE within_lifetime) OVER () AS alive,
+      count(*) FILTER (WHERE within_lifetime IS NULL) OVER () AS unknown_lifetime,
+      sum(rewrite_cost) OVER () AS total_cost, sum(written) OVER () AS total_written
+    FROM matches ORDER BY rewrite_cost DESC, requested_at, id LIMIT ${cacheBreakRowLimit}`,
     "objects",
   );
-  const rows = yield* db.execute<CacheBreakRaw>(
-    sql`
-    WITH matches AS (${matches})
-    SELECT * FROM matches ORDER BY rewrite_cost DESC, requested_at ASC LIMIT ${cacheBreakRowLimit}`,
-    "objects",
-  );
+  const [totals] = rows;
   const report: CacheBreakReport = {
     breaks: number(totals?.breaks),
-    withinLifetime: number(totals?.within_lifetime),
+    withinLifetime: number(totals?.alive),
     unknownLifetime: number(totals?.unknown_lifetime),
-    rewriteCostUsd: number(totals?.rewrite_cost),
-    writtenTokens: number(totals?.written),
+    rewriteCostUsd: number(totals?.total_cost),
+    writtenTokens: number(totals?.total_written),
     rows: rows.map((row): CacheBreak => ({
       requestId: row.id,
       conversationId: row.conversation_id,
@@ -170,100 +155,82 @@ export const cacheBreaks = Effect.fn("Analysis.cacheBreaks")(function* (filter: 
   return report;
 });
 
+const byCategory = jsonRows(sql`
+  SELECT category, count(*) AS turns, count(*) FILTER (WHERE edits > 0) AS "editTurns",
+    percentile_disc(0.5) WITHIN GROUP (ORDER BY requests) AS "medianRequests",
+    sum(retries) AS retries, sum(cost_usd) AS "costUsd"
+  FROM facts GROUP BY category ORDER BY "costUsd" DESC, category`);
+
+const byModel = jsonRows(sql`
+  SELECT model_id AS "modelId", count(*) AS turns, count(*) FILTER (WHERE edits > 0) AS "editTurns",
+    sum(retries) AS retries, sum(requests) AS requests, sum(cost_usd) AS "costUsd",
+    count(*) FILTER (WHERE 'rg' = ANY(commands)) AS "rgTurns",
+    count(*) FILTER (WHERE 'grep' = ANY(commands)) AS "grepTurns",
+    sum(cache_read_tokens)::float8 / nullif(sum(input_tokens + cache_read_tokens), 0) AS "cacheHitRate"
+  FROM facts GROUP BY model_id ORDER BY "costUsd" DESC, model_id`);
+
+const byTaskModel = (filter: StatsFilter) => {
+  const { from, to } = dateWindow(filter);
+  const outside = or(
+    from === null ? undefined : lt(modelRequests.requestedAt, from),
+    to === null ? undefined : gte(modelRequests.requestedAt, to),
+  );
+  // Window totals include every matching request. Comparing cost per turn requires the whole turn.
+  // Limit the check to these conversations so Postgres can use the conversation index on short windows.
+  return jsonRows(sql`
+  SELECT category, model_id AS "modelId", count(*) AS turns, sum(requests) AS requests,
+    sum(unpriced) AS "unpricedRequests", sum(cost_usd) AS "costUsd"
+  FROM facts f
+  ${
+    outside === undefined
+      ? sql``
+      : sql`WHERE NOT EXISTS (
+    SELECT 1 FROM ${modelRequests}
+    WHERE ${modelRequests.conversationId} = f.conversation_id AND ${modelRequests.turnIndex} = f.turn_index
+      AND ${modelRequests.conversationId} = ANY(ARRAY(SELECT DISTINCT conversation_id FROM facts))
+      AND ${outside}
+  )`
+  }
+  GROUP BY category, model_id ORDER BY "costUsd" DESC, category, model_id`);
+};
+
+const reviewTurns = jsonRows(sql`
+  WITH examples AS (
+    (SELECT conversation_id, turn_index FROM facts WHERE retries > 0 ORDER BY retries DESC, requests DESC, conversation_id, turn_index LIMIT 1)
+    UNION
+    (SELECT conversation_id, turn_index FROM facts ORDER BY requests DESC, cost_usd DESC, conversation_id, turn_index LIMIT 1)
+    UNION
+    (SELECT conversation_id, turn_index FROM facts WHERE cost_usd > 0 ORDER BY cost_usd DESC, requests DESC, conversation_id, turn_index LIMIT 1)
+  )
+  SELECT f.conversation_id AS "conversationId", c.title, c.project_key AS "projectKey",
+    m.message_key AS "messageKey", f.first_seq AS "firstSeq", f.category, f.model_id AS "modelId",
+    f.retries, f.requests, f.cost_usd AS "costUsd"
+  FROM examples JOIN facts f USING (conversation_id, turn_index)
+  JOIN ${conversations} c ON c.id = f.conversation_id
+  LEFT JOIN ${messages} m ON m.conversation_id = f.conversation_id AND m.seq = f.first_seq
+  ORDER BY f.cost_usd DESC, f.conversation_id, f.turn_index`);
+
+const decodeAnalysis = Schema.decodeUnknownEffect(Analysis);
+
 export const computeAnalysis = Effect.fn("Analysis.compute")(function* (filter: StatsFilter) {
   const db = yield* Db;
-  // Independent statements over the same turn costs; they share the pool instead of queueing one after another.
-  const { byCategory, byModel, totals, byTool, byCommand, bySkill, byMcpServer } =
-    yield* Effect.all(
-      {
-        byCategory: db.execute<{
-          category: TaskCategory;
-          turns: number;
-          edit_turns: number;
-          retries: number;
-          cost_usd: string;
-        }>(
-          sql`
-    WITH tc AS (${turnCosts(filter)})
-    SELECT t.category, count(*)::int AS turns,
-      count(*) FILTER (WHERE t.edits > 0)::int AS edit_turns,
-      coalesce(sum(t.retries), 0)::int AS retries,
-      coalesce(sum(tc.cost_usd), 0)::text AS cost_usd
-    FROM tc JOIN ${conversationTurns} AS t ON t.conversation_id = tc.conversation_id AND t.turn_index = tc.turn_index
-    GROUP BY t.category ORDER BY sum(tc.cost_usd) DESC, t.category`,
-          "objects",
-        ),
-        byModel: db.execute<{
-          model_id: string;
-          turns: number;
-          edit_turns: number;
-          retries: number;
-          requests: number;
-          rg_turns: number;
-          grep_turns: number;
-          cost_usd: string;
-          input_tokens: string;
-          cache_read_tokens: string;
-        }>(
-          sql`
-    WITH tc AS (${turnCosts(filter)})
-    SELECT coalesce(t.primary_model_id, 'unknown') AS model_id, count(*)::int AS turns,
-      count(*) FILTER (WHERE t.edits > 0)::int AS edit_turns,
-      coalesce(sum(t.retries), 0)::int AS retries,
-      coalesce(sum(tc.requests), 0)::int AS requests,
-      count(*) FILTER (WHERE 'rg' = ANY(t.commands))::int AS rg_turns,
-      count(*) FILTER (WHERE 'grep' = ANY(t.commands))::int AS grep_turns,
-      coalesce(sum(tc.cost_usd), 0)::text AS cost_usd,
-      coalesce(sum(tc.input_tokens), 0)::text AS input_tokens,
-      coalesce(sum(tc.cache_read_tokens), 0)::text AS cache_read_tokens
-    FROM tc JOIN ${conversationTurns} AS t ON t.conversation_id = tc.conversation_id AND t.turn_index = tc.turn_index
-    GROUP BY coalesce(t.primary_model_id, 'unknown') ORDER BY sum(tc.cost_usd) DESC, model_id`,
-          "objects",
-        ),
-        totals: db.execute<{ attributed: string; unattributed: string }>(
-          sql`
-    WITH tc AS (${turnCosts(filter)})
-    SELECT coalesce(sum(cost_usd) FILTER (WHERE turn_index IS NOT NULL), 0)::text AS attributed,
-      coalesce(sum(cost_usd) FILTER (WHERE turn_index IS NULL), 0)::text AS unattributed
-    FROM tc`,
-          "objects",
-        ),
-        byTool: db.execute<AllocationRaw>(allocation("tools", filter), "objects"),
-        byCommand: db.execute<AllocationRaw>(allocation("commands", filter), "objects"),
-        bySkill: db.execute<AllocationRaw>(allocation("skills", filter), "objects"),
-        byMcpServer: db.execute<AllocationRaw>(allocation("mcp_servers", filter), "objects"),
-      },
-      { concurrency: 4 },
-    );
-  return {
-    byCategory: byCategory.map((row): CategoryRow => ({
-      category: row.category,
-      turns: number(row.turns),
-      editTurns: number(row.edit_turns),
-      retries: number(row.retries),
-      costUsd: number(row.cost_usd),
-    })),
-    byModel: byModel.map((row): ModelComparisonRow => {
-      const prompt = number(row.input_tokens) + number(row.cache_read_tokens);
-      return {
-        modelId: row.model_id,
-        turns: number(row.turns),
-        editTurns: number(row.edit_turns),
-        retries: number(row.retries),
-        requests: number(row.requests),
-        rgTurns: number(row.rg_turns),
-        grepTurns: number(row.grep_turns),
-        costUsd: number(row.cost_usd),
-        cacheHitRate: prompt === 0 ? null : number(row.cache_read_tokens) / prompt,
-      };
-    }),
-    byTool: allocationRows(byTool),
-    byCommand: allocationRows(byCommand),
-    bySkill: allocationRows(bySkill),
-    byMcpServer: allocationRows(byMcpServer),
-    attributedCostUsd: number(totals[0]?.attributed),
-    unattributedCostUsd: number(totals[0]?.unattributed),
-  } satisfies Analysis;
+  const [report] = yield* db.execute(
+    sql`
+    WITH costs AS MATERIALIZED (${turnCosts(filter)}), facts AS MATERIALIZED (
+      SELECT costs.*, t.first_seq, t.category, coalesce(t.primary_model_id, 'unknown') AS model_id,
+        t.edits, t.retries, t.tools, t.commands, t.skills, t.mcp_servers
+      FROM costs JOIN ${conversationTurns} t USING (conversation_id, turn_index)
+    )
+    SELECT ${byCategory} AS "byCategory", ${byModel} AS "byModel",
+      ${byTaskModel(filter)} AS "byTaskModel", ${reviewTurns} AS "reviewTurns",
+      ${allocation("tools")} AS "byTool", ${allocation("commands")} AS "byCommand",
+      ${allocation("skills")} AS "bySkill", ${allocation("mcp_servers")} AS "byMcpServer",
+      coalesce(sum(cost_usd) FILTER (WHERE turn_index IS NOT NULL), 0)::float8 AS "attributedCostUsd",
+      coalesce(sum(cost_usd) FILTER (WHERE turn_index IS NULL), 0)::float8 AS "unattributedCostUsd"
+    FROM costs`,
+    "objects",
+  );
+  return yield* decodeAnalysis(report).pipe(Effect.orDie);
 });
 
 export const conversationTurnViews = Effect.fn("Analysis.turns")(function* (

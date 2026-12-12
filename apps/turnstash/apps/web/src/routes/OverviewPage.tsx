@@ -1,4 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { ArrowUpRightIcon } from "lucide-react";
 
 import { isUnauthorized } from "../api";
 import { Async, Pending, RequestFailure } from "../components/Async";
@@ -40,7 +42,18 @@ export const OverviewPage = () => {
 
   return (
     <Page>
-      <FilterBar title="Overview" note={stats.data?.range === null ? "all time" : undefined} />
+      <FilterBar
+        title="Overview"
+        note={stats.data?.range === null ? "all time" : undefined}
+        actions={
+          <Link
+            className="inline-flex items-center gap-1 text-sm font-medium text-primary underline-offset-2 hover:underline"
+            to="/analysis"
+          >
+            Review usage and suggestions <ArrowUpRightIcon className="size-4" />
+          </Link>
+        }
+      />
       {stats.isSuccess && limits.isPending && <Pending />}
       {!stats.isError && limits.isError && (
         <RequestFailure

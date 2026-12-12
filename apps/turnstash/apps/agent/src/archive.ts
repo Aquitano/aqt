@@ -6,6 +6,7 @@ import {
   type ConversationPage,
   type ConversationSummary,
   DateBoundary,
+  insightsOf,
   MessageCursor,
   type MessagePage,
   MessageQuery,
@@ -754,6 +755,47 @@ const analysis = Command.make(
   ),
 );
 
+const insights = Command.make(
+  "insights",
+  { ...connection, ...filters },
+  Effect.fn("cli.insights")(function* (flags) {
+    const { client, origin } = yield* clientFor(flags);
+    const query = yield* statsFilterOf(client, flags);
+    const [activity, cache] = yield* Effect.all(
+      [client.read.analysis({ query }), client.read.cacheBreaks({ query })],
+      { concurrency: 2 },
+    );
+    const result = insightsOf(activity, cache);
+    yield* output(
+      flags,
+      result,
+      ({ turns, requests, attributedCostUsd, mostUsed, suggestions }) => {
+        return [
+          bold(
+            `${count(turns, "turn")} · ${count(requests, "request")} · ${formatUsd(attributedCostUsd)} attributed to turns`,
+          ),
+          ...table(
+            mostUsed.map(({ label, name, turns: total }) => [
+              dim(label),
+              name,
+              count(total, "turn"),
+            ]),
+            ["left", "left", "right"],
+          ),
+          ...(suggestions.length ? [] : ["", dim("No suggestions for this selection.")]),
+          ...suggestions.flatMap(({ title, evidence, action, example }) => {
+            const link = example && new URL(`/conversations/${example.conversationId}`, origin);
+            if (link && example?.messageKey) link.searchParams.set("message", example.messageKey);
+            return section(title, [evidence, action, link ? dim(link.href) : null]);
+          }),
+        ];
+      },
+    );
+  }, explainFailures),
+).pipe(
+  Command.withDescription("Summarize usage and suggest changes with links to the relevant turns"),
+);
+
 const cellOf = (value: QueryResult["rows"][number][number]) =>
   oneLine(displayText(Predicate.isString(value) ? value : JSON.stringify(value)), 60);
 
@@ -795,4 +837,4 @@ const query = Command.make(
   ),
 );
 
-export const archiveCommands = [sessions, search, stats, analysis, query] as const;
+export const archiveCommands = [sessions, search, stats, analysis, insights, query] as const;

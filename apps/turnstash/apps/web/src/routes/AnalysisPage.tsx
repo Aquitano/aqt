@@ -1,6 +1,7 @@
 import type { AllocationRow, Analysis } from "@aqt/turnstash-api";
 import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { Async } from "../components/Async";
 import { CacheBreaks } from "../components/CacheBreaks";
@@ -10,7 +11,8 @@ import { Page } from "../components/Page";
 import { Section, SectionEmpty, SectionGroup } from "../components/Section";
 import { ShareCell, shareOf } from "../components/ShareCell";
 import { useCollapse } from "../components/Tables";
-import { FilterBar, useFilters } from "../filters";
+import { UsageInsights } from "../components/UsageInsights";
+import { FilterBar, ProjectFilter, useFilters } from "../filters";
 import { int, usd } from "../format";
 import { analysisQuery, cacheBreaksQuery } from "../queries";
 
@@ -110,18 +112,28 @@ const CategoryTable = ({ analysis }: { readonly analysis: Analysis }) => {
 
 export const AnalysisPage = () => {
   const filters = useFilters();
-  const analysis = useQuery(analysisQuery(filters.stats));
-  const breaks = useQuery(cacheBreaksQuery(filters.stats));
+  const { projectKey }: { readonly projectKey?: string } = useSearch({ from: "/analysis" });
+  const navigate = useNavigate({ from: "/analysis" });
+  const filter = projectKey ? { ...filters.stats, projectKey } : filters.stats;
+  const analysis = useQuery(analysisQuery(filter));
+  const breaks = useQuery(cacheBreaksQuery(filter));
 
   return (
     <Page>
       <FilterBar
         title="Analysis"
-        note="Where turns spent money. Tasks are classified by rules; tool, command, skill and MCP figures are estimates."
-      />
+        note="See what your agents use and which turns deserve a closer look."
+      >
+        <ProjectFilter
+          range={filters.range}
+          value={projectKey ?? null}
+          onChange={(value) => void navigate({ search: value ? { projectKey: value } : {} })}
+        />
+      </FilterBar>
       <Async query={analysis}>
         {(data) => (
           <>
+            <UsageInsights analysis={data} cache={breaks.isSuccess ? breaks.data : undefined} />
             <CategoryTable analysis={data} />
             <ModelBehaviour rows={data.byModel} />
             <Async query={breaks}>{(report) => <CacheBreaks report={report} />}</Async>

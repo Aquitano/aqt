@@ -354,6 +354,7 @@ export type MessageQuery = typeof MessageQuery.Type;
 
 export const CategoryRow = Schema.Struct({
   category: TaskCategory,
+  medianRequests: Schema.optionalKey(Schema.Natural),
   turns: Schema.Natural,
   editTurns: Schema.Natural,
   retries: Schema.Natural,
@@ -381,6 +382,30 @@ export const ModelComparisonRow = Schema.Struct({
 });
 export type ModelComparisonRow = typeof ModelComparisonRow.Type;
 
+export const TaskModel = Schema.Struct({
+  category: TaskCategory,
+  modelId: Schema.String,
+  turns: Schema.Natural,
+  requests: Schema.Natural,
+  unpricedRequests: Schema.Natural,
+  costUsd: Money,
+});
+export type TaskModel = typeof TaskModel.Type;
+
+export const ReviewTurn = Schema.Struct({
+  conversationId: Uuid,
+  title: Schema.NullOr(Schema.String),
+  projectKey: Schema.NullOr(Schema.String),
+  messageKey: Schema.NullOr(Schema.String),
+  firstSeq: Schema.Natural,
+  category: TaskCategory,
+  modelId: Schema.String,
+  retries: Schema.Natural,
+  requests: Schema.Natural,
+  costUsd: Money,
+});
+export type ReviewTurn = typeof ReviewTurn.Type;
+
 export const Analysis = Schema.Struct({
   byCategory: Schema.Array(CategoryRow),
   byModel: Schema.Array(ModelComparisonRow),
@@ -388,6 +413,8 @@ export const Analysis = Schema.Struct({
   byCommand: Schema.Array(AllocationRow),
   bySkill: Schema.Array(AllocationRow),
   byMcpServer: Schema.Array(AllocationRow),
+  byTaskModel: Schema.optionalKey(Schema.Array(TaskModel)),
+  reviewTurns: Schema.optionalKey(Schema.Array(ReviewTurn)),
   attributedCostUsd: Money,
   unattributedCostUsd: Money,
 });
