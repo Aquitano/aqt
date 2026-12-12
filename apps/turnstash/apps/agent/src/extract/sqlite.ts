@@ -1,7 +1,6 @@
 import {
   encodedJsonBytes,
   type Normalizer,
-  omitInlineImages,
   RecordKey,
   type RawRecord,
   type SqliteTableSource,
@@ -9,6 +8,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect, Schema } from "effect";
 
+import { payloadForSync } from "../payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "../sqlite.ts";
 import {
   type ExtractionLimits,
@@ -45,7 +45,7 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
   source: SqliteTableSource,
   options: Partial<ExtractionLimits> & {
     readonly after?: SqliteKey;
-    readonly trim?: Normalizer["trim"];
+    readonly normalizer?: Normalizer;
   } = {},
 ) {
   const limits = yield* extractionLimits(options);
@@ -88,8 +88,7 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
       };
       let recordBytes = encodedJsonBytes(record);
       if (recordBytes > limits.maxBytes && recordBytes <= maxRawBytes) {
-        const trimmed = options.trim?.(streamId, record.payload) ?? record.payload;
-        record.payload = omitInlineImages(trimmed);
+        record.payload = payloadForSync(streamId, record.payload, options.normalizer);
         recordBytes = encodedJsonBytes(record);
       }
       // A row larger than the limit can never be sent; paging past it keeps later rows flowing.

@@ -4,6 +4,7 @@ import { chmodSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { encodedJsonBytes, MachineId, RecordKey, sha256Hex, streamIdOf } from "@aqt/turnstash-core";
+import { cursorNormalizer } from "@aqt/turnstash-providers";
 import { Effect, Result } from "effect";
 
 import { AgentState } from "../src/state.ts";
@@ -124,6 +125,31 @@ test("batches count the encoded envelope and resume identically after reopening"
       }),
     );
   }));
+
+test("claim and resume budget Cursor BLOBs after removing images", async () => {
+  const text = '"'.repeat(3000);
+  const bubble = { type: 1, text, image_url: "data:image/png;base64," + "A".repeat(800) };
+  const value = Buffer.from(JSON.stringify(bubble)).toString("base64");
+  const queued = {
+    ...record("0", JSON.stringify({ key: "bubbleId:s:1", value })),
+    provider: "cursor" as const,
+  };
+  const maxBytes = encodedJsonBytes({ ...metadata, records: [queued] });
+  await runState(
+    ":memory:",
+    Effect.gen(function* () {
+      const state = yield* AgentState.Service;
+      yield* state.commitScan("cursor", streamId, { byteOffset: 0 }, [queued], now);
+      const batch = yield* state.claimBatch(metadata, { maxBytes });
+      expect(encodedJsonBytes(batch)).toBeLessThanOrEqual(maxBytes);
+      expect(yield* state.resumeBatch(batch.batchId, metadata)).toEqual(batch);
+      const decoded = cursorNormalizer.trim?.(streamId, batch.records[0]?.payload ?? "");
+      expect(JSON.parse(decoded ?? "")).toMatchObject({
+        value: { text, image_url: { omitted: "base64", bytes: 600 } },
+      });
+    }),
+  );
+});
 
 test("JSONL prefix hashes migrate with old state and survive reopening", () =>
   withDirectory(async (directory) => {

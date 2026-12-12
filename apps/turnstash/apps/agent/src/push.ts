@@ -1,12 +1,11 @@
 import { Api } from "@aqt/turnstash-api";
 import {
   batchLimits,
-  omitInlineImages,
+  encodedJsonBytes,
   type IngestBatch,
   type MachineId,
   type Tombstone,
 } from "@aqt/turnstash-core";
-import { normalizers } from "@aqt/turnstash-providers";
 import { Effect, Option, type Redacted, Schedule } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -120,18 +119,7 @@ export const push = Effect.fn("Agent.push")(function* (
   // A refused batch is split in half until the record the server turns down is alone in its batch.
   let recordLimit: number = batchLimits.maxRecords;
   const send = Effect.fn("Agent.send")(function* (batch: IngestBatch) {
-    // A previous agent can leave both claimed and unclaimed payloads in the outbox.
-    const records = batch.records.map((record) => {
-      const { provider, streamId, payload } = record;
-      // These providers also store JSON in SQLite BLOBs. Older agents queued it as base64.
-      const trimmed =
-        provider === "cursor" || provider === "opencode"
-          ? (normalizers[provider].trim?.(streamId, payload) ?? payload)
-          : payload;
-      const clean = omitInlineImages(trimmed);
-      return clean === payload ? record : { ...record, payload: clean };
-    });
-    const result = yield* client.ingest.pushBatch({ payload: { ...batch, records } }).pipe(
+    const result = yield* client.ingest.pushBatch({ payload: batch }).pipe(
       Effect.map(Option.some),
       Effect.catchIf(isRefusal, () => Effect.succeedNone),
     );
@@ -160,7 +148,10 @@ export const push = Effect.fn("Agent.push")(function* (
     const pending = yield* state.pendingBatchId();
     if (pending === null) break;
     const batch = yield* state.resumeBatch(pending, identity);
-    if (batch !== null) yield* send(batch);
+    if (batch === null) continue;
+    // Repack a legacy batch if replacing tiny images with metadata pushed it over the limit.
+    if (encodedJsonBytes(batch) > batchLimits.maxBytes) yield* state.releaseBatch(pending);
+    else yield* send(batch);
   }
   const worker = Effect.gen(function* () {
     while (true) {

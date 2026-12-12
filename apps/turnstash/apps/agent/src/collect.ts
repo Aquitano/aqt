@@ -1,7 +1,6 @@
 import {
   filePathOf,
   type HostEnv,
-  omitInlineImages,
   type ProviderId,
   type RawRecord,
   redact,
@@ -18,6 +17,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
+import { payloadForSync } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -123,14 +123,13 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         const key = normalizer.conversationKeyOf(streamId, redacted.text);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
-      const trimmed = normalizer.trim?.(streamId, redacted.text) ?? redacted.text;
       return [
         {
           provider,
           streamId,
           recordKey: record.recordKey,
           contentHash,
-          payload: omitInlineImages(trimmed),
+          payload: payloadForSync(streamId, redacted.text, normalizer),
           observedAt,
           redactions: redacted.count,
         },
@@ -183,7 +182,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       while (true) {
         const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
           ...(after === undefined ? {} : { after }),
-          trim: normalizer.trim,
+          normalizer,
         });
         const changed = yield* changedOf(page.records);
         yield* commit({ byteOffset: 0 }, changed, page.skipped);
