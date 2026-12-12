@@ -3,8 +3,6 @@ import {
   type HostEnv,
   type ProviderId,
   type RawRecord,
-  redact,
-  sha256Hex,
   type SourceDescriptor,
   type SourceProvider,
   type SourceRoot,
@@ -17,6 +15,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
+import { type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -97,7 +96,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
 ) {
   const path = yield* Path.Path;
   const state = yield* AgentState.Service;
-  const { conversationKeyOf } = yield* Providers;
+  const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
   const absolutePath = path.join(descriptor.root.path, filePathOf(descriptor));
   const fingerprint = yield* fingerprintOf(descriptor, absolutePath);
@@ -106,7 +105,9 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   const tombstoned = yield* state.tombstonedKeys(provider);
   const observedAt = DateTime.formatIso(yield* DateTime.now);
 
-  const changedOf = Effect.fn("Agent.changedOf")(function* (records: ReadonlyArray<RawRecord>) {
+  const changedOf = Effect.fn("Agent.changedOf")(function* (
+    records: ReadonlyArray<RawRecord | PreparedRecord>,
+  ) {
     if (records.length === 0) return [];
     const known = yield* state.knownHashes(
       provider,
@@ -114,24 +115,15 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       records.map((record) => record.recordKey),
     );
     return records.flatMap((record): ReadonlyArray<WireRecord> => {
-      const redacted = redact(record.payload);
-      const contentHash = sha256Hex(redacted.text);
-      if (known.get(record.recordKey) === contentHash) return [];
+      const prepared = "contentHash" in record;
+      const source = prepared ? record : redactSource(record);
+      if (known.get(record.recordKey) === source.contentHash) return [];
       if (tombstoned.size > 0) {
-        const key = conversationKeyOf(provider, streamId, redacted.text);
+        const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
-      return [
-        {
-          provider,
-          streamId,
-          recordKey: record.recordKey,
-          contentHash,
-          payload: redacted.text,
-          observedAt,
-          redactions: redacted.count,
-        },
-      ];
+      const ready = prepared ? source : prepareForSync(source, normalizer);
+      return [{ ...ready, provider, observedAt }];
     });
   });
 
@@ -178,12 +170,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     case "sqlite": {
       let after: SqliteKey | undefined;
       while (true) {
-        const page = yield* extractSqliteTable(
-          streamId,
-          absolutePath,
-          descriptor,
-          after === undefined ? {} : { after },
-        );
+        const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
+          ...(after === undefined ? {} : { after }),
+          normalizer,
+        });
         const changed = yield* changedOf(page.records);
         yield* commit({ byteOffset: 0 }, changed, page.skipped);
         records += changed.length;

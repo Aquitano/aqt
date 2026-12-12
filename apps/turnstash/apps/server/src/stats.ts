@@ -1,15 +1,14 @@
 import {
   type DayRow,
-  type FlowLink,
   type MachineDetail,
   type MachineSummary,
-  type ModelRow,
+  Money,
   NotFound,
   type Overall,
   type ProjectDetail,
   type ProjectRow,
-  type ProviderRow,
-  type Stats,
+  Uuid,
+  Stats,
   type StatsDaily,
   type StatsFilter,
   type SubscriptionValue,
@@ -30,7 +29,7 @@ import {
   sql,
   sum,
 } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { conversationSummaries } from "./conversations.ts";
 import { type Database, Db } from "./db/client.ts";
@@ -45,6 +44,7 @@ import {
   subscriptionPlans,
   valuations,
 } from "./db/schema.ts";
+import { jsonRows } from "./db/sql.ts";
 import {
   activeCost,
   activeValuation,
@@ -59,7 +59,7 @@ import { commitsForProject } from "./git.ts";
 const dayMillis = 86_400_000;
 
 // Every aggregate reads the same relation: the filtered requests joined with their active valuation.
-const pricedRequests = (db: Database, filter: StatsFilter) =>
+const prices = (db: Database, filter: StatsFilter) =>
   db
     .select({
       conversationId: modelRequests.conversationId,
@@ -82,15 +82,14 @@ const pricedRequests = (db: Database, filter: StatsFilter) =>
       costUsd: sql<string>`case when ${valuations.active} then ${valuations.costUsd} else 0 end`.as(
         "cost_usd",
       ),
-      unpriced: sql<boolean>`${valuations.id} is null or ${valuations.costUsd} is null`.as(
-        "unpriced",
-      ),
+      unpriced: sql<boolean>`${valuations.costUsd} is null`.as("unpriced"),
     })
     .from(modelRequests)
     .innerJoin(conversations, eq(conversations.id, modelRequests.conversationId))
     .leftJoin(valuations, activeValuation)
-    .where(requestConditions(filter))
-    .as("priced");
+    .where(requestConditions(filter));
+
+const pricedRequests = (db: Database, filter: StatsFilter) => prices(db, filter).as("priced");
 
 type PricedRequests = ReturnType<typeof pricedRequests>;
 
@@ -220,6 +219,17 @@ export const machineSummaries = Effect.fn("Stats.machines")(function* (filter: S
     .leftJoin(valuations, activeValuation)
     .where(requestConditions(withoutMachine(filter)))
     .groupBy(conversationMachines.machineId);
+  return machinesWithCosts(rows, costs);
+});
+
+const machinesWithCosts = (
+  rows: ReadonlyArray<typeof machines.$inferSelect>,
+  costs: ReadonlyArray<{
+    readonly machineId: string;
+    readonly costUsd: string | number;
+    readonly conversations: number;
+  }>,
+) => {
   const byMachine = new Map(costs.map((row) => [row.machineId, row]));
   return rows.map((machine): MachineSummary => ({
     id: machine.id,
@@ -232,7 +242,7 @@ export const machineSummaries = Effect.fn("Stats.machines")(function* (filter: S
     costUsd: number(byMachine.get(machine.id)?.costUsd),
     conversations: number(byMachine.get(machine.id)?.conversations),
   }));
-});
+};
 
 const projectsQuery = (db: Database, filter: StatsFilter) => {
   const priced = pricedRequests(db, filter);
@@ -350,10 +360,11 @@ export const dailyStats = Effect.fn("Stats.daily")(function* (filter: StatsFilte
     { concurrency: 2 },
   );
   const first = results.dataStart[0]?.first ?? null;
-  return {
+  const report: StatsDaily = {
     dataStart: first === null ? null : first.toISOString(),
     daily: results.daily.map(dayRow),
-  } satisfies StatsDaily;
+  };
+  return report;
 });
 
 const projectRow = (row: {
@@ -370,99 +381,121 @@ const projectRow = (row: {
   costUsd: number(row.costUsd),
 });
 
-// The aggregates are independent, so they share the connection pool instead of running one after another.
+const Sections = Schema.Struct({
+  overall: Stats.fields.overall,
+  byProvider: Stats.fields.byProvider,
+  byModel: Stats.fields.byModel,
+  byProject: Stats.fields.byProject,
+  daily: Stats.fields.daily,
+  flow: Stats.fields.flow,
+  top: Schema.Array(Schema.Struct({ id: Uuid, costUsd: Money })),
+  machineCosts: Schema.Array(
+    Schema.Struct({ machineId: Uuid, costUsd: Money, conversations: Schema.Natural }),
+  ),
+});
+
+const decodeSections = Schema.decodeUnknownEffect(Sections);
+
+const costs = sql`coalesce(sum(cost_usd),0) AS "costUsd"`;
+const totals = sql`${costs}, coalesce(sum(requests),0) AS requests`;
+const counts = sql`${totals}, count(distinct conversation_id) AS conversations`;
+const tokens = sql`
+  coalesce(sum(input_tokens),0) AS "inputTokens", coalesce(sum(output_tokens),0) AS "outputTokens",
+  coalesce(sum(cache_read_tokens),0) AS "cacheReadTokens", coalesce(sum(cache_write_tokens),0) AS "cacheWriteTokens"`;
+
+const sections = Effect.fn("Stats.sections")(function* (filter: StatsFilter) {
+  const db = yield* Db;
+  const { from, to } = dateWindow(filter);
+  // A session can span days and models. Keep those boundaries, then reuse the smaller groups across the dashboard.
+  const [report] = yield* db.execute(
+    sql`
+    WITH priced AS (${prices(db, withoutMachine(filter))}), groups AS MATERIALIZED (
+      SELECT conversation_id, provider, model_id, route, (requested_at AT TIME ZONE ${sqlTimeZone(filter.timeZone)})::date AS day,
+        max(project_key) AS project_key, max(project_path) AS project_path, count(*) AS requests,
+        count(*) FILTER (WHERE unpriced) AS unpriced, sum(cost_usd) AS cost_usd,
+        sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
+        sum(cache_read_tokens) AS cache_read_tokens, sum(cache_write_tokens) AS cache_write_tokens,
+        sum(reasoning_tokens) AS reasoning_tokens
+      FROM priced GROUP BY conversation_id, provider, model_id, route, day
+    ), selected AS (
+      SELECT * FROM groups
+      ${
+        filter.machineId === undefined
+          ? sql``
+          : sql`WHERE conversation_id IN (
+        SELECT conversation_id FROM ${conversationMachines} WHERE machine_id = ${filter.machineId}::uuid
+      )`
+      }
+    )
+    SELECT
+      (SELECT row_to_json(summary) FROM (
+        SELECT ${counts}, ${tokens}, coalesce(sum(reasoning_tokens),0) AS "reasoningTokens",
+          coalesce(sum(unpriced),0) AS "unpricedRequests",
+          (SELECT count(*) FROM ${messages} WHERE conversation_id IN (SELECT DISTINCT conversation_id FROM selected)
+            ${from ? sql`AND created_at >= ${from.toISOString()}::timestamptz` : sql``}
+            ${to ? sql`AND created_at < ${to.toISOString()}::timestamptz` : sql``}) AS messages
+        FROM selected
+      ) summary) AS overall,
+      ${jsonRows(sql`
+        SELECT provider, ${counts}, sum(input_tokens) AS "inputTokens", sum(output_tokens) AS "outputTokens"
+        FROM selected GROUP BY provider ORDER BY "costUsd" DESC, provider`)} AS "byProvider",
+      ${jsonRows(sql`
+        SELECT model_id AS "modelId", route, ${totals}, ${tokens}
+        FROM selected GROUP BY model_id,route ORDER BY "costUsd" DESC, model_id, route`)} AS "byModel",
+      ${jsonRows(sql`
+        SELECT project_key AS "projectKey", max(project_path) AS "projectPath", ${counts}
+        FROM selected GROUP BY project_key ORDER BY "costUsd" DESC, project_key`)} AS "byProject",
+      ${jsonRows(sql`
+        SELECT day AS date, ${counts}, ${tokens}
+        FROM selected GROUP BY day ORDER BY day`)} AS daily,
+      ${jsonRows(sql`
+        SELECT model_id AS "modelId", project_key AS "projectKey", ${costs}
+        FROM selected GROUP BY model_id, project_key ORDER BY "costUsd" DESC, model_id, project_key LIMIT 40`)} AS flow,
+      ${jsonRows(sql`
+        SELECT conversation_id AS id, ${costs}
+        FROM selected GROUP BY conversation_id ORDER BY "costUsd" DESC, conversation_id LIMIT 10`)} AS top,
+      ${jsonRows(sql`
+        SELECT machine_id AS "machineId", ${costs}, count(distinct conversation_id) AS conversations
+        FROM groups JOIN ${conversationMachines} USING (conversation_id) GROUP BY machine_id`)} AS "machineCosts"
+  `,
+    "objects",
+  );
+  return yield* decodeSections(report).pipe(Effect.orDie);
+});
+
 export const computeStats = Effect.fn("Stats.compute")(function* (filter: StatsFilter) {
   const db = yield* Db;
   const window = dateWindow(filter);
-  const priced = pricedRequests(db, filter);
-  const costUsd = totalCost(priced);
-  const queries = {
-    ...overallQueries(db, filter),
-    dataStart: dataStartQuery(db),
-    byProvider: db
-      .select({
-        provider: priced.provider,
-        requests: count(),
-        conversations: countDistinct(priced.conversationId),
-        costUsd,
-        inputTokens: sum(priced.inputTokens),
-        outputTokens: sum(priced.outputTokens),
-      })
-      .from(priced)
-      .groupBy(priced.provider)
-      .orderBy(desc(costUsd)),
-    byModel: db
-      .select({
-        modelId: priced.modelId,
-        route: priced.route,
-        requests: count(),
-        costUsd,
-        ...tokenSums(priced),
-      })
-      .from(priced)
-      .groupBy(priced.modelId, priced.route)
-      .orderBy(desc(costUsd)),
-    byProject: projectsQuery(db, filter),
-    daily: dailyQuery(db, filter),
-    flow: db
-      .select({ modelId: priced.modelId, projectKey: priced.projectKey, costUsd })
-      .from(priced)
-      .groupBy(priced.modelId, priced.projectKey)
-      .orderBy(desc(costUsd))
-      .limit(40),
-    topIds: db
-      .select({ id: priced.conversationId, costUsd })
-      .from(priced)
-      .groupBy(priced.conversationId)
-      .orderBy(desc(costUsd))
-      .limit(10),
-    byMachine: machineSummaries(filter),
-  };
-  const results = yield* Effect.all(queries, { concurrency: 4 });
-  const topConversations = yield* conversationSummaries(results.topIds.map((row) => row.id));
-  const dataStart = results.dataStart[0]?.first ?? null;
-  const subscriptions = yield* subscriptionValues(
-    filter,
-    dataStart,
-    new Map(results.byProvider.map((row) => [row.provider, number(row.costUsd)])),
+  const [data, first, roster] = yield* Effect.all(
+    [sections(filter), dataStartQuery(db), db.select().from(machines).orderBy(machines.name)],
+    { concurrency: 3 },
   );
+  const { top, machineCosts, ...report } = data;
+  const dataStart = first[0]?.first ?? null;
+  const windowCosts = new Map(top.map((row) => [row.id, row.costUsd]));
+  const [summaries, subscriptions] = yield* Effect.all(
+    [
+      conversationSummaries([...windowCosts.keys()], windowCosts),
+      subscriptionValues(
+        filter,
+        dataStart,
+        new Map(report.byProvider.map((row) => [row.provider, row.costUsd])),
+      ),
+    ],
+    { concurrency: 2 },
+  );
+  const byId = new Map(summaries.map((row) => [row.id, row]));
 
   return {
+    ...report,
     generatedAt: new Date().toISOString(),
     range:
       window.from && window.to
         ? { from: window.from.toISOString(), to: window.to.toISOString() }
         : null,
     dataStart: dataStart === null ? null : dataStart.toISOString(),
-    overall: overallOf(results),
-    byProvider: results.byProvider.map((row): ProviderRow => ({
-      provider: row.provider,
-      requests: row.requests,
-      conversations: row.conversations,
-      costUsd: number(row.costUsd),
-      inputTokens: number(row.inputTokens),
-      outputTokens: number(row.outputTokens),
-    })),
-    byModel: results.byModel.map((row): ModelRow => ({
-      modelId: row.modelId,
-      route: row.route,
-      requests: row.requests,
-      costUsd: number(row.costUsd),
-      ...tokenTotals(row),
-    })),
-    byProject: results.byProject.map(projectRow),
-    byMachine: results.byMachine,
-    daily: results.daily.map(dayRow),
-    // Summaries carry lifetime cost; the table is ranked and labelled by cost inside the window.
-    topConversations: results.topIds.flatMap((row) => {
-      const summary = topConversations.find((candidate) => candidate.id === row.id);
-      return summary === undefined ? [] : [{ ...summary, costUsd: number(row.costUsd) }];
-    }),
-    flow: results.flow.map((row): FlowLink => ({
-      modelId: row.modelId,
-      projectKey: row.projectKey,
-      costUsd: number(row.costUsd),
-    })),
+    byMachine: machinesWithCosts(roster, machineCosts),
+    topConversations: top.flatMap((row) => byId.get(row.id) ?? []),
     subscriptions,
   } satisfies Stats;
 });

@@ -1,4 +1,11 @@
-import { MessageView, providerIds, type ProviderId } from "@aqt/turnstash-api";
+import {
+  MessageView,
+  providerIds,
+  type ProviderId,
+  SearchCursor,
+  SearchOrder,
+  Uuid,
+} from "@aqt/turnstash-api";
 import { Option, Schema } from "effect";
 
 import type { BurnMode, FutureUsage } from "./limits-model";
@@ -20,7 +27,17 @@ export interface SearchState {
   readonly provider?: ProviderId | undefined;
   readonly projectKey?: string | undefined;
   readonly role?: MessageView["role"] | undefined;
+  readonly machineId?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly hit?: string | undefined;
+  readonly order?: typeof SearchOrder.Type | undefined;
+  readonly group?: "session" | undefined;
+  readonly cursor?: string | undefined;
 }
+
+const isUuid = Schema.is(Uuid);
+const isOrder = Schema.is(SearchOrder);
+const isCursor = Schema.is(SearchCursor);
 
 export const parseSearchState = (search: typeof UrlSearch.Type): SearchState => {
   const q = stringValue(search.q)?.trim();
@@ -28,12 +45,19 @@ export const parseSearchState = (search: typeof UrlSearch.Type): SearchState => 
   const provider = providerIds.find((value) => value === stringValue(search.provider));
   const projectKey = stringValue(search.projectKey);
   const role = roles.find((value) => value === search.role);
+  const cursor = stringValue(search.cursor);
   return {
     ...(q === undefined ? {} : { q }),
     ...(period === undefined || !isPeriodId(period) ? {} : { period }),
     ...(provider === undefined ? {} : { provider }),
     ...(projectKey === undefined ? {} : { projectKey }),
     ...(role === undefined ? {} : { role }),
+    ...(isUuid(search.machineId) ? { machineId: search.machineId } : {}),
+    ...(isUuid(search.hit) ? { hit: search.hit } : {}),
+    ...(isUuid(search.conversationId) ? { conversationId: search.conversationId } : {}),
+    ...(isOrder(search.order) ? { order: search.order } : {}),
+    ...(search.group === "session" ? { group: search.group } : {}),
+    ...(isCursor(cursor) ? { cursor } : {}),
   };
 };
 

@@ -49,6 +49,7 @@ import { dashboardSessionQuery, healthQuery, machineRosterQuery } from "../queri
 import { QuotaAlertProvider } from "../quota/context";
 import { TokenTotalProvider } from "../token-total";
 import { Pending, RequestFailure } from "./Async";
+import { QuickSearch } from "./QuickSearch";
 import { QuotaAlerts } from "./QuotaAlerts";
 import { SecretInput } from "./SecretInput";
 
@@ -192,6 +193,7 @@ const TopBar = () => {
         <FlameIcon className="size-4.5 fill-primary text-primary" />
         <span className="max-sm:sr-only">turnstash</span>
       </Link>
+      <QuickSearch />
       <div className="flex-1" />
       {session.data?.mode === "token" && (
         <form

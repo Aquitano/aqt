@@ -41,6 +41,7 @@ import {
 import { differsFromExcluded, excluded, textValues, uuidValues } from "./db/sql.ts";
 import { unknownProject } from "./filters.ts";
 import { relinkConversations } from "./git.ts";
+import { storedPartsOf } from "./message-parts.ts";
 import { Normalizers } from "./registry.ts";
 import { scrubJson, scrubOptional, scrubText } from "./scrub.ts";
 import { payloadsOf } from "./segments.ts";
@@ -243,7 +244,7 @@ const replaceMessages = Effect.fn("Normalize.replaceMessages")(function* (
   analysis: ConversationAnalysis,
 ) {
   const db = yield* Db;
-  const storedParts = withoutRepeatedOutput(normalized.toolExecutions);
+  const storedParts = storedPartsOf(normalized.toolExecutions);
   const searchText = searchTextOf(normalized);
   const keys = normalized.messages.map((message) => message.messageKey);
   yield* db
@@ -267,17 +268,20 @@ const replaceMessages = Effect.fn("Normalize.replaceMessages")(function* (
     yield* db
       .insert(messages)
       .values(
-        batch.map((message) => ({
-          conversationId,
-          messageKey: message.messageKey,
-          seq: message.seq,
-          turnIndex: analysis.turnOfMessage.get(message.messageKey) ?? null,
-          role: message.role,
-          parentMessageKey: message.parentMessageKey ?? null,
-          createdAt: new Date(message.createdAt),
-          parts: scrubJson(storedParts(message.parts)),
-          text: scrubText(searchText(message)),
-        })),
+        batch.map((message) => {
+          const text = searchText(message);
+          return {
+            conversationId,
+            messageKey: message.messageKey,
+            seq: message.seq,
+            turnIndex: analysis.turnOfMessage.get(message.messageKey) ?? null,
+            role: message.role,
+            parentMessageKey: message.parentMessageKey ?? null,
+            createdAt: new Date(message.createdAt),
+            parts: scrubJson(storedParts(message, text)),
+            text: scrubText(text),
+          };
+        }),
       )
       .onConflictDoUpdate({
         target: [messages.conversationId, messages.messageKey],

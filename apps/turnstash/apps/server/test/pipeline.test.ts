@@ -13,7 +13,7 @@ import {
 import { catalogVersion, bundledEntries, pricingVersion } from "@aqt/turnstash-pricing";
 import { claudeNormalizer } from "@aqt/turnstash-providers";
 import { BunHttpClient, BunHttpServer } from "@effect/platform-bun";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, sql } from "drizzle-orm";
 import { type Context, Effect, Layer, Option, Redacted } from "effect";
 import {
   FetchHttpClient,
@@ -1403,6 +1403,31 @@ test("analysis buckets every priced request exactly once and exposes per-convers
         stats.overall.requests,
       );
       expect(detail.turns[0]?.userExcerpt).not.toBe("");
+      expect(analysis.byTaskModel?.reduce((sum, row) => sum + row.costUsd, 0)).toBeCloseTo(
+        categoryTotal,
+        6,
+      );
+      expect(analysis.reviewTurns?.[0]?.conversationId).toBe(conversation?.id);
+      expect(
+        detail.turns.some((turn) => turn.messageKey === analysis.reviewTurns?.[0]?.messageKey),
+      ).toBe(true);
+      const [request] = yield* db
+        .select()
+        .from(modelRequests)
+        .where(isNotNull(modelRequests.turnIndex))
+        .limit(1);
+      yield* db.insert(modelRequests).values({
+        ...request!,
+        id: crypto.randomUUID(),
+        requestKey: "previous-period",
+        requestedAt: new Date("2000-01-01T00:00:00Z"),
+      });
+      const partial = yield* computeAnalysis({ from: "2001-01-01" });
+      expect(partial.byModel).toEqual(analysis.byModel);
+      expect(partial.byTaskModel?.reduce((sum, row) => sum + row.turns, 0)).toBe(
+        detail.turns.length - 1,
+      );
+
       expect(yield* computeAnalysis({ provider: "codex" })).toMatchObject({
         byCategory: [],
         attributedCostUsd: 0,

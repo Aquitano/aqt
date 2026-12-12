@@ -41,7 +41,7 @@ export const setRecordBlobs = Effect.fn("Blobs.setForRecords")(function* (
   const files = new Map(records.flatMap((record) => [...record.blobs]));
   const requested = [...new Set(records.flatMap((record) => [...record.sha256s]))];
   yield* lockBlobs([...files.keys(), ...requested, ...unlinked.map((row) => row.sha256)]);
-  yield* db.delete(recordBlobs).where(linksOfRecords);
+  if (unlinked.length > 0) yield* db.delete(recordBlobs).where(linksOfRecords);
   if (files.size > 0)
     yield* db
       .insert(blobs)

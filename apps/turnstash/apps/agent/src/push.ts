@@ -1,5 +1,11 @@
 import { Api } from "@aqt/turnstash-api";
-import { batchLimits, type IngestBatch, type MachineId, type Tombstone } from "@aqt/turnstash-core";
+import {
+  batchLimits,
+  encodedJsonBytes,
+  type IngestBatch,
+  type MachineId,
+  type Tombstone,
+} from "@aqt/turnstash-core";
 import { Effect, Option, type Redacted, Schedule } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -142,7 +148,10 @@ export const push = Effect.fn("Agent.push")(function* (
     const pending = yield* state.pendingBatchId();
     if (pending === null) break;
     const batch = yield* state.resumeBatch(pending, identity);
-    if (batch !== null) yield* send(batch);
+    if (batch === null) continue;
+    // Repack a legacy batch if replacing tiny images with metadata pushed it over the limit.
+    if (encodedJsonBytes(batch) > batchLimits.maxBytes) yield* state.releaseBatch(pending);
+    else yield* send(batch);
   }
   const worker = Effect.gen(function* () {
     while (true) {

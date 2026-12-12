@@ -4,6 +4,7 @@ import { zstdDecompressSync } from "node:zlib";
 import {
   type JsonlSource,
   omitInlineBlobs,
+  omitInlineImages,
   RecordKey,
   type RawRecord,
   type StreamId,
@@ -14,6 +15,7 @@ import type { PlatformError } from "effect/PlatformError";
 import {
   type ExtractionLimits,
   extractionLimits,
+  maxRawBytes,
   RecordTooLarge,
   type SkippedRecord,
 } from "./limits.ts";
@@ -122,11 +124,14 @@ const readBytes = Effect.fn("Extract.readBytes")(function* (
   return buffer.subarray(0, length);
 });
 
-// Bounds the memory one oversized line may take while its inline blobs are omitted.
-const maxLineBytes = 64 * 1024 * 1024;
+const fitPayload = (text: string, maxBytes: number) =>
+  Effect.try(() => {
+    const stripped = omitInlineImages(text);
+    if (Buffer.byteLength(stripped) <= maxBytes) return stripped;
+    const compact = omitInlineBlobs(stripped);
+    return Buffer.byteLength(compact) <= maxBytes ? compact : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
-// A line over the send limit is almost always inline images. Without them it usually fits, so it is
-// sent with each image replaced by its size; undefined means it still does not fit.
 const fittedLine = Effect.fn("Extract.fittedLine")(function* (
   file: ByteSource,
   from: number,
@@ -134,16 +139,12 @@ const fittedLine = Effect.fn("Extract.fittedLine")(function* (
   maxBytes: number,
 ) {
   const length = to - from;
-  if (length > maxLineBytes) return undefined;
+  if (length > maxRawBytes) return undefined;
   yield* file.seek(from);
   const line = yield* readBytes(file, length, length);
   const contentEnd = line[length - 2] === 0x0d ? length - 2 : length - 1;
   const text = new TextDecoder().decode(line.subarray(0, contentEnd));
-  // A line nested deeply enough to overflow the stack while walking it keeps its blobs.
-  const payload = yield* Effect.try(() => omitInlineBlobs(text)).pipe(
-    Effect.orElseSucceed(() => text),
-  );
-  return Buffer.byteLength(payload) <= maxBytes ? payload : undefined;
+  return yield* fitPayload(text, maxBytes);
 });
 
 // A reader keeps the rolling hash and file open across pages. Checking a saved prefix costs one
@@ -259,15 +260,16 @@ export const extractWholeFile = Effect.fn("Extract.wholeFile")(function* (
 ) {
   const limits = yield* extractionLimits(options);
   const file = yield* openFile(absolutePath);
-  const bytes = yield* readBytes(file, limits.maxBytes + 1, Number(file.size));
-  if (bytes.length > limits.maxBytes) {
-    return yield* Effect.fail(
-      new RecordTooLarge({ path: absolutePath, maxBytes: limits.maxBytes }),
-    );
-  }
+  const tooLarge = () => new RecordTooLarge({ path: absolutePath, maxBytes: limits.maxBytes });
+  if (file.size > BigInt(maxRawBytes)) return yield* tooLarge();
+  const bytes = yield* readBytes(file, maxRawBytes + 1, Number(file.size));
+  if (bytes.length > maxRawBytes) return yield* tooLarge();
+  const text = new TextDecoder().decode(bytes);
+  const payload = bytes.length > limits.maxBytes ? yield* fitPayload(text, limits.maxBytes) : text;
+  if (payload === undefined) return yield* tooLarge();
   return {
     streamId,
     recordKey: RecordKey.make("0"),
-    payload: new TextDecoder().decode(bytes),
+    payload,
   } satisfies RawRecord;
 }, Effect.scoped);

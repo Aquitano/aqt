@@ -10,6 +10,7 @@ import {
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { type ExtractionLimits, extractionLimits, type SkippedRecord } from "./extract/limits.ts";
+import { outboxRecord } from "./payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "./sqlite.ts";
 
 const schema = `
@@ -87,6 +88,8 @@ const addedColumns: ReadonlyArray<{ table: string; column: string; definition: s
 ];
 
 const OutboxRow = Schema.Struct({ ...WireRecord.fields, id: Schema.Natural });
+const decodeOutboxRow = Schema.decodeUnknownSync(OutboxRow);
+const decodeBatchRecords = Schema.decodeUnknownSync(Schema.Array(WireRecord));
 
 export const RejectionReason = Schema.Literals(["batch-limit", "refused", "read-limit"]);
 export type RejectionReason = typeof RejectionReason.Type;
@@ -165,7 +168,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     const rows = db
       .query<SqliteRow, [string]>(`SELECT ${columns} FROM outbox WHERE batch_id = ? ORDER BY id`)
       .all(batchId);
-    return Schema.decodeUnknownSync(Schema.Array(WireRecord))(rows);
+    return decodeBatchRecords(rows).map(outboxRecord);
   };
   return {
     streamCheckpoint: Effect.fn("AgentState.streamCheckpoint")(function* (
@@ -321,15 +324,17 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     ) {
       const metadata = yield* Schema.decodeUnknownEffect(IngestBatchMetadata)(input);
       const { maxRecords, maxBytes } = yield* extractionLimits(options);
-      if (encodedJsonBytes({ ...metadata, records: [] }) > maxBytes) {
+      const envelope = encodedJsonBytes({ ...metadata, records: [] });
+      if (envelope > maxBytes) {
         return yield* Effect.fail(new BatchEnvelopeTooLarge({ maxBytes }));
       }
       // Immediate, because a deferred transaction that reads before writing fails at once with
       // SQLITE_BUSY_SNAPSHOT when another sync commits in between, without waiting on busy_timeout.
       return yield* sqliteOperation("claimBatch", path, () => {
         const claim = db.transaction(() => {
-          let bytes = encodedJsonBytes({ ...metadata, records: [] });
+          let bytes = envelope;
           const claimed: Array<number> = [];
+          const records: Array<WireRecord> = [];
           // A cached statement left mid-iteration by an early break resumes after the break point on the next
           // claim, silently skipping the row that did not fit, so the candidates are read eagerly.
           const pending = db
@@ -342,9 +347,10 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             "INSERT INTO outbox_rejections (outbox_id, encoded_bytes, reason) VALUES (?, ?, 'batch-limit')",
           );
           for (const row of pending) {
-            const { id, ...record } = Schema.decodeUnknownSync(OutboxRow)(row);
+            const { id, ...queued } = decodeOutboxRow(row);
+            const record = outboxRecord(queued);
             const recordBytes = encodedJsonBytes(record);
-            const singleBatchBytes = encodedJsonBytes({ ...metadata, records: [record] });
+            const singleBatchBytes = envelope + recordBytes;
             if (singleBatchBytes > maxBytes) {
               reject.run(id, singleBatchBytes);
               continue;
@@ -352,6 +358,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             const addedBytes = recordBytes + (claimed.length > 0 ? 1 : 0);
             if (bytes + addedBytes > maxBytes) break;
             claimed.push(id);
+            records.push(record);
             bytes += addedBytes;
             if (claimed.length === maxRecords) break;
           }
@@ -362,7 +369,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
               "INSERT INTO outbox_batches (batch_id, machine_id, agent_version) VALUES (?, ?, ?)",
             ).run(metadata.batchId, metadata.machineId, metadata.agentVersion);
           }
-          return { ...metadata, records: rowsForBatch(metadata.batchId) };
+          return { ...metadata, records };
         });
         return claim.immediate();
       });
@@ -421,8 +428,8 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             .query<SqliteRow, [string]>(`SELECT ${columns} FROM outbox WHERE batch_id = ?`)
             .all(batchId);
           for (const row of rows) {
-            const { id, ...record } = Schema.decodeUnknownSync(OutboxRow)(row);
-            reject.run(id, encodedJsonBytes(record), agentVersion);
+            const { id, ...queued } = decodeOutboxRow(row);
+            reject.run(id, encodedJsonBytes(outboxRecord(queued)), agentVersion);
           }
           db.query("UPDATE outbox SET batch_id = NULL WHERE batch_id = ?").run(batchId);
           db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);

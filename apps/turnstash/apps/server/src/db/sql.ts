@@ -10,6 +10,10 @@ export const textValues = (values: ReadonlyArray<string>): SQL =>
 export const uuidValues = (values: ReadonlyArray<string>): SQL =>
   sql`SELECT value::uuid FROM (${textValues(values)}) AS ids(value)`;
 
+/** Collects one section of a report without rerunning its shared request query. */
+export const jsonRows = (rows: SQL) =>
+  sql`(select coalesce(json_agg(result), '[]'::json) from (${rows}) result)`;
+
 const column = <T extends Table>(table: T, key: ColumnKey<T>): Column => {
   const found: Column | undefined = getTableColumns(table)[key];
   if (found === undefined) throw new Error(`unknown column ${key}`);

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 
 import { isUnauthorized } from "../api";
 import { Async, RequestFailure } from "../components/Async";
@@ -12,7 +12,7 @@ import { projectQuery } from "../queries";
 import { usePreviousOverall } from "../trend";
 
 export const ProjectPage = () => {
-  const { key } = useParams({ from: "/projects/$key" });
+  const { key }: { readonly key: string } = useParams({ from: "/projects/$key" });
   const filters = useFilters();
   const detail = useQuery(projectQuery(key, filters.range, filters.timeZone));
   const previous = usePreviousOverall(filters.range, { projectKey: key });
@@ -29,6 +29,15 @@ export const ProjectPage = () => {
       <FilterBar
         title={key}
         note={detail.data?.projectPath ?? undefined}
+        actions={
+          <Link
+            className="text-sm font-medium underline underline-offset-2 hover:decoration-primary"
+            to="/analysis"
+            search={{ projectKey: key }}
+          >
+            Analyze this project
+          </Link>
+        }
         showProvider={false}
         showMachine={false}
       />

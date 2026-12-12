@@ -428,7 +428,7 @@ const normalize = (
 const trim = (_streamId: StreamId, payload: string): string => {
   const row = parseJson(payload);
   if (!isJsonObject(row) || !Predicate.isString(row["value"])) return payload;
-  const value = parseJson(row["value"]);
+  const value = valueOf(row);
   return isStructured(value) ? JSON.stringify(withJsonField(row, "value", value)) : payload;
 };
 

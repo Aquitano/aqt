@@ -10,7 +10,7 @@ import { PageHead, Toolbar } from "./components/Page";
 import { Segmented } from "./components/Segmented";
 import { type DayRange, isPeriodId, type PeriodId, periodRange, periods, ymd } from "./period";
 import { isProvider, providerOptions } from "./providers";
-import { machineRosterQuery, rangeFilter } from "./queries";
+import { machineRosterQuery, projectKeysQuery, rangeFilter } from "./queries";
 
 interface Selection {
   readonly period: PeriodId;
@@ -125,8 +125,29 @@ export const useFilters = (): Filters => {
   return filters;
 };
 
-// Pages hide the selectors that their subject already fixes, and a page that keeps its period and
-// provider in the URL passes them as the selection.
+export const ProjectFilter = ({
+  value,
+  onChange,
+  range,
+}: {
+  readonly value: string | null;
+  readonly onChange: (value: string | null) => void;
+  readonly range: DayRange | null;
+}) => {
+  const keys = useQuery(projectKeysQuery(range));
+  const options = new Set(keys.isError && isUnauthorized(keys.error) ? [] : keys.data);
+  if (value !== null) options.add(value);
+  return (
+    <FilterSelect
+      label="Project"
+      anyLabel="All projects"
+      value={value}
+      options={Array.from(options, (key) => ({ value: key, label: key }))}
+      onChange={onChange}
+    />
+  );
+};
+
 export const FilterBar = ({
   title,
   note,
@@ -145,13 +166,16 @@ export const FilterBar = ({
   readonly meta?: ReactNode;
   readonly actions?: ReactNode;
   readonly search?: ReactNode;
-  readonly selection?: Pick<Filters, "period" | "provider" | "setPeriod" | "setProvider">;
+  readonly selection?: Pick<
+    Filters,
+    "period" | "provider" | "machineId" | "setPeriod" | "setProvider" | "setMachineId"
+  >;
   readonly showProvider?: boolean;
   readonly showMachine?: boolean;
   readonly children?: ReactNode;
 }) => {
-  const filters = useFilters();
-  const { period, provider, setPeriod, setProvider } = selection ?? filters;
+  const global = useFilters();
+  const { period, provider, machineId, setPeriod, setProvider, setMachineId } = selection ?? global;
   const machines = useQuery(machineRosterQuery());
   return (
     <div className="flex flex-col gap-4">
@@ -177,7 +201,7 @@ export const FilterBar = ({
           <FilterSelect
             label="Machine"
             anyLabel="All machines"
-            value={filters.machineId}
+            value={machineId}
             options={(machines.isError && isUnauthorized(machines.error)
               ? []
               : (machines.data ?? [])
@@ -185,7 +209,7 @@ export const FilterBar = ({
               value: machine.id,
               label: machine.name,
             }))}
-            onChange={filters.setMachineId}
+            onChange={setMachineId}
           />
         )}
         {children}

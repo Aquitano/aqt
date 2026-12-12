@@ -10,7 +10,7 @@ import { HttpRouter } from "effect/http";
 
 import { AuthLive } from "../src/auth.ts";
 import { createBookmark, deleteBookmark, listBookmarks, updateBookmark } from "../src/bookmarks.ts";
-import { deleteConversation } from "../src/conversations.ts";
+import { deleteConversation, getMessages } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
 import {
   apiTokens,
@@ -129,6 +129,32 @@ const seed = Effect.gen(function* () {
   const id = yield* normalizeConversation("pi", conversationKey);
   if (id === null) return yield* Effect.die("missing conversation");
   return id;
+});
+
+test("messages share repeated text and inputs with search and tool storage, and read back intact", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const id = yield* seed;
+      const db = yield* Db;
+      const rows = yield* db
+        .select({ parts: messages.parts })
+        .from(messages)
+        .where(eq(messages.conversationId, id));
+      expect(JSON.stringify(rows)).not.toContain("First question");
+      expect(JSON.stringify(rows)).not.toContain("echo ok");
+      const page = yield* getMessages(id, undefined, 10);
+      expect(page.items.map(({ parts }) => parts)).toEqual(
+        normalized.messages.map(({ parts }) => parts),
+      );
+      const exported = yield* exportMarkdown(id, {
+        selection: { kind: "conversation" },
+        includeTools: true,
+      });
+      expect(exported.markdown).toContain("echo ok");
+      expect(exported.markdown).toContain("First question");
+    }),
+    overrides(state()),
+  );
 });
 
 test("bookmarks deduplicate targets, update notes, paginate and delete once", async () => {

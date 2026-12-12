@@ -3,11 +3,13 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@aqt/ui/components/collapsible";
+import { useQuery } from "@tanstack/react-query";
 import { Predicate } from "effect";
 import { ChevronRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { int, json } from "../format";
+import { toolOutputQuery } from "../queries";
 import {
   isLinked,
   type MessageKeys,
@@ -17,6 +19,7 @@ import {
   type ToolStep,
   toolSummary,
 } from "../transcript";
+import { Async } from "./Async";
 import { HighlightedText } from "./HighlightedText";
 import { codeBlock, MessagePartView } from "./MessagePartView";
 
@@ -32,6 +35,31 @@ const status = (outcome: ToolOutcome | undefined) => {
 };
 
 const toolName = (step: ToolStep) => step.call?.name ?? "Tool result";
+
+const ToolOutput = ({
+  output,
+  query,
+}: {
+  readonly output: string | null;
+  readonly query: string | undefined;
+}) => (
+  <pre className={codeBlock}>
+    <HighlightedText text={output ?? "(no output recorded)"} query={query} />
+  </pre>
+);
+
+const DeferredOutput = ({
+  id,
+  query,
+}: {
+  readonly id: string;
+  readonly query: string | undefined;
+}) => {
+  const details = useQuery(toolOutputQuery(id));
+  return (
+    <Async query={details}>{({ output }) => <ToolOutput output={output} query={query} />}</Async>
+  );
+};
 
 const ToolDetails = ({
   input,
@@ -52,9 +80,11 @@ const ToolDetails = ({
       </>
     )}
     Output
-    <pre className={codeBlock}>
-      <HighlightedText text={outcome?.output ?? "(no output recorded)"} query={query} />
-    </pre>
+    {Predicate.isObject(outcome?.output) ? (
+      <DeferredOutput id={outcome.output.id} query={query} />
+    ) : (
+      <ToolOutput output={outcome?.output ?? null} query={query} />
+    )}
   </>
 );
 

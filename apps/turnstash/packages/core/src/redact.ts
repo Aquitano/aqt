@@ -208,29 +208,35 @@ export const redact = (input: string): Redacted => {
   const parsed = parseJson(input);
   if (parsed === undefined) return redactText(input);
   if (!needsRedaction(parsed)) return { text: input, count: 0 };
+  // Bun's regex engine can stop matching after a long run of escapes. Scan the validated
+  // JSON for string boundaries and copy all other tokens verbatim, including large numbers.
+  const separator = /\s*:\s*/y;
+  let credentialAt = -1;
   let count = 0;
-  let credentialEnd: number | null = null;
-  // Replace only string tokens so JSON numbers and deep nesting survive unchanged.
-  const text = input.replace(
-    /("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?/g,
-    (token: string, quoted: string, colon: string | undefined, offset: number) => {
-      const value: string = quoted.includes("\\") ? JSON.parse(quoted) : quoted.slice(1, -1);
-      if (colon !== undefined) {
-        credentialEnd = isCredentialName(value) ? offset + token.length : null;
-        return token;
-      }
-      const credential = credentialEnd !== null && /^\s*$/.test(input.slice(credentialEnd, offset));
-      credentialEnd = null;
-      if (credential && value !== "" && value !== placeholder) {
-        count += 1;
-        return JSON.stringify(placeholder);
-      }
-      const result = redact(value);
-      count += result.count;
-      return result.count === 0 ? token : JSON.stringify(result.text);
-    },
-  );
-  return { text, count };
+  let text = "";
+  let copied = 0;
+  let end = 0;
+  for (let start = input.indexOf('"'); start !== -1; start = input.indexOf('"', end)) {
+    end = start + 1;
+    while (end < input.length && input[end] !== '"') end += input[end] === "\\" ? 2 : 1;
+    end += 1;
+    const quoted = input.slice(start, end);
+    const value: string = quoted.includes("\\") ? JSON.parse(quoted) : quoted.slice(1, -1);
+    separator.lastIndex = end;
+    if (separator.test(input)) {
+      credentialAt = isCredentialName(value) ? separator.lastIndex : -1;
+      continue;
+    }
+    const result =
+      credentialAt === start && value !== "" && value !== placeholder
+        ? { text: placeholder, count: 1 }
+        : redact(value);
+    if (result.count === 0) continue;
+    count += result.count;
+    text += input.slice(copied, start) + JSON.stringify(result.text);
+    copied = end;
+  }
+  return { text: text + input.slice(copied), count };
 };
 
 const excludedNames = new Set([

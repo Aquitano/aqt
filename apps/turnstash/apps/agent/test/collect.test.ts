@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 
-import { type HostEnv, MachineId, type SourceProvider } from "@aqt/turnstash-core";
+import { type HostEnv, MachineId, sha256Hex, type SourceProvider } from "@aqt/turnstash-core";
 import { copilotNormalizer, copilotSource, normalizers } from "@aqt/turnstash-providers";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer } from "effect";
 
 import { collect } from "../src/collect.ts";
-import { Providers, providersLayer } from "../src/providers.ts";
+import { type Providers, providersLayer } from "../src/providers.ts";
 import { AgentState } from "../src/state.ts";
 import { withDirectory } from "./support.ts";
 
@@ -86,18 +86,7 @@ const layers = (rootPath: string, statePath: string) =>
   Layer.mergeAll(
     BunServices.layer,
     AgentState.layer(statePath),
-    Layer.succeed(Providers, {
-      sources: [fakeSource(rootPath)],
-      conversationKeyOf: (_provider, _streamId, payload) => {
-        const parsed: unknown = JSON.parse(payload);
-        return typeof parsed === "object" &&
-          parsed !== null &&
-          "sessionId" in parsed &&
-          typeof parsed.sessionId === "string"
-          ? Option.some(parsed.sessionId)
-          : Option.none();
-      },
-    }),
+    providersLayer([fakeSource(rootPath)], normalizers),
   );
 
 const runWith =
@@ -145,6 +134,45 @@ test("collect enqueues new records once, resumes from the checkpoint and redacts
     expect(payloads).toHaveLength(4);
     expect(payloads[0]).toEqual(['{"sessionId":"s1","text":"key [REDACTED]"}', 1]);
     expect(payloads.some(([payload]) => payload.includes("sk-ant-"))).toBe(false);
+  }));
+
+test("sync queues image metadata and preserves the source hash, text and non-image attachments", () =>
+  withDirectory(async (directory) => {
+    const root = join(directory, "root");
+    const data = Buffer.from("tiny screenshot").toString("base64");
+    const document = { mimeType: "application/pdf", data: "JVBERi0xLjQ=" };
+    const source = JSON.stringify({
+      message: {
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/png", data } },
+          { type: "text", text: "keep me" },
+        ],
+      },
+      document,
+      tool: JSON.stringify({ image_url: "data:image/png;base64," + data }),
+    });
+    await Bun.write(join(root, "session.jsonl"), source + "\n");
+    await Bun.write(join(root, "meta.json"), "{}");
+    const run = runWith(root, join(directory, "state.db"));
+    expect((await run(collect({ host }))).records).toBe(2);
+    const batch = await run(
+      Effect.flatMap(AgentState.Service, (state) =>
+        state.claimBatch({
+          batchId: crypto.randomUUID(),
+          machineId: MachineId.make(crypto.randomUUID()),
+          agentVersion: "test",
+        }),
+      ),
+    );
+    expect(JSON.stringify(batch)).not.toContain(data);
+    const record = batch.records[0];
+    expect(record?.contentHash).toBe(sha256Hex(source));
+    expect(JSON.parse(record?.payload ?? "")).toMatchObject({
+      message: {
+        content: [{ source: { data: { omitted: "base64", bytes: 15 } } }, { text: "keep me" }],
+      },
+      document,
+    });
   }));
 
 test("sources whose size and mtime are unchanged are not read again", () =>

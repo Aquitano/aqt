@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
+import { messageContent, restoreParts } from "./message-parts.ts";
 
 const ExportMessage = Schema.Struct({
   messageKey: Schema.String,
@@ -14,6 +15,7 @@ const ExportMessage = Schema.Struct({
   parts: Schema.Array(MessagePart),
 });
 type ExportMessage = typeof ExportMessage.Type;
+const decodeMessages = Schema.decodeUnknownEffect(Schema.Array(ExportMessage));
 
 const escapeLabel = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]<>#!|]/g, "\\$&");
@@ -46,7 +48,7 @@ export const messageMarkdown = (
           return includeTools && output !== undefined ? [fence(output)] : [];
         }
         case "image":
-          return ["[Archived image]"];
+          return [part.sha256 ? "[Archived image]" : "[Image omitted]"];
         case "thinking":
         case "opaque":
           return [];
@@ -91,7 +93,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
       messageKey: messages.messageKey,
       seq: messages.seq,
       role: messages.role,
-      parts: messages.parts,
+      ...messageContent,
     })
     .from(messages)
     .where(
@@ -102,9 +104,6 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
       ),
     )
     .orderBy(asc(messages.seq));
-  const parsed = yield* Schema.decodeUnknownEffect(Schema.Array(ExportMessage))(selected).pipe(
-    Effect.orDie,
-  );
   const includeTools = input.includeTools ?? false;
   const conversationLink = `${input.sourceOrigin ?? ""}/conversations/${id}`;
   const sourceLink = (messageKey: string) =>
@@ -112,7 +111,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
   const keys = selected.map((row) => row.messageKey);
   const resultKeys = [
     ...new Set(
-      parsed.flatMap((message) =>
+      selected.flatMap((message) =>
         message.parts.flatMap((part) => (part.type === "tool_result" ? [part.toolKey] : [])),
       ),
     ),
@@ -133,6 +132,15 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
             ),
           )
           .orderBy(asc(toolExecutions.startedAt), asc(toolExecutions.toolKey));
+  const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
+  const parsed = yield* decodeMessages(
+    selected.map((row) => ({
+      messageKey: row.messageKey,
+      role: row.role,
+      seq: row.seq,
+      parts: restoreParts(row, inputs),
+    })),
+  ).pipe(Effect.orDie);
   const outputs = new Map(
     tools.flatMap((tool) => (tool.output === null ? [] : [[tool.toolKey, tool.output] as const])),
   );

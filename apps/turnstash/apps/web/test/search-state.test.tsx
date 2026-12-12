@@ -20,6 +20,12 @@ test("search and stable message URLs preserve reserved characters and validate f
     provider: "claude",
     projectKey: "C:/project / &?#",
     role: "assistant",
+    order: "newest",
+    group: "session",
+    cursor: "50",
+    hit: "a7e3bd68-0000-4000-8000-000000000003",
+    conversationId: "a7e3bd68-0000-4000-8000-000000000001",
+    machineId: "a7e3bd68-0000-4000-8000-000000000002",
   } satisfies SearchState;
   expect(
     parseSearchState(decodeUrlSearch(defaultParseSearch(defaultStringifySearch(state)))),
@@ -31,7 +37,19 @@ test("search and stable message URLs preserve reserved characters and validate f
   expect(
     parseConversationSearch(decodeUrlSearch(defaultParseSearch("?message=123&q=true"))),
   ).toEqual({ message: "123", q: "true" });
-  expect(parseSearchState({ provider: "__proto__", period: "invalid", role: "admin" })).toEqual({});
+  expect(
+    parseSearchState({
+      provider: "__proto__",
+      period: "invalid",
+      role: "admin",
+      order: "recent",
+      group: "other",
+      cursor: -1,
+      machineId: "me",
+      hit: "no",
+      conversationId: [],
+    }),
+  ).toEqual({});
   expect(parseSearchState(decodeUrlSearch(defaultParseSearch("?q=%20%20")))).toEqual({ q: "" });
   expect(parseSearchState({ q: "  compass  " })).toEqual({ q: "compass" });
   for (const message of ["", "nul\u0000key", "x".repeat(4097), { key: "object" }]) {

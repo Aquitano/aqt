@@ -1,13 +1,9 @@
-import type { Normalizer, ProviderId, SourceProvider, StreamId } from "@aqt/turnstash-core";
-import { Context, Layer, type Option } from "effect";
+import type { Normalizer, ProviderId, SourceProvider } from "@aqt/turnstash-core";
+import { Context, Layer } from "effect";
 
 export interface ProvidersShape {
   readonly sources: ReadonlyArray<SourceProvider>;
-  readonly conversationKeyOf: (
-    provider: ProviderId,
-    streamId: StreamId,
-    payload: string,
-  ) => Option.Option<string>;
+  readonly normalizers: Readonly<Record<ProviderId, Normalizer>>;
 }
 
 export class Providers extends Context.Service<Providers, ProvidersShape>()(
@@ -17,9 +13,4 @@ export class Providers extends Context.Service<Providers, ProvidersShape>()(
 export const providersLayer = (
   sources: ReadonlyArray<SourceProvider>,
   normalizers: Readonly<Record<ProviderId, Normalizer>>,
-) =>
-  Layer.succeed(Providers, {
-    sources,
-    conversationKeyOf: (provider, streamId, payload) =>
-      normalizers[provider].conversationKeyOf(streamId, payload),
-  });
+) => Layer.succeed(Providers, { sources, normalizers });

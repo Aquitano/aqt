@@ -6,8 +6,10 @@ import {
   type ConversationPage,
   type ConversationSummary,
   DateBoundary,
+  insightsOf,
   MessageCursor,
   type MessagePage,
+  MessageQuery,
   type ModelRow,
   NotFound,
   PageLimit,
@@ -17,7 +19,11 @@ import {
   QueryLimit,
   type QueryResult,
   type RequestSummary,
+  SearchContext,
+  SearchCursor,
+  SearchOrder,
   SearchQuery,
+  type SearchHit,
   type SearchResult,
   type Stats,
   type StatsFilter,
@@ -25,7 +31,13 @@ import {
   Unauthorized,
   Uuid,
 } from "@aqt/turnstash-api";
-import { hostEnvFromProcess, type MessagePart, Role, type ToolStatus } from "@aqt/turnstash-core";
+import {
+  hostEnvFromProcess,
+  omitInlineImages,
+  type MessagePart,
+  Role,
+  type ToolStatus,
+} from "@aqt/turnstash-core";
 import { Config, DateTime, Effect, Match, Option, Predicate, Record, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
@@ -87,7 +99,7 @@ const connection = {
   ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
-    Flag.withDescription("Print the server's JSON response"),
+    Flag.withDescription("Print JSON without inline images"),
   ),
 };
 
@@ -165,11 +177,16 @@ const clientFor = Effect.fn("Archive.client")(function* (flags: Connection) {
   return { client: yield* apiClientFor(serverUrl, token), origin: url.origin };
 });
 
+const decodeUuid = Schema.decodeUnknownOption(Uuid);
+const isMessageQuery = Schema.is(MessageQuery);
+
 const machineIdOf = Effect.fn("Archive.machineIdOf")(function* (
   client: ApiClient,
   machine: string,
 ) {
-  const machines = yield* client.read.listMachines();
+  const id = decodeUuid(machine);
+  if (Option.isSome(id)) return id.value;
+  const machines = yield* client.read.machineRoster();
   const wanted = machine.toLowerCase();
   const [found, ...others] = machines.filter(
     (candidate) => candidate.id === wanted || candidate.name.toLowerCase() === wanted,
@@ -204,11 +221,20 @@ const statsFilterOf = Effect.fn("Archive.statsFilter")(function* (
   } satisfies StatsFilter;
 });
 
+// Archive JSON must keep strings as strings, including fields that contained only an image.
+const displayText = (text: string) => omitInlineImages(text, "placeholder");
+const excerpt = (text: string, max: number) => oneLine(displayText(text), max);
+
 const output = <A>(
   flags: Connection,
   value: A,
   describe: (value: A) => ReadonlyArray<string | null>,
-) => print(flags.json ? [JSON.stringify(value, null, 2)] : describe(value));
+) =>
+  print(
+    flags.json
+      ? [displayText(JSON.stringify(value))]
+      : describe(value).map((line) => (line === null ? null : displayText(line))),
+  );
 
 const nextPage = (cursor: string | null, noun: string) =>
   cursor === null ? null : dim(`More ${noun}: repeat with --cursor '${cursor}'`);
@@ -218,7 +244,7 @@ const modelLabel = ({ modelId, route }: ModelRow) =>
 
 // Untitled sessions show a dimmed fallback, such as their project, as in the web UI.
 const labelOf = (title: string | null, fallback: string, max: number) =>
-  title === null ? dim(oneLine(fallback, max)) : oneLine(title, max);
+  title === null ? dim(excerpt(fallback, max)) : excerpt(title, max);
 
 const sessionRows = (sessions: ReadonlyArray<ConversationSummary>) =>
   table(
@@ -257,7 +283,7 @@ const describeSession = ({
   commits,
   turns,
 }: ConversationDetail) => [
-  `${bold(oneLine(conversation.title ?? conversation.projectKey ?? conversation.conversationKey, 100))}  ${dim(conversation.id)}`,
+  `${bold(excerpt(conversation.title ?? conversation.projectKey ?? conversation.conversationKey, 100))}  ${dim(conversation.id)}`,
   ...table([
     [
       dim("Provider"),
@@ -293,7 +319,7 @@ const describeSession = ({
         turn.category,
         formatUsd(turn.costUsd),
         turnWork(turn),
-        oneLine(turn.userExcerpt, 60),
+        excerpt(turn.userExcerpt, 60),
       ]),
       ["right", "left", "right", "left", "left"],
     ),
@@ -306,7 +332,7 @@ const describeSession = ({
         table(
           commits.map((commit) => [
             commit.sha.slice(0, 7),
-            oneLine(commit.subject, 60),
+            excerpt(commit.subject, 60),
             dim(commit.repo),
           ]),
         ),
@@ -325,7 +351,10 @@ const partLines = (
 ): ReadonlyArray<string> =>
   Match.value(part).pipe(
     Match.discriminatorsExhaustive("type")({
-      text: ({ text }) => text.split("\n").map((line) => `  ${line}`),
+      text: ({ text }) =>
+        displayText(text)
+          .split("\n")
+          .map((line) => `  ${line}`),
       thinking: () => [],
       tool_call: ({ toolKey, name }) => [
         `  ${statusMarks[statusOf.get(toolKey) ?? "unknown"]} ${name}`,
@@ -353,20 +382,45 @@ const describeMessages = (page: MessagePage) => {
       ...message.parts.flatMap((part) => partLines(part, statusOf)),
       "",
     ]),
-    nextPage(page.nextCursor, "messages"),
+    page.previousCursor === null
+      ? null
+      : dim(`For earlier messages, use --before ${page.previousCursor} as the only position flag.`),
+    page.nextCursor === null
+      ? null
+      : dim(`For later messages, use --cursor ${page.nextCursor} as the only position flag.`),
   ];
 };
 
 const highlight = (snippet: string) =>
   snippet.replace(/<b>(.*?)<\/b>/g, (_, term: string) => bold(term));
 
-const describeSearch = ({ hits }: SearchResult) =>
+// A search highlight can split the image header or the encoded bytes.
+const cleanHit = (hit: SearchHit): SearchHit => {
+  const plain = hit.snippet.replace(/<\/?b>/g, "");
+  const snippet = displayText(plain);
+  return snippet === plain ? hit : { ...hit, snippet };
+};
+
+const describeHit = (hit: SearchHit) => {
+  const nearby = hit.context ?? [];
+  const line = ({ seq, role, text }: (typeof nearby)[number]) =>
+    `  ${dim(`#${seq} ${role}`)}  ${excerpt(text, 240)}`;
+  return [
+    `${formatTime(hit.createdAt)}  ${providerLabels[hit.provider]}  ${labelOf(hit.title, hit.projectKey ?? hit.conversationId.slice(0, 12), 60)}  ${dim(`${hit.conversationId} #${hit.seq} ${hit.role}`)}`,
+    ...nearby.filter((item) => item.seq < hit.seq).map(line),
+    `  ${nearby.length ? bold(`#${hit.seq} ${hit.role}  `) : ""}${highlight(oneLine(hit.snippet, 240))}`,
+    ...nearby.filter((item) => item.seq > hit.seq).map(line),
+  ];
+};
+
+const describeSearch = ({ hits, nextCursor }: SearchResult) =>
   hits.length === 0
     ? [`${mark.idle} No messages match`]
-    : hits.flatMap((hit) => [
-        `${formatTime(hit.createdAt)}  ${providerLabels[hit.provider]}  ${labelOf(hit.title, hit.projectKey ?? hit.conversationId.slice(0, 12), 60)}  ${dim(`${hit.conversationId} #${hit.seq} ${hit.role}`)}`,
-        `  ${highlight(oneLine(hit.snippet, 240))}`,
-      ]);
+    : [
+        ...hits.flatMap(describeHit),
+        nextPage(nextCursor ?? null, "matches"),
+        dim("Read a match with turnstash sessions messages <id> --around <number> --compact"),
+      ];
 
 const topRows = 10;
 
@@ -494,7 +548,7 @@ const list = Command.make(
     ...filters,
     query: Flag.String("query").pipe(
       Flag.optional,
-      Flag.withDescription("Only sessions whose title, project path or key contains this text"),
+      Flag.withDescription("Match titles, branches, projects, session ids or linked T3 threads"),
     ),
     cursor: Flag.String("cursor").pipe(
       Flag.withSchema(ConversationCursor),
@@ -536,6 +590,30 @@ const messages = Command.make(
   {
     ...connection,
     id: sessionId,
+    message: Flag.String("message").pipe(
+      Flag.optional,
+      Flag.withDescription("Center on a messageKey from search --json"),
+    ),
+    around: Flag.String("around").pipe(
+      Flag.withSchema(MessageCursor),
+      Flag.optional,
+      Flag.withDescription("Center on a message number from search"),
+    ),
+    tail: Flag.Boolean("tail").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Read the latest messages in order"),
+    ),
+    before: Flag.String("before").pipe(
+      Flag.withSchema(MessageCursor),
+      Flag.optional,
+      Flag.withDescription("Read the page before this message number"),
+    ),
+    compact: Flag.Boolean("compact").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Keep text, image references, tool names and statuses. Skip request details.",
+      ),
+    ),
     cursor: Flag.String("cursor").pipe(
       Flag.withSchema(MessageCursor),
       Flag.optional,
@@ -544,16 +622,30 @@ const messages = Command.make(
     limit,
   },
   Effect.fn("cli.sessions.messages")(function* (flags) {
+    const centered = Option.isSome(flags.message) || Option.isSome(flags.around);
+    const query: MessageQuery = {
+      ...optionalKey("cursor", flags.cursor),
+      ...optionalKey("message", flags.message),
+      ...optionalKey("around", flags.around),
+      ...optionalKey("before", flags.before),
+      ...(flags.tail ? { tail: "true" } : {}),
+      ...(flags.compact ? { view: "compact" } : flags.json ? {} : { view: "summary" }),
+      limit: Option.getOrElse(flags.limit, () =>
+        centered ? 11 : flags.compact || flags.tail ? 20 : 200,
+      ),
+    };
+    if (!isMessageQuery(query))
+      return yield* new ArchiveError({
+        message:
+          "Choose one position with --message <key>, --around <number>, --tail, --before or --cursor.",
+      });
     const { client } = yield* clientFor(flags);
-    const page = yield* client.read.getMessages({
-      params: { id: flags.id },
-      query: { ...optionalKey("cursor", flags.cursor), ...optionalKey("limit", flags.limit) },
-    });
+    const page = yield* client.read.getMessages({ params: { id: flags.id }, query });
     yield* output(flags, page, describeMessages);
   }, explainFailures),
 ).pipe(
   Command.withDescription(
-    "Page through a session's messages; --json includes every part and tool execution",
+    "Read a transcript or jump to a search hit. Use --compact --json for agent context.",
   ),
 );
 
@@ -590,14 +682,35 @@ const search = Command.make(
   "search",
   {
     ...connection,
-    provider,
-    project,
-    ...range,
+    ...filters,
+    session: Flag.String("session").pipe(
+      Flag.withSchema(Uuid),
+      Flag.optional,
+      Flag.withDescription("Search only this session id"),
+    ),
+    sort: Flag.Literals("sort", SearchOrder.literals).pipe(
+      Flag.optional,
+      Flag.withDescription("Order by relevance (default), newest or oldest"),
+    ),
+    sessions: Flag.Boolean("sessions").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Show one match per session"),
+    ),
+    context: Flag.Int("context").pipe(
+      Flag.withSchema(SearchContext),
+      Flag.optional,
+      Flag.withDescription("Include short excerpts from 1 to 5 messages on each side of a hit"),
+    ),
+    cursor: Flag.String("cursor").pipe(
+      Flag.withSchema(SearchCursor),
+      Flag.optional,
+      Flag.withDescription("Continue after a previous search page"),
+    ),
     role: Flag.Literals("role", Role.literals).pipe(
       Flag.optional,
       Flag.withDescription("Only messages with this role"),
     ),
-    limit: limitOf("Number of hits, at most 500"),
+    limit: limitOf("Number of hits, at most 500 (default 50, or 5 with --context)"),
     query: Argument.String("query").pipe(
       Argument.withSchema(SearchQuery.fields.q),
       Argument.withDescription("Words to look for, without wildcards"),
@@ -605,20 +718,25 @@ const search = Command.make(
   },
   Effect.fn("cli.search")(function* (flags) {
     const { client } = yield* clientFor(flags);
+    const { timeZone: _timeZone, ...filter } = yield* statsFilterOf(client, flags);
     const result = yield* client.read.search({
       query: {
         q: flags.query,
-        ...optionalKey("provider", flags.provider),
-        ...optionalKey("projectKey", flags.project),
+        ...filter,
         ...optionalKey("role", flags.role),
-        ...optionalKey("from", flags.from),
-        ...optionalKey("to", flags.to),
-        ...optionalKey("limit", flags.limit),
+        ...optionalKey("conversationId", flags.session),
+        ...optionalKey("context", flags.context),
+        ...optionalKey("order", flags.sort),
+        ...optionalKey("cursor", flags.cursor),
+        ...(flags.sessions ? { group: "session" } : {}),
+        limit: Option.getOrElse(flags.limit, () => (Option.isSome(flags.context) ? 5 : 50)),
       },
     });
-    yield* output(flags, result, describeSearch);
+    yield* output(flags, { ...result, hits: result.hits.map(cleanHit) }, describeSearch);
   }, explainFailures),
-).pipe(Command.withDescription("Search message text across every archived session"));
+).pipe(
+  Command.withDescription("Search messages, tool inputs and outputs across archived sessions"),
+);
 
 const stats = Command.make(
   "stats",
@@ -645,8 +763,49 @@ const analysis = Command.make(
   ),
 );
 
+const insights = Command.make(
+  "insights",
+  { ...connection, ...filters },
+  Effect.fn("cli.insights")(function* (flags) {
+    const { client, origin } = yield* clientFor(flags);
+    const query = yield* statsFilterOf(client, flags);
+    const [activity, cache] = yield* Effect.all(
+      [client.read.analysis({ query }), client.read.cacheBreaks({ query })],
+      { concurrency: 2 },
+    );
+    const result = insightsOf(activity, cache);
+    yield* output(
+      flags,
+      result,
+      ({ turns, requests, attributedCostUsd, mostUsed, suggestions }) => {
+        return [
+          bold(
+            `${count(turns, "turn")} · ${count(requests, "request")} · ${formatUsd(attributedCostUsd)} attributed to turns`,
+          ),
+          ...table(
+            mostUsed.map(({ label, name, turns: total }) => [
+              dim(label),
+              name,
+              count(total, "turn"),
+            ]),
+            ["left", "left", "right"],
+          ),
+          ...(suggestions.length ? [] : ["", dim("No suggestions for this selection.")]),
+          ...suggestions.flatMap(({ title, evidence, action, example }) => {
+            const link = example && new URL(`/conversations/${example.conversationId}`, origin);
+            if (link && example?.messageKey) link.searchParams.set("message", example.messageKey);
+            return section(title, [evidence, action, link ? dim(link.href) : null]);
+          }),
+        ];
+      },
+    );
+  }, explainFailures),
+).pipe(
+  Command.withDescription("Summarize usage and suggest changes with links to the relevant turns"),
+);
+
 const cellOf = (value: QueryResult["rows"][number][number]) =>
-  oneLine(Predicate.isString(value) ? value : JSON.stringify(value), 60);
+  excerpt(Predicate.isString(value) ? value : JSON.stringify(value), 60);
 
 const describeQuery = ({ columns, rows, truncated }: QueryResult) =>
   rows.length === 0
@@ -686,4 +845,4 @@ const query = Command.make(
   ),
 );
 
-export const archiveCommands = [sessions, search, stats, analysis, query] as const;
+export const archiveCommands = [sessions, search, stats, analysis, insights, query] as const;

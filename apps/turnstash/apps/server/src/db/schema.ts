@@ -199,6 +199,12 @@ export const conversationMachines = pgTable(
   (table) => [primaryKey({ columns: [table.conversationId, table.machineId] })],
 );
 
+export type StoredPart =
+  | MessagePart
+  | { readonly type: "text" }
+  | { readonly type: "thinking" }
+  | Omit<Extract<MessagePart, { type: "tool_call" }>, "input">;
+
 export const messages = pgTable(
   "messages",
   {
@@ -212,7 +218,7 @@ export const messages = pgTable(
     role: roleEnum("role").notNull(),
     parentMessageKey: text("parent_message_key"),
     createdAt: timestamptz("created_at").notNull(),
-    parts: jsonb("parts").$type<ReadonlyArray<MessagePart>>().notNull(),
+    parts: jsonb("parts").$type<ReadonlyArray<StoredPart>>().notNull(),
     text: text("text").notNull(),
   },
   (table) => [

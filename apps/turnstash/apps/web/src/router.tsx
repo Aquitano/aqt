@@ -33,6 +33,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute,
     path: "/analysis",
+    validateSearch: (search) => {
+      const { projectKey } = parseConversationListSearch(decodeUrlSearch(search));
+      return projectKey ? { projectKey } : {};
+    },
     component: lazyRouteComponent(() => import("./routes/AnalysisPage"), "AnalysisPage"),
   }),
   createRoute({

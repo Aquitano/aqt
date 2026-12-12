@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { MachineId, type T3Run } from "@aqt/turnstash-core";
 import { Effect } from "effect";
 
+import { listConversations } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
 import { conversations, machines } from "../src/db/schema.ts";
 import { ensureReaderRole, runQuery } from "../src/query.ts";
@@ -50,11 +51,38 @@ test("a newer copy of a run replaces the stored one, an older one does not, and 
       yield* applyT3Batch(machineId, { machineId, threads: [], runs: [run({})] });
       yield* applyT3Batch(machineId, {
         machineId,
-        threads: [],
+        threads: [
+          {
+            id: "t1",
+            title: "Improve the invoice search",
+            project: null,
+            projectRoot: null,
+            provider: "claudeAgent",
+            createdBy: null,
+            creationSource: null,
+            parentThreadId: null,
+            relationship: null,
+            model: null,
+            effort: null,
+            fast: null,
+            branch: "feat/billing",
+            worktreePath: null,
+            pullRequests: [],
+            createdAt: "2026-11-01T10:00:00.000Z",
+            updatedAt: "2026-11-01T10:05:02.000Z",
+            archivedAt: "2026-11-01T11:00:00.000Z",
+            deletedAt: null,
+          },
+        ],
         runs: [run({ status: "completed", completedAt: "2026-11-01T10:05:02.000Z" })],
       });
       yield* applyT3Batch(machineId, { machineId, threads: [], runs: [run({})] });
 
+      for (const q of ["invoice", "feat/billing", "t1", "6f1c2a4e"]) {
+        expect((yield* listConversations({ q })).items.map((item) => item.id)).toEqual([
+          session?.id ?? "",
+        ]);
+      }
       const result = yield* runQuery({
         sql: "select machine, status, queued_seconds, duration_seconds, session_id from t3_runs",
       });
@@ -65,6 +93,7 @@ test("a newer copy of a run replaces the stored one, an older one does not, and 
         threads: [],
         runs: [run({ attempts: 2, nativeSessionId: null })],
       });
+      expect((yield* listConversations({ q: "invoice" })).items).toHaveLength(0);
       const retried = yield* runQuery({
         sql: "select attempts, status, completed_at, native_session_id from t3_runs",
       });
