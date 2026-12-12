@@ -3,8 +3,6 @@ import {
   type HostEnv,
   type ProviderId,
   type RawRecord,
-  redact,
-  sha256Hex,
   type SourceDescriptor,
   type SourceProvider,
   type SourceRoot,
@@ -17,7 +15,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
-import { payloadForSync } from "./payload.ts";
+import { type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -107,7 +105,9 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   const tombstoned = yield* state.tombstonedKeys(provider);
   const observedAt = DateTime.formatIso(yield* DateTime.now);
 
-  const changedOf = Effect.fn("Agent.changedOf")(function* (records: ReadonlyArray<RawRecord>) {
+  const changedOf = Effect.fn("Agent.changedOf")(function* (
+    records: ReadonlyArray<RawRecord | PreparedRecord>,
+  ) {
     if (records.length === 0) return [];
     const known = yield* state.knownHashes(
       provider,
@@ -115,25 +115,15 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       records.map((record) => record.recordKey),
     );
     return records.flatMap((record): ReadonlyArray<WireRecord> => {
-      const redacted = redact(record.payload);
-      // Keep the source hash so an upgrade cannot replace an archived image on an unchanged rescan.
-      const contentHash = sha256Hex(redacted.text);
-      if (known.get(record.recordKey) === contentHash) return [];
+      const prepared = "contentHash" in record;
+      const source = prepared ? record : redactSource(record);
+      if (known.get(record.recordKey) === source.contentHash) return [];
       if (tombstoned.size > 0) {
-        const key = normalizer.conversationKeyOf(streamId, redacted.text);
+        const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
-      return [
-        {
-          provider,
-          streamId,
-          recordKey: record.recordKey,
-          contentHash,
-          payload: payloadForSync(streamId, redacted.text, normalizer),
-          observedAt,
-          redactions: redacted.count,
-        },
-      ];
+      const ready = prepared ? source : prepareForSync(source, normalizer);
+      return [{ ...ready, provider, observedAt }];
     });
   });
 

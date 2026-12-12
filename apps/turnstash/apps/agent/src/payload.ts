@@ -6,7 +6,9 @@ import {
   omitInlineImages,
   parseJsonObject,
   type ProviderId,
-  type StreamId,
+  type RawRecord,
+  redact,
+  sha256Hex,
   type WireRecord,
   withJsonField,
 } from "@aqt/turnstash-core";
@@ -14,13 +16,15 @@ import { normalizers } from "@aqt/turnstash-providers";
 
 const blobColumns: Partial<Record<ProviderId, string>> = { cursor: "value", opencode: "data" };
 
-/** Strip images before comparing the two SQLite representations accepted by the server. */
-export const payloadForSync = (streamId: StreamId, source: string, normalizer?: Normalizer) => {
-  const trimmed = normalizer?.trim?.(streamId, source) ?? source;
-  const clean = omitInlineImages(trimmed);
-  if (trimmed === source) return clean;
-  const column = normalizer && blobColumns[normalizer.id];
-  if (!column) return clean;
+export type PreparedRecord = RawRecord & Pick<WireRecord, "contentHash" | "redactions">;
+
+/** Hash the redacted source before trimming so rescanning cannot replace an archived image. */
+export const redactSource = (record: RawRecord): PreparedRecord => {
+  const { text, count } = redact(record.payload);
+  return { ...record, payload: text, contentHash: sha256Hex(text), redactions: count };
+};
+
+const compactColumn = (source: string, clean: string, column: string) => {
   const bytes = encodedJsonBytes(clean);
   if (bytes <= encodedJsonBytes(source)) return clean;
 
@@ -35,13 +39,28 @@ export const payloadForSync = (streamId: StreamId, source: string, normalizer?: 
   return encodedJsonBytes(compact) < bytes ? compact : clean;
 };
 
+/** SQLite BLOBs only expose their JSON to redaction once the provider decodes them. */
+export const prepareForSync = (record: PreparedRecord, normalizer?: Normalizer): PreparedRecord => {
+  const { payload, streamId } = record;
+  const trimmed = normalizer?.trim?.(streamId, payload) ?? payload;
+  const column = normalizer && blobColumns[normalizer.id];
+  if (!column) {
+    const clean = omitInlineImages(trimmed);
+    return clean === payload ? record : { ...record, payload: clean };
+  }
+  const { text, count } = redact(trimmed);
+  const clean = omitInlineImages(text);
+  if (clean === payload) return record;
+  return {
+    ...record,
+    payload: trimmed === payload ? clean : compactColumn(payload, clean, column),
+    redactions: record.redactions + count,
+  };
+};
+
 /** Older agents can leave both claimed and unclaimed records with inline images. */
 export const outboxRecord = (record: WireRecord): WireRecord => {
-  const { provider, streamId, payload } = record;
-  const clean = payloadForSync(
-    streamId,
-    payload,
-    blobColumns[provider] ? normalizers[provider] : undefined,
-  );
-  return clean === payload ? record : { ...record, payload: clean };
+  const { provider } = record;
+  const clean = prepareForSync(record, blobColumns[provider] ? normalizers[provider] : undefined);
+  return clean === record ? record : { ...record, ...clean };
 };

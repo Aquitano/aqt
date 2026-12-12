@@ -8,7 +8,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect, Schema } from "effect";
 
-import { payloadForSync } from "../payload.ts";
+import { type PreparedRecord, prepareForSync, redactSource } from "../payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "../sqlite.ts";
 import {
   type ExtractionLimits,
@@ -22,7 +22,7 @@ export const SqliteKey = Schema.Union([Schema.String, Schema.Finite, Schema.BigI
 export type SqliteKey = typeof SqliteKey.Type;
 
 export interface SqlitePage {
-  readonly records: ReadonlyArray<RawRecord>;
+  readonly records: ReadonlyArray<RawRecord | PreparedRecord>;
   readonly skipped: ReadonlyArray<SkippedRecord>;
   readonly nextKey: SqliteKey | null;
 }
@@ -72,7 +72,7 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
       $limit: limits.maxRecords + 1,
       ...(options.after === undefined ? {} : { $after: options.after }),
     });
-    const records: Array<RawRecord> = [];
+    const records: Array<RawRecord | PreparedRecord> = [];
     const skipped: Array<SkippedRecord> = [];
     let bytes = 0;
     let lastKey: SqliteKey | null = null;
@@ -81,14 +81,14 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
     for (const row of rows) {
       visited += 1;
       const key = Schema.decodeUnknownSync(SqliteKey)(row[source.keyColumn]);
-      const record = {
+      let record = {
         streamId,
         recordKey: RecordKey.make(String(key)),
         payload: canonicalJson(row),
       };
       let recordBytes = encodedJsonBytes(record);
       if (recordBytes > limits.maxBytes && recordBytes <= maxRawBytes) {
-        record.payload = payloadForSync(streamId, record.payload, options.normalizer);
+        record = prepareForSync(redactSource(record), options.normalizer);
         recordBytes = encodedJsonBytes(record);
       }
       // A row larger than the limit can never be sent; paging past it keeps later rows flowing.

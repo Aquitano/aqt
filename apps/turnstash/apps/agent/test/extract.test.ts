@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { sha256Hex, StreamId } from "@aqt/turnstash-core";
+import { cursorNormalizer } from "@aqt/turnstash-providers";
 import { Effect, Result } from "effect";
 
 import { extractJsonl, extractWholeFile, openJsonl } from "../src/extract/jsonl.ts";
@@ -216,6 +217,34 @@ test("a zstd JSONL file pages with the keys and checkpoint of the file it was co
       }).pipe(Effect.scoped, Effect.result),
     );
     expect(Result.isFailure(corrupt) && corrupt.failure._tag).toBe("CompressedFileUnreadable");
+  }));
+
+test("fitting a large SQLite BLOB redacts decoded fields before compacting it", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "source.db");
+    const db = new Database(path);
+    db.exec("CREATE TABLE records (id INTEGER PRIMARY KEY, value BLOB, token TEXT)");
+    const text = '"'.repeat(3000);
+    const image = "data:image/png;base64," + "A".repeat(2400);
+    const value = Buffer.from(JSON.stringify({ text, api_key: "dummy", image_url: image }));
+    db.query("INSERT INTO records VALUES (1, ?, 'outer')").run(value);
+    db.close();
+    const source = {
+      kind: "sqlite" as const,
+      root: { path: directory, label: "test" },
+      relativePath: "source.db",
+      table: "records",
+      keyColumn: "id",
+    };
+    const page = await run(
+      extractSqliteTable(streamId, path, source, { maxBytes: 9000, normalizer: cursorNormalizer }),
+    );
+    expect(page.records).toMatchObject([{ redactions: 2 }]);
+    const decoded = cursorNormalizer.trim?.(streamId, page.records[0]?.payload ?? "");
+    expect(JSON.parse(decoded ?? "")).toMatchObject({
+      token: "[REDACTED]",
+      value: { text, api_key: "[REDACTED]", image_url: { omitted: "base64", bytes: 1800 } },
+    });
   }));
 
 test("SQLite extraction pages by the native key and sees updates on a fresh scan", () =>

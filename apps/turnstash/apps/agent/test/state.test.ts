@@ -126,9 +126,14 @@ test("batches count the encoded envelope and resume identically after reopening"
     );
   }));
 
-test("claim and resume budget Cursor BLOBs after removing images", async () => {
+test("claim and resume budget Cursor BLOBs after redacting and removing images", async () => {
   const text = '"'.repeat(3000);
-  const bubble = { type: 1, text, image_url: "data:image/png;base64," + "A".repeat(800) };
+  const bubble = {
+    type: 1,
+    text,
+    api_key: "dummy",
+    image_url: "data:image/png;base64," + "A".repeat(800),
+  };
   const value = Buffer.from(JSON.stringify(bubble)).toString("base64");
   const queued = {
     ...record("0", JSON.stringify({ key: "bubbleId:s:1", value })),
@@ -143,9 +148,10 @@ test("claim and resume budget Cursor BLOBs after removing images", async () => {
       const batch = yield* state.claimBatch(metadata, { maxBytes });
       expect(encodedJsonBytes(batch)).toBeLessThanOrEqual(maxBytes);
       expect(yield* state.resumeBatch(batch.batchId, metadata)).toEqual(batch);
+      expect(batch.records[0]?.redactions).toBe(1);
       const decoded = cursorNormalizer.trim?.(streamId, batch.records[0]?.payload ?? "");
       expect(JSON.parse(decoded ?? "")).toMatchObject({
-        value: { text, image_url: { omitted: "base64", bytes: 600 } },
+        value: { text, api_key: "[REDACTED]", image_url: { omitted: "base64", bytes: 600 } },
       });
     }),
   );
