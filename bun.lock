@@ -265,7 +265,7 @@
     },
     "apps/turnstash/apps/agent": {
       "name": "@aqt/turnstash",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "bin": {
         "turnstash": "dist/turnstash.js",
       },
@@ -282,7 +282,7 @@
     },
     "apps/turnstash/apps/server": {
       "name": "@aqt/turnstash-server",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "dependencies": {
         "@aqt/turnstash-analysis": "workspace:*",
         "@aqt/turnstash-api": "workspace:*",
