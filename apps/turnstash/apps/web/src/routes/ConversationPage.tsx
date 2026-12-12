@@ -5,7 +5,7 @@ import { Button } from "@aqt/ui/components/button";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
-import { CircleAlertIcon, GitBranchIcon, ShieldCheckIcon } from "lucide-react";
+import { CircleAlertIcon, GitBranchIcon, SearchIcon, ShieldCheckIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { isUnauthorized } from "../api";
@@ -50,6 +50,15 @@ const Summary = ({
         title={<span title={label}>{label}</span>}
         actions={
           <>
+            <Button
+              nativeButton={false}
+              variant="outline"
+              size="sm"
+              render={<Link to="/search" search={{ conversationId: conversation.id }} />}
+            >
+              <SearchIcon />
+              Search conversation
+            </Button>
             <BookmarkButton conversationId={conversation.id} target={{ kind: "conversation" }} />
             <MarkdownExportButton
               conversationId={conversation.id}

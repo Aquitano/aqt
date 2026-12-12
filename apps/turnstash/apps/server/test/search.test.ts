@@ -2,9 +2,16 @@ import { expect, test } from "bun:test";
 
 import { Effect } from "effect";
 
-import { getMessages } from "../src/conversations.ts";
+import { getMessages, getToolOutput, projectKeys } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
-import { conversations, messages, modelRequests, toolExecutions } from "../src/db/schema.ts";
+import {
+  conversationMachines,
+  conversations,
+  machines,
+  messages,
+  modelRequests,
+  toolExecutions,
+} from "../src/db/schema.ts";
 import { search } from "../src/search.ts";
 import { runTest } from "./support.ts";
 
@@ -111,6 +118,29 @@ test("search combines project and role with provider and message date filters", 
         },
       ]);
       expect((yield* search({ q: "compass" })).hits).toHaveLength(6);
+      expect(yield* projectKeys({ provider: "claude" })).toEqual([
+        "other",
+        "project / one",
+        "unknown",
+      ]);
+      const machineId = crypto.randomUUID();
+      yield* db
+        .insert(machines)
+        .values({ id: machineId, name: "test", os: "linux", arch: "x64", tokenHash: machineId });
+      yield* db.insert(conversationMachines).values({ machineId, conversationId: first });
+      const sorted = yield* search({ q: "compass", machineId, order: "oldest", limit: 1 });
+      expect(sorted.hits.map((hit) => hit.messageKey)).toEqual(["older"]);
+      const rest = yield* search({
+        q: "compass",
+        conversationId: first,
+        order: "oldest",
+        cursor: sorted.nextCursor ?? "",
+      });
+      expect(rest.hits.map((hit) => hit.messageKey).toSorted()).toEqual(["matched / &?#", "user"]);
+      expect(rest.nextCursor).toBeNull();
+      const grouped = yield* search({ q: "compass", group: "session", order: "newest" });
+      expect(grouped.hits).toHaveLength(4);
+      expect(grouped.hits.map((hit) => hit.messageKey)).not.toContain("older");
       const result = yield* search({
         q: "compass",
         projectKey: "project / one",
@@ -156,7 +186,10 @@ test("stable message links seek into a transcript and paginate surrounding conte
           seq: index * 3,
           role: "assistant" as const,
           createdAt: at,
-          parts: [{ type: "text" as const, text: key(index) }],
+          parts:
+            index === 9
+              ? [{ type: "text" as const }]
+              : [{ type: "text" as const, text: key(index) }],
           text: key(index),
         })),
       );
@@ -181,9 +214,14 @@ test("stable message links seek into a transcript and paginate surrounding conte
         messageKey: target,
         toolKey: "tool",
         name: "read",
-        output: "compass",
+        output: "compass ".repeat(1000),
         status: "ok",
       });
+      const [hit] = (yield* search({ q: "compass", context: 1 })).hits;
+      expect(hit?.context).toEqual([
+        { seq: 27, role: "assistant", text: "message-9" },
+        { seq: 33, role: "assistant", text: "message-11" },
+      ]);
       const page = yield* getMessages(id, undefined, 6, { message: target });
       expect(page.items.map((message) => message.messageKey)).toEqual(
         Array.from({ length: 6 }, (_, index) => key(7 + index)),
@@ -212,6 +250,24 @@ test("stable message links seek into a transcript and paginate surrounding conte
           (message) => message.messageKey,
         ),
       ).toEqual([target]);
+      const transcript = yield* getMessages(id, undefined, 3, {
+        message: target,
+        view: "transcript",
+      });
+      const [tool] = transcript.toolExecutions;
+      expect(tool).toMatchObject({ name: "read", output: null, outputDeferred: true });
+      expect((yield* getToolOutput(tool?.id ?? "")).output).toBe("compass ".repeat(1000));
+      expect(page.toolExecutions[0]?.output).toBe("compass ".repeat(1000));
+      const compact = yield* getMessages(id, undefined, 3, { around: "30", view: "compact" });
+      expect(compact.items.map((row) => row.seq)).toEqual([27, 30, 33]);
+      expect(compact.items.flatMap((row) => row.requests)).toEqual([]);
+      expect(compact.toolExecutions).toMatchObject([
+        { name: "read", status: "ok", input: null, output: null },
+      ]);
+      const tail = yield* getMessages(id, undefined, 3, { tail: "true" });
+      expect(tail.items.map((row) => row.seq)).toEqual([51, 54, 57]);
+      expect(tail.previousCursor).toBe("51");
+      expect(tail.nextCursor).toBeNull();
       const missing = yield* getMessages(id, undefined, 6, { message: "missing" }).pipe(
         Effect.flip,
       );

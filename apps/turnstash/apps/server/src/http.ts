@@ -22,7 +22,9 @@ import {
   deleteConversation,
   getConversation,
   getMessages,
+  projectKeys,
   getRequest,
+  getToolOutput,
   listConversations,
 } from "./conversations.ts";
 import { currentLimitsReport } from "./current-limits.ts";
@@ -149,6 +151,7 @@ const ReadLive = HttpApiBuilder.group(Api, "read", (handlers) =>
     .handle("getMessages", ({ params, query }) =>
       getMessages(params.id, query.cursor, query.limit ?? 200, query).pipe(databaseFailure),
     )
+    .handle("getToolOutput", ({ params }) => getToolOutput(params.id).pipe(databaseFailure))
     .handle("getBlob", ({ params }) => getBlob(params.sha256).pipe(databaseFailure))
     .handle("getRequest", ({ params }) => getRequest(params.id).pipe(databaseFailure))
     .handle("search", ({ query }) => search(query).pipe(databaseFailure))
@@ -158,6 +161,7 @@ const ReadLive = HttpApiBuilder.group(Api, "read", (handlers) =>
     .handle("getMachine", ({ params, query }) =>
       machineDetail(params.id, query).pipe(databaseFailure),
     )
+    .handle("projectKeys", ({ query }) => projectKeys(query).pipe(databaseFailure))
     .handle("listProjects", ({ query }) => projectRows(query).pipe(databaseFailure))
     .handle("getProject", ({ params, query }) =>
       projectDetail(params.key, query).pipe(databaseFailure),

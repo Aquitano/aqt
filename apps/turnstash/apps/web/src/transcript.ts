@@ -24,7 +24,7 @@ export interface PartStep {
 export type Step = ToolStep | PartStep;
 
 export interface ToolOutcome {
-  readonly output: string | null;
+  readonly output: string | null | { readonly id: string };
   readonly failed: boolean;
   readonly known: boolean;
 }
@@ -172,7 +172,7 @@ export const toolOutcomes = (
     executions.map((execution) => [
       execution.toolKey,
       {
-        output: execution.output,
+        output: execution.outputDeferred ? { id: execution.id } : execution.output,
         failed: execution.status === "error",
         known: execution.status !== "unknown",
       },

@@ -32,6 +32,7 @@ export const queryKeys = {
   conversation: ["conversation"],
   request: ["request"],
   blob: ["blob"],
+  toolOutput: ["tool-output"],
   search: ["search"],
   machines: ["machines"],
   projects: ["projects"],
@@ -162,7 +163,9 @@ export const messagePagesQuery = (id: string, message?: string) => {
   return infiniteQueryOptions({
     queryKey: [...queryKeys.messages, id, message],
     queryFn: ({ pageParam }) =>
-      Effect.runPromise(api.read.getMessages({ params: { id }, query: pageParam })),
+      Effect.runPromise(
+        api.read.getMessages({ params: { id }, query: { ...pageParam, view: "transcript" } }),
+      ),
     initialPageParam,
     getNextPageParam: (page): MessagePageParam | undefined =>
       page.nextCursor === null ? undefined : { cursor: page.nextCursor },
@@ -170,6 +173,21 @@ export const messagePagesQuery = (id: string, message?: string) => {
       page.previousCursor === null ? undefined : { before: page.previousCursor },
   });
 };
+
+export const toolOutputQuery = (id: string) =>
+  queryOptions({
+    queryKey: [...queryKeys.toolOutput, id],
+    queryFn: () => Effect.runPromise(api.read.getToolOutput({ params: { id } })),
+  });
+
+export const messageContextQuery = (id: string, message: string) =>
+  queryOptions({
+    queryKey: [...queryKeys.messages, id, message, "context"],
+    queryFn: () =>
+      Effect.runPromise(
+        api.read.getMessages({ params: { id }, query: { message, view: "compact", limit: 7 } }),
+      ),
+  });
 
 export const conversationQuery = (id: string) =>
   queryOptions({
@@ -215,6 +233,12 @@ export const machinesQuery = () =>
   queryOptions({
     queryKey: queryKeys.machines,
     queryFn: () => Effect.runPromise(api.read.listMachines()),
+  });
+
+export const projectKeysQuery = (range: DayRange | null) =>
+  queryOptions({
+    queryKey: [...queryKeys.projects, "keys", range],
+    queryFn: () => Effect.runPromise(api.read.projectKeys({ query: rangeFilter(range) })),
   });
 
 export const projectsQuery = (range: DayRange | null) =>

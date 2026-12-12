@@ -1,14 +1,16 @@
 import type { SearchHit, SearchQuery, SearchResult } from "@aqt/turnstash-api";
 import type { ProviderId, Role } from "@aqt/turnstash-core";
-import { and, eq, gte, lt, type SQL, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { Db } from "./db/client.ts";
-import { conversations, messages } from "./db/schema.ts";
-import { dateWindow, number, projectCondition } from "./filters.ts";
+import { messages } from "./db/schema.ts";
+import { jsonRows } from "./db/sql.ts";
+import { messageConditions, number } from "./filters.ts";
 
 interface SearchRow extends Record<string, unknown> {
   readonly hit_id: string;
+  readonly tool: boolean;
   readonly conversation_id: string;
   readonly message_id: string;
   readonly message_key: string;
@@ -19,6 +21,7 @@ interface SearchRow extends Record<string, unknown> {
   readonly project_key: string | null;
   readonly created_at: Date;
   readonly score: number | string;
+  readonly context?: SearchHit["context"];
 }
 
 interface SnippetRow extends Record<string, unknown> {
@@ -26,99 +29,133 @@ interface SnippetRow extends Record<string, unknown> {
   readonly snippet: string;
 }
 
-// Message text and tool output each have a BM25 index. A match in tool output is reported on the message
-// that made the call, where the transcript shows the output. Several calls of one message can match, and only
-// the best of them is kept, so the limit counts messages.
-const indexes = {
-  messages: {
-    table: sql`messages`,
-    field: "text",
-    role: sql`messages.role`,
-    join: sql``,
-    severalPerMessage: false,
-  },
-  toolOutput: {
-    table: sql`tool_executions`,
-    field: "output",
-    role: sql`'tool'::message_role`,
-    join: sql`join messages on messages.conversation_id = tool_executions.conversation_id
-              and messages.message_key = tool_executions.message_key`,
-    severalPerMessage: true,
-  },
-} as const;
+const matches = (field: "text" | "output", query: string) =>
+  sql`paradedb.parse_with_field(${field}, ${query}, lenient => true)`;
 
-const searchIndex = Effect.fn("Search.index")(function* (
-  index: (typeof indexes)[keyof typeof indexes],
-  q: string,
-  filters: SQL,
-  limit: number,
+// The index generates snippets before applying joins and limits. Restrict its second scan to the visible ids.
+const snippets = Effect.fn("Search.snippets")(function* (
+  field: "text" | "output",
+  query: string,
+  rows: ReadonlyArray<SearchRow>,
 ) {
+  const ids = rows.filter((row) => row.tool === (field === "output")).map((row) => row.hit_id);
+  if (ids.length === 0) return [];
   const db = yield* Db;
-  const matches = sql`paradedb.parse_with_field(${index.field}, ${q}, lenient => true)`;
-  const hits = sql`
-    select ${index.table}.id as hit_id, messages.conversation_id, messages.id as message_id, messages.message_key,
-           messages.seq, ${index.role} as role, conversations.provider, conversations.title,
-           conversations.project_key, messages.created_at, paradedb.score(${index.table}.id) as score
-    from ${index.table} ${index.join} join conversations on conversations.id = messages.conversation_id
-    where ${index.table}.id @@@ ${matches} and ${filters}`;
-  const ranked = index.severalPerMessage
-    ? sql`select distinct on (message_id) * from (${hits}) as hits order by message_id, score desc`
-    : hits;
-  const rows = yield* db.execute<SearchRow>(
-    sql`select * from (${ranked}) as ranked order by score desc limit ${limit}`,
+  const table = field === "text" ? sql`messages` : sql`tool_executions`;
+  return yield* db.execute<SnippetRow>(
+    sql`
+      select id, paradedb.snippet(${sql.identifier(field)}, max_num_chars => 300) as snippet
+      from ${table}
+      where id @@@ ${matches(field, query)} and id = any(${sql.param(ids)}::uuid[])`,
     "objects",
   );
-  // The BM25 scan builds a snippet for every match it returns, before the join and the limit, so snippets are
-  // fetched in a second scan restricted to the ranked ids. A bound uuid array is pushed into the index as a
-  // term set; a subquery would not be.
-  const snippets =
-    rows.length === 0
-      ? []
-      : yield* db.execute<SnippetRow>(
-          sql`
-          select id, paradedb.snippet(${sql.identifier(index.field)}, max_num_chars => 300) as snippet
-          from ${index.table}
-          where id @@@ ${matches} and id = any(${`{${rows.map((row) => row.hit_id).join(",")}}`}::uuid[])`,
-          "objects",
-        );
-  const snippetOf = new Map(snippets.map((row) => [row.id, row.snippet]));
-  return rows.map((row): SearchHit => ({
-    conversationId: row.conversation_id,
-    messageId: row.message_id,
-    messageKey: row.message_key,
-    seq: row.seq,
-    role: row.role,
-    provider: row.provider,
-    title: row.title,
-    projectKey: row.project_key,
-    createdAt: new Date(row.created_at).toISOString(),
-    snippet: snippetOf.get(row.hit_id) ?? "",
-    score: number(row.score),
-  }));
 });
 
+// Seek on (conversation_id, seq) on each side of the match. Sequence numbers can have gaps.
+const contextWindow = (count: number) => {
+  const neighbors = sql`select m.seq, m.role, m.parts, m.text from messages m where m.conversation_id = page.conversation_id`;
+  return jsonRows(sql`
+    select nearby.seq, nearby.role, left(excerpt, 500) as text
+    from (
+      (${neighbors} and m.seq < messages.seq order by m.seq desc limit ${count})
+      union all
+      (${neighbors} and m.seq > messages.seq order by m.seq asc limit ${count})
+    ) nearby
+    cross join lateral (
+      select string_agg(case part->>'type'
+        when 'text' then coalesce(part->>'text', nearby.text)
+        when 'tool_call' then part->>'name'
+        when 'tool_result' then '[tool result]'
+        when 'image' then '[image]'
+      end, E'\\n') as excerpt
+      from jsonb_array_elements(nearby.parts) part
+    ) preview
+    where excerpt is not null order by nearby.seq`);
+};
+
+const hitOf = (row: SearchRow, snippet: string): SearchHit => ({
+  conversationId: row.conversation_id,
+  messageId: row.message_id,
+  messageKey: row.message_key,
+  seq: row.seq,
+  role: row.role,
+  provider: row.provider,
+  title: row.title,
+  projectKey: row.project_key,
+  createdAt: new Date(row.created_at).toISOString(),
+  snippet,
+  score: number(row.score),
+  ...(row.context === undefined ? {} : { context: row.context }),
+});
+
+const orders = {
+  oldest: sql`created_at asc, score desc, message_id`,
+  newest: sql`created_at desc, score desc, message_id`,
+  relevance: sql`score desc, created_at desc, message_id`,
+};
+
 export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
+  const db = yield* Db;
   const limit = query.limit ?? 50;
-  const window = dateWindow(query);
+  const offset = Number(query.cursor ?? 0);
   const shared = and(
-    query.provider === undefined ? undefined : eq(conversations.provider, query.provider),
-    query.projectKey === undefined ? undefined : projectCondition(query.projectKey),
-    window.from === null ? undefined : gte(messages.createdAt, window.from),
-    window.to === null ? undefined : lt(messages.createdAt, window.to),
+    messageConditions(query),
+    query.conversationId === undefined
+      ? undefined
+      : eq(messages.conversationId, query.conversationId),
   );
-  const ofRole = query.role === undefined ? undefined : eq(messages.role, query.role);
-  const inMessages = yield* searchIndex(
-    indexes.messages,
-    query.q,
-    and(shared, ofRole) ?? sql`true`,
-    limit,
+  const role = query.role === undefined ? undefined : eq(messages.role, query.role);
+  const project =
+    query.provider === undefined && query.projectKey === undefined
+      ? sql``
+      : sql`join conversations on conversations.id = messages.conversation_id`;
+  const text = sql`
+    select messages.id as hit_id, messages.id as message_id, messages.conversation_id,
+           messages.created_at, false as tool, paradedb.score(messages.id) as score
+    from messages ${project}
+    where messages.id @@@ ${matches("text", query.q)} and ${and(shared, role) ?? sql`true`}`;
+  const tools = sql`
+    select tool_executions.id as hit_id, messages.id as message_id, messages.conversation_id,
+           messages.created_at, true as tool, paradedb.score(tool_executions.id) as score
+    from tool_executions join messages on messages.conversation_id = tool_executions.conversation_id
+      and messages.message_key = tool_executions.message_key
+    ${project}
+    where tool_executions.id @@@ ${matches("output", query.q)} and ${shared ?? sql`true`}`;
+  const includeTools = query.role === undefined || query.role === "tool";
+  const order = orders[query.order ?? "relevance"];
+  // Each message has just one text hit. Only tool hits can move it up after the two rankings merge.
+  const textPage =
+    query.group === "session" ? text : sql`(${text} order by ${order} limit ${offset + limit + 1})`;
+  const candidates = includeTools ? sql`${textPage} union all ${tools}` : text;
+  // Rank before pagination so a message matching in several calls cannot appear again on the next page.
+  const key = query.group === "session" ? sql`conversation_id` : sql`message_id`;
+  const ranked =
+    includeTools || query.group === "session"
+      ? sql`select distinct on (${key}) * from (${candidates}) hits order by ${key}, ${order}, tool, hit_id`
+      : candidates;
+  const rows = yield* db.execute<SearchRow>(
+    sql`
+    with ranked as (${ranked}), page as (
+      select * from ranked order by ${order} limit ${limit + 1} offset ${offset}
+    )
+    select page.*, messages.message_key, messages.seq,
+      case when page.tool then 'tool'::message_role else messages.role end as role,
+      conversations.provider, conversations.title, conversations.project_key
+      ${query.context === undefined ? sql`` : sql`, ${contextWindow(query.context)} as context`}
+    from page join messages on messages.id = page.message_id
+    join conversations on conversations.id = page.conversation_id
+    order by ${order}`,
+    "objects",
   );
-  const inToolOutput =
-    query.role === undefined || query.role === "tool"
-      ? yield* searchIndex(indexes.toolOutput, query.q, shared ?? sql`true`, limit)
-      : [];
-  const best = new Map<string, SearchHit>();
-  for (const hit of [...inMessages, ...inToolOutput].toSorted((a, b) => b.score - a.score))
-    if (!best.has(hit.messageId)) best.set(hit.messageId, hit);
-  return { hits: [...best.values()].slice(0, limit) } satisfies SearchResult;
+  const page = rows.slice(0, limit);
+  const excerpts = yield* Effect.all(
+    [snippets("text", query.q, page), snippets("output", query.q, page)],
+    { concurrency: 2 },
+  );
+  const snippetOf = new Map(excerpts.flat().map((row) => [row.id, row.snippet]));
+  const hits = page.map((row) => hitOf(row, snippetOf.get(row.hit_id) ?? ""));
+  return {
+    hits,
+    nextCursor: rows.length > limit ? String(offset + limit) : null,
+  } satisfies SearchResult;
 });

@@ -65,6 +65,9 @@ test("message seek queries validate stable keys and mutually exclusive paginatio
     { message: "nul\u0000key" },
     { message: "x".repeat(4097) },
     { message: "key", cursor: "0" },
+    { around: "0", tail: "true" },
+    { around: "-1" },
+    { message: "key", around: "0" },
     { cursor: "1", before: "2" },
     { before: "-1" },
   ]) {

@@ -2,7 +2,13 @@ import type { StatsFilter } from "@aqt/turnstash-api";
 import type { ProviderId } from "@aqt/turnstash-core";
 import { type AnyColumn, and, eq, exists, gte, lt, type SQL, sql } from "drizzle-orm";
 
-import { conversationMachines, conversations, modelRequests, valuations } from "./db/schema.ts";
+import {
+  conversationMachines,
+  conversations,
+  messages,
+  modelRequests,
+  valuations,
+} from "./db/schema.ts";
 
 // Stats group conversations without a project path under this key, so filtering by it selects them.
 export const unknownProject = "unknown";
@@ -74,6 +80,14 @@ export const requestConditions = (filter: StatsFilter): SQL | undefined =>
     to: modelRequests.requestedAt,
     provider: modelRequests.provider,
     conversationId: modelRequests.conversationId,
+  });
+
+export const messageConditions = (filter: StatsFilter): SQL | undefined =>
+  filterConditions(filter, {
+    from: messages.createdAt,
+    to: messages.createdAt,
+    provider: conversations.provider,
+    conversationId: messages.conversationId,
   });
 
 export const conversationConditions = (filter: StatsFilter): SQL | undefined =>

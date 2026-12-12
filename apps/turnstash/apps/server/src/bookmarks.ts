@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { bookmarks, conversations, conversationTurns, messages } from "./db/schema.ts";
+import { messageContent } from "./message-parts.ts";
 import { scrubText } from "./scrub.ts";
 
 const bookmarkRows = (db: Db["Service"]) =>
@@ -12,7 +13,7 @@ const bookmarkRows = (db: Db["Service"]) =>
     .select({
       bookmark: bookmarks,
       conversationTitle: conversations.title,
-      parts: messages.parts,
+      ...messageContent,
       messageKey: messages.messageKey,
       hasTurn: sql<boolean>`exists(select 1 from ${conversationTurns} where ${conversationTurns.conversationId} = ${bookmarks.conversationId} and ${conversationTurns.turnIndex} = ${messages.turnIndex})`,
       turnExcerpt: sql<
@@ -43,7 +44,9 @@ const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) =>
       row.bookmark.kind === "turn"
         ? (row.turnExcerpt ?? "")
         : (row.parts ?? [])
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .flatMap((part) =>
+              part.type === "text" ? ["text" in part ? part.text : row.body] : [],
+            )
             .join("\n")
             .slice(0, 240),
     available:

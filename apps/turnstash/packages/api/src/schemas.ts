@@ -307,6 +307,7 @@ export const ToolExecutionView = Schema.Struct({
   name: Schema.String,
   input: Schema.Json,
   output: Schema.NullOr(Schema.String),
+  outputDeferred: Schema.optionalKey(Schema.Literal(true)),
   status: ToolStatus,
   startedAt: Schema.NullOr(Iso),
   endedAt: Schema.NullOr(Iso),
@@ -336,13 +337,17 @@ export type MessagePage = typeof MessagePage.Type;
 export const MessageQuery = Schema.Struct({
   cursor: Schema.optionalKey(MessageCursor),
   before: Schema.optionalKey(MessageCursor),
+  around: Schema.optionalKey(MessageCursor),
+  tail: Schema.optionalKey(Schema.Literal("true")),
+  view: Schema.optionalKey(Schema.Literals(["compact", "summary", "transcript"])),
   message: Schema.optionalKey(NulFreeString.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
   limit: Schema.optionalKey(PageLimit),
 }).check(
   Schema.makeFilter(
     (query) =>
-      [query.cursor, query.before, query.message].filter((value) => value !== undefined).length <=
-      1,
+      [query.cursor, query.before, query.message, query.around, query.tail].filter(
+        (value) => value !== undefined,
+      ).length <= 1,
   ),
 );
 export type MessageQuery = typeof MessageQuery.Type;
@@ -459,6 +464,11 @@ export const RequestDetail = Schema.Struct({
 });
 export type RequestDetail = typeof RequestDetail.Type;
 
+export const SearchOrder = Schema.Literals(["relevance", "newest", "oldest"]);
+export const SearchCursor = Schema.String.check(Schema.isPattern(/^\d{1,9}$/));
+
+export const SearchContext = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 }));
+
 export const SearchQuery = Schema.Struct({
   q: NulFreeString.check(
     Schema.isMaxLength(1024),
@@ -468,6 +478,12 @@ export const SearchQuery = Schema.Struct({
   provider: Schema.optionalKey(ProviderId),
   projectKey: Schema.optionalKey(NulFreeString),
   role: Schema.optionalKey(Role),
+  machineId: StatsFilter.fields.machineId,
+  conversationId: Schema.optionalKey(Uuid),
+  order: Schema.optionalKey(SearchOrder),
+  context: Schema.optionalKey(SearchContext),
+  group: Schema.optionalKey(Schema.Literal("session")),
+  cursor: Schema.optionalKey(SearchCursor),
   from: Schema.optionalKey(DateBoundary),
   to: Schema.optionalKey(DateBoundary),
   limit: Schema.optionalKey(PageLimit),
@@ -486,10 +502,22 @@ export const SearchHit = Schema.Struct({
   createdAt: Iso,
   snippet: Schema.String,
   score: Schema.Finite,
+  context: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        seq: Schema.Natural,
+        role: Role,
+        text: Schema.String,
+      }),
+    ),
+  ),
 });
 export type SearchHit = typeof SearchHit.Type;
 
-export const SearchResult = Schema.Struct({ hits: Schema.Array(SearchHit) });
+export const SearchResult = Schema.Struct({
+  hits: Schema.Array(SearchHit),
+  nextCursor: Schema.optionalKey(Schema.NullOr(SearchCursor)),
+});
 export type SearchResult = typeof SearchResult.Type;
 
 export const QueryLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }));

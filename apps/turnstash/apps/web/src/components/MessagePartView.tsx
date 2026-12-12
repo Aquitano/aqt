@@ -106,7 +106,8 @@ export const MessagePartView = ({
       const label = (
         <span className={partLabel}>
           <ImageIcon className="size-3.5" />
-          Image {part.mediaType ?? "of unknown type"}
+          {part.sha256 ? "Image" : "Image omitted"}
+          {part.mediaType && ` · ${part.mediaType}`}
           {part.bytes !== undefined && ` · ${compact(part.bytes)} bytes`}
         </span>
       );

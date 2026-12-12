@@ -268,6 +268,13 @@ export const readGroup = HttpApiGroup.make("read")
     }),
   )
   .add(
+    HttpApiEndpoint.get("getToolOutput", "/tools/:id/output", {
+      params: { id: Uuid },
+      success: Schema.Struct({ output: Schema.NullOr(Schema.String) }),
+      error: NotFound,
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("getBlob", "/blobs/:sha256", {
       params: { sha256: ContentHash },
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
@@ -301,6 +308,12 @@ export const readGroup = HttpApiGroup.make("read")
       query: RangeQuery,
       success: MachineDetail,
       error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("projectKeys", "/archive/projects", {
+      query: StatsFilter,
+      success: Schema.Array(Schema.String),
     }),
   )
   .add(

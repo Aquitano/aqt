@@ -14,25 +14,24 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@aqt/ui/components/input-group";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessagesSquareIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 
 import { isUnauthorized } from "../api";
 import { Pending, RequestFailure } from "../components/Async";
 import { ConversationsTable } from "../components/ConversationsTable";
-import { FilterSelect } from "../components/FilterSelect";
 import { type ActiveFilter, FilterChips, LoadMore } from "../components/ListControls";
 import { Page } from "../components/Page";
 import { Section } from "../components/Section";
-import { FilterBar, useFilters } from "../filters";
-import { conversationPagesQuery, projectsQuery } from "../queries";
+import { FilterBar, ProjectFilter, useFilters } from "../filters";
+import { conversationPagesQuery } from "../queries";
 import type { ConversationListSearch } from "../search-state";
 
 export const ConversationsPage = () => {
   const filters = useFilters();
-  const state = useSearch({ from: "/conversations" });
+  const state: ConversationListSearch = useSearch({ from: "/conversations" });
   const navigate = useNavigate({ from: "/conversations" });
   const projectKey = state.projectKey ?? null;
   const q = state.q ?? "";
@@ -42,7 +41,6 @@ export const ConversationsPage = () => {
   }, [q]);
   const update = (patch: ConversationListSearch) =>
     void navigate({ to: "/conversations", search: { ...state, ...patch }, resetScroll: false });
-  const projects = useQuery(projectsQuery(filters.range));
 
   const query = useMemo(
     (): ConversationListQuery => ({
@@ -59,7 +57,7 @@ export const ConversationsPage = () => {
   const active: ReadonlyArray<ActiveFilter> = [
     ...(q === ""
       ? []
-      : [{ key: "q", label: `Title contains "${q}"`, onClear: () => update({ q: undefined }) }]),
+      : [{ key: "q", label: `Contains "${q}"`, onClear: () => update({ q: undefined }) }]),
     ...(projectKey === null
       ? []
       : [
@@ -76,7 +74,28 @@ export const ConversationsPage = () => {
     <Page>
       <FilterBar
         title="Conversations"
-        note="Archived sessions from every enrolled machine, newest first."
+        note="Find a session by title, project, branch, conversation ID or T3 thread."
+        actions={
+          <Button
+            nativeButton={false}
+            variant="outline"
+            size="sm"
+            render={
+              <Link
+                to="/search"
+                search={{
+                  q: q || undefined,
+                  projectKey: projectKey ?? undefined,
+                  provider: filters.stats.provider,
+                  machineId: filters.stats.machineId,
+                  period: filters.period,
+                }}
+              />
+            }
+          >
+            <SearchIcon /> Search messages
+          </Button>
+        }
         search={
           <form
             role="search"
@@ -93,8 +112,8 @@ export const ConversationsPage = () => {
               <InputGroupInput
                 ref={titleInput}
                 name="q"
-                aria-label="Title contains"
-                placeholder="Filter by title"
+                aria-label="Filter conversations"
+                placeholder="Title, project, branch or ID"
                 maxLength={1024}
                 defaultValue={q}
               />
@@ -105,19 +124,9 @@ export const ConversationsPage = () => {
           </form>
         }
       >
-        <FilterSelect
-          label="Project"
-          anyLabel="All projects"
+        <ProjectFilter
+          range={filters.range}
           value={projectKey}
-          options={[
-            ...new Set([
-              ...(projects.isError && isUnauthorized(projects.error)
-                ? []
-                : (projects.data ?? [])
-              ).map((project) => project.projectKey),
-              ...(projectKey === null ? [] : [projectKey]),
-            ]),
-          ].map((key) => ({ value: key, label: key }))}
           onChange={(value) => update({ projectKey: value ?? undefined })}
         />
       </FilterBar>
