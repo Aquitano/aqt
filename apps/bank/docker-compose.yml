@@ -16,7 +16,7 @@
 services:
   db:
     # pg_search 0.26.4; keep the CI database on this digest too.
-    image: paradedb/paradedb:v0.27.1-pg18@sha256:5b4acb9de782433c2c990d2285dcc66db7bf85a1f3b2bc2025ac4660408193e3
+    image: paradedb/paradedb:v0.28.0-pg18@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
     environment:
       POSTGRES_USER: bank
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bank}
