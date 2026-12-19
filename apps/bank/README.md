@@ -1,11 +1,15 @@
-# aqt-bank
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img src="docs/assets/banner-light.svg" alt="aqt-bank. find it again. one search across your messages, media and files." width="100%">
+</picture>
 
-Personal archive and library: messages, media, viewing activity, playlists, files, and selected Markdown pages in one searchable Postgres database. See [LIBRARY.md](LIBRARY.md) for the library model, imports, and Brain search. See [DESIGN.md](DESIGN.md) for architecture.
+Search your messages, media, viewing history, playlists, files and selected Markdown pages in one Postgres database. Bank can also [catalogue files on removable disks](#files-on-disks).
 
-Bank imports personal ChatGPT and Claude.ai exports. Turnstash owns coding-session
-ingestion. Removing an importer does not delete previously archived records.
+Bank imports personal ChatGPT and Claude.ai exports. [Turnstash](../turnstash/) imports coding sessions. Removing an importer leaves previously archived records in place.
 
-Bank also catalogues the files on disks that come and go: see [Files on disks](#files-on-disks) and [DISKS.md](DISKS.md).
+[Quickstart](#quickstart) · [Library and search](LIBRARY.md) · [Files on disks](DISKS.md) · [Architecture](DESIGN.md)
 
 Every route is a typed Go handler in `internal/server/*_api.go`, on the operation and error types in `internal/httpapi`: parameters and bodies are declared on structs, so their parsing and bounds checks are generated, and uploads and downloads stream. `GET /openapi.json` is the one document that describes them all, and a failure is always JSON with a `_tag`, a `message` and, where the caller can act, a `recovery`. A rejected parameter or body answers 422, including a body that is too large or too slow, which Huma would otherwise answer with 400, 408 or 413. A failure is the server's, a 500 whose cause stays in the log, unless a typed or sentinel error says it is invalid input, missing or a conflict. `openapi.json` is the committed copy: regenerate it with `go run ./cmd/bank openapi > openapi.json`, because a test fails while it is stale.
 

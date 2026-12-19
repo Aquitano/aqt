@@ -1,13 +1,13 @@
-# aqt-gallery
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img src="docs/assets/banner-light.svg" alt="aqt-gallery. hang a show. build a 3D museum and walk through it online." width="100%">
+</picture>
 
-A 3D virtual-museum builder. Import and archive artworks (artist, tags, custom
-fields, source provenance), curate them into **exhibitions** of one or more
-rooms, and publish them as walkable 3D spaces rendered with React Three Fiber
-at `/museum/<slug>`.
-The same tRPC procedures that back the web app are exposed over an MCP
-endpoint (`/mcp`), so AI agents can run the full
-import → enrich → curate → publish flow conversationally — see
-[`apps/server/src/mcp/README.md`](apps/server/src/mcp/README.md).
+Import artworks, arrange them in rooms and publish an exhibition at `/museum/<slug>`. Visitors can walk through the rooms in their browser. The catalogue keeps each work's artist, tags, custom fields and provenance.
+
+The [MCP endpoint](apps/server/src/mcp/README.md) at `/mcp` exposes the same tRPC procedures as the web app. Agents can import works, add metadata, curate rooms and publish the exhibition.
 
 Scaffolded with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack).
 
