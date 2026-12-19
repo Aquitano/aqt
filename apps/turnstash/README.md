@@ -1,6 +1,15 @@
-# aqt-turnstash
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <img src="assets/banner-light.svg" alt="aqt-turnstash. every turn counts. search your coding sessions and see what each one cost." width="100%">
+</picture>
 
-Archive and cost dashboard for AI coding-agent sessions. A small agent on each machine collects the local transcripts of Claude Code, Codex, OpenCode, Cursor, GitHub Copilot, Gemini CLI, Pi and Antigravity, redacts known secret formats, and pushes the raw records to one server. The server keeps the raw records, normalizes them into conversations, messages, tool executions and model requests, prices every request against a versioned LiteLLM catalog, indexes the text for search and serves a web UI.
+Find a past coding session by searching message text, commands or file paths. Open the conversation to inspect tool calls and see how much each model request cost.
+
+A local agent reads transcripts from Claude Code, Codex, OpenCode, Cursor, GitHub Copilot, Gemini CLI, Pi and Antigravity. It redacts known secret formats before sending the records to your server.
+
+The server keeps the redacted records, normalizes them into conversations, messages, tool executions and model requests, and indexes the text for search. It prices each request against a versioned LiteLLM catalog and serves the web dashboard.
 
 ## Layout
 

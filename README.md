@@ -1,10 +1,23 @@
-# aqt
+<picture>
+  <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img src="docs/assets/banner-light.svg" alt="aqt. software for one. tools for your machines, files and coding agents." width="100%">
+</picture>
 
-Personal software workspace: the things I build for myself, in one repository.
+I keep the software I build for myself in this workspace. Each app has its own build and README.
 
-Health is maintained in [Aquitano/aqt-health](https://github.com/Aquitano/aqt-health). Its former monorepo directory contains a redirect.
+- [Album](apps/img/) builds photo albums for the web.
+- [Bank](apps/bank/) searches messages, media and files across personal archives.
+- [Gallery](apps/gallery/) turns a collection of artworks into a 3D exhibition.
+- [Notch](apps/notch/) shows media controls and coding agent prompts in the macOS notch.
+- [Starboard](apps/starboard/) switches macOS apps with a keyboard shortcut.
+- [Tracker](apps/tracker/) records browsing history and time spent in desktop apps.
+- [Turnstash](apps/turnstash/) searches coding sessions and shows what each one cost.
 
-Every active app under `apps/` is a self-contained project with its own native build. The root only adds toolchain pins, lint and format configuration, shared packages, and ops.
+[Health](https://github.com/Aquitano/aqt-health) now lives in its own repository.
+
+## Layout
 
 | Path                   | What                                                                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
