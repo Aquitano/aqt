@@ -2,22 +2,40 @@
   <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/banner-compact-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/assets/banner-compact-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-  <img src="docs/assets/banner-light.svg" alt="aqt. software for one. tools for your machines, files and coding agents." width="100%">
+  <img src="docs/assets/banner-light.svg" alt="aqt. software for one. the tools I wanted and couldn't find." width="100%">
 </picture>
 
-I keep the software I build for myself in this workspace. Each app has its own build and README.
+<p align="center">
+  <a href="#apps-in-this-repo">Apps</a> ·
+  <a href="#other-repositories">Other repos</a> ·
+  <a href="#development">Development</a>
+</p>
 
-- [Album](apps/img/) builds photo albums for the web.
-- [Bank](apps/bank/) searches messages, media and files across personal archives.
-- [Gallery](apps/gallery/) turns a collection of artworks into a 3D exhibition.
-- [Notch](apps/notch/) shows media controls and coding agent prompts in the macOS notch.
-- [Starboard](apps/starboard/) switches macOS apps with a keyboard shortcut.
-- [Tracker](apps/tracker/) records browsing history and time spent in desktop apps.
-- [Turnstash](apps/turnstash/) searches coding sessions and shows what each one cost.
+## Apps in this repo
 
-[Health](https://github.com/Aquitano/aqt-health) now lives in its own repository.
+- [Turnstash](apps/turnstash/) shows coding agent sessions and their costs in a web dashboard.
+- [Bank](apps/bank/) searches mail, chats and files from the terminal or a browser.
+- [Tracker](apps/tracker/) records pages in Chromium and app usage on macOS and Windows.
+- [Notch](apps/notch/) puts coding agent approvals in the MacBook notch.
+- [Starboard](apps/starboard/) switches Mac apps with the right Command key and a letter.
+- [Gallery](apps/gallery/) turns an art collection into a 3D museum in the browser.
+- [Album](apps/img/) is a drag-and-drop web editor for photo books.
 
-## Layout
+## Other repositories
+
+- [Rig](https://github.com/Aquitano/aqt-rig) sets up dotfiles, tools and agent skills on each machine.
+- [Sync](https://github.com/Aquitano/aqt-sync) encrypts files and Git backups before upload.
+- [Health](https://github.com/Aquitano/aqt-health) shows sleep and workout data in the terminal.
+- [Aura](https://github.com/Aquitano/aqt-aura) hides recommendations and comments on YouTube.
+- [UI](https://github.com/Aquitano/aqt-ui) adds multi-selects and buttons with confirmation to shadcn projects.
+
+## Development
+
+[Layout](#layout) · [Setup](#setup) · [Checks](#checks) · [Dependency updates](#dependency-updates)
+
+### Layout
+
+Each app has its own build and README.
 
 | Path                   | What                                                                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -25,7 +43,7 @@ I keep the software I build for myself in this workspace. Each app has its own b
 | `packages/<language>/` | Shared code, created only when two apps need it. Go extraction and Postgres migrations, shared TypeScript packages |
 | `tools/`               | Development tooling, including the lint plugin                                                                     |
 
-## Setup
+### Setup
 
 ```sh
 brew install mise
@@ -35,7 +53,9 @@ bun install
 
 mise pins Node.js, Bun, Go, golangci-lint, swiftformat, swiftlint and xcodegen. Activate it in your shell (`mise activate`) or prefix commands with `mise exec --`.
 
-## Checks
+### Checks
+
+Use the directory name for `<app>`. For example, Album lives in [`apps/img/`](apps/img/), so its check runs with `mise run img:check`.
 
 ```sh
 mise tasks            # list every entry point
@@ -66,7 +86,7 @@ Tests use Vitest and import from `vite-plus/test`. Code that needs Bun APIs keep
 `bun:test`. Where an app has both, its `bunfig.toml` excludes the Vitest directories,
 so Bun collects every other test, and its `test` script runs both runners.
 
-## Dependency updates
+### Dependency updates
 
 Dependabot covers Bun, Go modules, Dockerfiles, Compose images and GitHub Actions.
 Tooling updates are separate from application dependencies. Check catalog entries with
