@@ -352,6 +352,51 @@ export const valuations = pgTable(
   ],
 );
 
+// Sums of a conversation's requests per quarter hour, rebuilt from model_requests and valuations by usage.ts.
+// Every current UTC offset is a multiple of 15 minutes, so a bucket never spans two local days.
+export const usageBuckets = pgTable(
+  "usage_buckets",
+  {
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    bucketStart: timestamptz("bucket_start").notNull(),
+    provider: text("provider").$type<ProviderId>().notNull(),
+    modelId: text("model_id").notNull(),
+    route: text("route").$type<RouteId>(),
+    requests: integer("requests").notNull(),
+    unpriced: integer("unpriced").notNull(),
+    costUsd: numeric("cost_usd").notNull(),
+    inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),
+    cacheReadTokens: bigint("cache_read_tokens", { mode: "number" }).notNull(),
+    cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }).notNull(),
+    outputTokens: bigint("output_tokens", { mode: "number" }).notNull(),
+    reasoningTokens: bigint("reasoning_tokens", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    unique("usage_buckets_identity")
+      .on(table.conversationId, table.bucketStart, table.provider, table.modelId, table.route)
+      .nullsNotDistinct(),
+    index("usage_buckets_start").on(table.bucketStart),
+  ],
+);
+
+// Messages have no model, so they are counted beside the usage buckets instead of inside them.
+export const messageBuckets = pgTable(
+  "message_buckets",
+  {
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    bucketStart: timestamptz("bucket_start").notNull(),
+    messages: integer("messages").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.bucketStart] }),
+    index("message_buckets_start").on(table.bucketStart),
+  ],
+);
+
 export const subscriptionPlans = pgTable("subscription_plans", {
   id: uuid("id").primaryKey().defaultRandom(),
   provider: text("provider").$type<ProviderId>().notNull(),

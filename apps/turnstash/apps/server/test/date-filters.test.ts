@@ -5,7 +5,8 @@ import { Effect } from "effect";
 import { Db } from "../src/db/client.ts";
 import { conversations, messages, modelRequests } from "../src/db/schema.ts";
 import { dateWindow } from "../src/filters.ts";
-import { computeStats, dailyStats } from "../src/stats.ts";
+import { computeStats, dailyStats, overallStats } from "../src/stats.ts";
+import { refreshMessageCounts, refreshUsage } from "../src/usage.ts";
 import { runTest } from "./support.ts";
 
 setDefaultTimeout(30_000);
@@ -67,6 +68,7 @@ test("local midnight requests stay in the viewer's day across DST changes and le
             usageBasis: "reported" as const,
           })),
         );
+        yield* refreshUsage();
         const stats = yield* computeStats(filter);
         expect(stats.overall.requests).toBe(2);
         expect(stats.daily.map((row) => [row.date, row.requests])).toEqual([[filter.day, 2]]);
@@ -143,10 +145,103 @@ test("message counts take the window's messages from conversations with a matchi
           text: "",
         })),
       );
+      yield* refreshUsage();
+      yield* refreshMessageCounts();
       const window = { from: from.toISOString(), to: to.toISOString() };
       expect((yield* computeStats(window)).overall.messages).toBe(2);
       expect((yield* computeStats({ ...window, provider: "codex" })).overall.messages).toBe(0);
       expect((yield* computeStats({})).overall.messages).toBe(5);
+    }),
+  );
+});
+
+const at = (time: string) => new Date(`2026-05-01T${time}Z`);
+
+test("a window that starts and ends inside a usage bucket counts exactly its own rows", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const conversationId = crypto.randomUUID();
+      yield* db.insert(conversations).values({
+        id: conversationId,
+        provider: "claude",
+        conversationKey: "partial",
+        startedAt: at("18:00:00"),
+        endedAt: at("20:00:00"),
+        parserVersion: 1,
+      });
+      // Midnight in Kathmandu, at UTC+05:45, is 18:15 UTC.
+      const times = [
+        "18:06:59.999",
+        "18:07:00",
+        "18:14:59.999",
+        "18:15:00",
+        "18:59:59.999",
+        "19:00:00",
+        "19:07:59.999",
+        "19:08:00",
+      ].map(at);
+      yield* db.insert(modelRequests).values(
+        times.map((requestedAt, index) => ({
+          conversationId,
+          provider: "claude" as const,
+          requestKey: `request-${index}`,
+          modelRaw: "claude-sonnet-4-5",
+          modelId: "claude-sonnet-4-5",
+          requestedAt,
+          inputTokens: 10 ** index,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 1,
+          cacheWrite1hTokens: 2,
+          reasoningTokens: 0,
+          usageBasis: "reported" as const,
+        })),
+      );
+      yield* db.insert(messages).values(
+        times.map((createdAt, seq) => ({
+          conversationId,
+          messageKey: `message-${seq}`,
+          seq,
+          role: "user" as const,
+          createdAt,
+          parts: [],
+          text: "",
+        })),
+      );
+      yield* refreshUsage();
+      yield* refreshMessageCounts();
+
+      const window = (from: string, to: string) => ({
+        from: at(from).toISOString(),
+        to: at(to).toISOString(),
+        timeZone: "Asia/Kathmandu",
+      });
+      const wide = window("18:07:00", "19:08:00");
+      const stats = yield* computeStats(wide);
+      expect(stats.overall).toMatchObject({
+        requests: 6,
+        unpricedRequests: 6,
+        messages: 6,
+        inputTokens: 1_111_110,
+        cacheWriteTokens: 18,
+      });
+      expect(stats.daily.map((row) => [row.date, row.inputTokens])).toEqual([
+        ["2026-05-01", 110],
+        ["2026-05-02", 1_111_000],
+      ]);
+      expect(yield* overallStats(wide)).toEqual(stats.overall);
+      expect((yield* dailyStats(wide)).daily).toEqual(stats.daily);
+      expect(yield* overallStats(window("18:07:00", "18:14:00"))).toMatchObject({
+        requests: 1,
+        messages: 1,
+        inputTokens: 10,
+      });
+      expect(yield* overallStats(window("18:14:00", "18:16:00"))).toMatchObject({
+        requests: 2,
+        messages: 2,
+        inputTokens: 1_100,
+      });
     }),
   );
 });

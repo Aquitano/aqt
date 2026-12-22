@@ -47,6 +47,7 @@ import {
 } from "./db/schema.ts";
 import { excluded, textValues, uuidValues } from "./db/sql.ts";
 import { number } from "./filters.ts";
+import { holdConversations, refreshUsage } from "./usage.ts";
 
 const decodeEntries = Schema.decodeUnknownSync(CatalogEntries);
 
@@ -276,9 +277,11 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
           pricingVersion,
         };
   });
+  const conversationIds = [...new Set(pending.map((request) => request.conversationId))];
   yield* inTransaction(
     Effect.gen(function* () {
       const tx = yield* Db;
+      if (active) yield* holdConversations(conversationIds);
       for (const change of regrouped) {
         yield* tx
           .update(modelRequests)
@@ -321,6 +324,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
             computedAt: sql`now()`,
           },
         });
+      if (active) yield* refreshUsage(conversationIds);
     }),
   );
   return rows.length;
@@ -338,6 +342,9 @@ const swapToPending = Effect.fn("Valuation.swapToPending")(function* (catalog: C
     .from(pricingCatalogs)
     .where(and(eq(pricingCatalogs.version, version), eq(pricingCatalogs.pending, true)));
   if (still === undefined || (yield* unvaluedFor(db, version, 1)).length > 0) return;
+  // The swap and the usage rebuild span the archive.
+  yield* db.execute(sql`SET LOCAL statement_timeout = 0`);
+  yield* holdConversations();
   yield* db.execute(
     sql`UPDATE ${valuations} SET active = (catalog_version = ${version}) WHERE active <> (catalog_version = ${version})`,
   );
@@ -347,6 +354,7 @@ const swapToPending = Effect.fn("Valuation.swapToPending")(function* (catalog: C
     .set({ active: true })
     .where(eq(pricingCatalogs.version, version));
   yield* regroupAll(catalog);
+  yield* refreshUsage();
 }, inCatalogTransaction);
 
 // Only the live catalog and one still being priced keep their rows. A price is a function of the request and

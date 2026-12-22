@@ -16,6 +16,7 @@ import {
 } from "../src/db/schema.ts";
 import { applyCommitBatch, commitsForConversation, commitsForProject } from "../src/git.ts";
 import { computeStats, subscriptionValues } from "../src/stats.ts";
+import { refreshUsage } from "../src/usage.ts";
 import { ensureBundledCatalog } from "../src/valuation.ts";
 import { runTest } from "./support.ts";
 
@@ -84,6 +85,7 @@ const seedConversation = Effect.fn("test.seedConversation")(function* (
       active: true,
     })),
   );
+  yield* refreshUsage([conversation.id]);
   return conversation.id;
 });
 

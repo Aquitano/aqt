@@ -1,0 +1,166 @@
+import type { StatsFilter } from "@aqt/turnstash-api";
+import { type AnyColumn, and, count, gte, inArray, lt, or, type SQL, sql } from "drizzle-orm";
+import { Effect } from "effect";
+
+import { Db } from "./db/client.ts";
+import {
+  conversations,
+  messageBuckets,
+  messages,
+  modelRequests,
+  usageBuckets,
+  valuations,
+} from "./db/schema.ts";
+import { uuidValues } from "./db/sql.ts";
+import {
+  activeCost,
+  activeValuation,
+  conversationConditions,
+  type DateWindow,
+  dateWindow,
+  unknownProject,
+} from "./filters.ts";
+
+const bucketMillis = 15 * 60_000;
+
+const bucketOf = (time: AnyColumn<{ data: Date }>) =>
+  sql<Date>`date_bin('15 minutes', ${time}, 'epoch')`.as("bucket");
+
+const within = (conversationId: AnyColumn, ids: ReadonlyArray<string> | undefined) =>
+  ids === undefined ? undefined : inArray(conversationId, sql`(${uuidValues(ids)})`);
+
+/**
+ * Holds off deletions of these conversations until the transaction ends. A transaction that reprices requests
+ * calls it first: a deletion locks the conversation before its valuations, so writing the valuations first and
+ * the buckets, which reference the conversation, last would deadlock with it.
+ */
+export const holdConversations = Effect.fn("Usage.holdConversations")(function* (
+  ids?: ReadonlyArray<string>,
+) {
+  const db = yield* Db;
+  yield* db.execute(
+    sql`SELECT count(*) FROM (SELECT 1 FROM ${conversations} WHERE ${within(conversations.id, ids) ?? sql`true`} FOR KEY SHARE) AS held`,
+  );
+});
+
+/** Rebuilds the usage buckets of these conversations, or of all of them, inside the caller's transaction. */
+export const refreshUsage = Effect.fn("Usage.refreshUsage")(function* (
+  ids?: ReadonlyArray<string>,
+) {
+  const db = yield* Db;
+  yield* db.delete(usageBuckets).where(within(usageBuckets.conversationId, ids));
+  yield* db.insert(usageBuckets).select(
+    db
+      .select({
+        conversationId: modelRequests.conversationId,
+        bucketStart: bucketOf(modelRequests.requestedAt),
+        provider: modelRequests.provider,
+        modelId: modelRequests.modelId,
+        route: modelRequests.route,
+        requests: count().as("requests"),
+        unpriced: sql<number>`count(*) filter (where ${valuations.costUsd} is null)`.as("unpriced"),
+        costUsd: activeCost.as("cost_usd"),
+        inputTokens: sql<number>`sum(${modelRequests.inputTokens})`.as("input_tokens"),
+        cacheReadTokens: sql<number>`sum(${modelRequests.cacheReadTokens})`.as("cache_read_tokens"),
+        cacheWriteTokens:
+          sql<number>`sum(${modelRequests.cacheWriteTokens}::bigint + ${modelRequests.cacheWrite1hTokens})`.as(
+            "cache_write_tokens",
+          ),
+        outputTokens: sql<number>`sum(${modelRequests.outputTokens})`.as("output_tokens"),
+        reasoningTokens: sql<number>`sum(${modelRequests.reasoningTokens})`.as("reasoning_tokens"),
+      })
+      .from(modelRequests)
+      .leftJoin(valuations, activeValuation)
+      .where(within(modelRequests.conversationId, ids))
+      .groupBy(
+        modelRequests.conversationId,
+        sql`bucket`,
+        modelRequests.provider,
+        modelRequests.modelId,
+        modelRequests.route,
+      ),
+  );
+});
+
+/** Rebuilds the message buckets of these conversations, or of all of them, inside the caller's transaction. */
+export const refreshMessageCounts = Effect.fn("Usage.refreshMessageCounts")(function* (
+  ids?: ReadonlyArray<string>,
+) {
+  const db = yield* Db;
+  yield* db.delete(messageBuckets).where(within(messageBuckets.conversationId, ids));
+  yield* db.insert(messageBuckets).select(
+    db
+      .select({
+        conversationId: messages.conversationId,
+        bucketStart: bucketOf(messages.createdAt),
+        messages: count().as("messages"),
+      })
+      .from(messages)
+      .where(within(messages.conversationId, ids))
+      .groupBy(messages.conversationId, sql`bucket`),
+  );
+});
+
+const inWindow = (time: AnyColumn<{ data: Date }>, { from, to }: DateWindow): SQL =>
+  and(from ? gte(time, from) : undefined, to ? lt(time, to) : undefined) ?? sql`true`;
+
+// A filter may start or end inside a bucket. The buckets that lie completely in the window are read as they
+// are, and the partial ones at its edges are counted from their rows.
+const splitWindow = (filter: StatsFilter) => {
+  const { from, to } = dateWindow(filter);
+  const start = from && new Date(Math.ceil(from.getTime() / bucketMillis) * bucketMillis);
+  const end = to && new Date(Math.floor(to.getTime() / bucketMillis) * bucketMillis);
+  const edges: Array<DateWindow> = [];
+  const hasWhole = start === null || end === null || start < end;
+  if (!hasWhole) edges.push({ from, to });
+  if (hasWhole && from && start && from < start) edges.push({ from, to: start });
+  if (hasWhole && to && end && end < to) edges.push({ from: end, to });
+  return {
+    whole: (time: AnyColumn<{ data: Date }>): SQL =>
+      hasWhole ? inWindow(time, { from: start, to: end }) : sql`false`,
+    edges: (time: AnyColumn<{ data: Date }>): SQL =>
+      or(...edges.map((edge) => inWindow(time, edge))) ?? sql`false`,
+  };
+};
+
+/** The filtered usage per conversation, model, route and local day. */
+export const usageByDay = (filter: StatsFilter, timeZone: string): SQL => {
+  const { from: _from, to: _to, provider, ...scope } = filter;
+  const window = splitWindow(filter);
+  return sql`
+    SELECT conversation_id, used.provider, model_id, route, (used_at AT TIME ZONE ${timeZone})::date AS day,
+      max(coalesce(${conversations.projectKey}, ${unknownProject})) AS project_key,
+      max(${conversations.projectPath}) AS project_path,
+      sum(requests) AS requests, sum(unpriced) AS unpriced, sum(cost_usd) AS cost_usd,
+      sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
+      sum(cache_read_tokens) AS cache_read_tokens, sum(cache_write_tokens) AS cache_write_tokens,
+      sum(reasoning_tokens) AS reasoning_tokens
+    FROM (
+      SELECT conversation_id, provider, model_id, route, bucket_start AS used_at, requests, unpriced, cost_usd,
+        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
+      FROM ${usageBuckets}
+      WHERE ${window.whole(usageBuckets.bucketStart)}
+      UNION ALL
+      SELECT conversation_id, provider, model_id, route, requested_at, 1,
+        CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END, coalesce(cost_usd, 0),
+        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens::bigint + cache_write_1h_tokens,
+        reasoning_tokens
+      FROM ${modelRequests} LEFT JOIN ${valuations} ON ${activeValuation}
+      WHERE ${window.edges(modelRequests.requestedAt)}
+    ) AS used
+    JOIN ${conversations} ON ${conversations.id} = conversation_id
+    WHERE ${conversationConditions(scope) ?? sql`true`}
+      ${provider === undefined ? sql`` : sql`AND used.provider = ${provider}`}
+    GROUP BY conversation_id, used.provider, model_id, route, day`;
+};
+
+/** Counts the window's messages in the conversations that a query selects. */
+export const messagesIn = (filter: StatsFilter, conversationIds: SQL): SQL => {
+  const window = splitWindow(filter);
+  return sql`(
+    (SELECT coalesce(sum(messages), 0) FROM ${messageBuckets}
+      WHERE conversation_id IN (${conversationIds}) AND ${window.whole(messageBuckets.bucketStart)})
+    + (SELECT count(*) FROM ${messages}
+      WHERE conversation_id IN (${conversationIds}) AND ${window.edges(messages.createdAt)})
+  )`;
+};
