@@ -16,7 +16,7 @@ import {
 } from "@aqt/turnstash-core";
 import { claudeNormalizer } from "@aqt/turnstash-providers";
 import { asc, eq, isNotNull, sql } from "drizzle-orm";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Metric } from "effect";
 
 import { getBlob, setRecordBlobs } from "../src/blobs.ts";
 import { deleteConversation } from "../src/conversations.ts";
@@ -32,10 +32,11 @@ import {
   sourceRecords,
 } from "../src/db/schema.ts";
 import { applyBatch } from "../src/ingest.ts";
-import { normalizeConversation } from "../src/normalize.ts";
+import { normalizeConversation, normalizeDirty } from "../src/normalize.ts";
 import { Normalizers } from "../src/registry.ts";
 import { reprocessArchive } from "../src/reprocess.ts";
 import { payloadsOf, sealConversation, sealIdle } from "../src/segments.ts";
+import { archiveRows, sampleArchive, unpricedRequests } from "../src/telemetry.ts";
 import { workOnce } from "../src/worker.ts";
 import { runTest } from "./support.ts";
 
@@ -125,6 +126,32 @@ const conversation = Effect.gen(function* () {
       .from(modelRequests)
       .orderBy(asc(modelRequests.requestKey)),
   };
+});
+
+const reportedRows = (table: string) =>
+  Effect.map(Metric.value(Metric.withAttributes(archiveRows, { table })), ({ value }) => value);
+
+test("archive gauges match the stored rows before and after pricing", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      yield* insertMachine;
+      yield* ingest(crypto.randomUUID(), codexRecords());
+      yield* normalizeDirty(1);
+      const built = yield* conversation;
+      expect(built.requests.length).toBeGreaterThan(0);
+
+      yield* sampleArchive();
+      expect(yield* reportedRows("conversations")).toBe(1);
+      expect(yield* reportedRows("messages")).toBe(built.messages.length);
+      expect(yield* reportedRows("requests")).toBe(built.requests.length);
+      expect((yield* Metric.value(unpricedRequests)).value).toBe(built.requests.length);
+
+      yield* workOnce();
+      yield* sampleArchive();
+      expect(yield* reportedRows("valuations")).toBe(built.requests.length);
+      expect((yield* Metric.value(unpricedRequests)).value).toBe(0);
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
+  );
 });
 
 test("reprocessing trims records stored before their provider's trim and rebuilds the same conversation", async () => {
