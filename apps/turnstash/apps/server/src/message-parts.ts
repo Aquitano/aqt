@@ -17,7 +17,10 @@ const codePointsIn = (text: string) => text.length - (text.match(surrogatePairs)
 
 // messages.text repeats the text of a message's text and thinking parts, in order. A part that is all of it
 // stores nothing, any other names where its text starts, and one that is short or not found keeps its copy.
+// Readers fetch the search text up to the last borrowed part, so a part also keeps its copy when borrowing
+// would make them fetch more unborrowed text, such as tool output, than the part is long.
 const borrowFrom = (text: string) => {
+  let borrowedTo = 0;
   let searched = 0;
   let at = 0;
   return (part: TextPart): StoredPart => {
@@ -32,6 +35,8 @@ const borrowFrom = (text: string) => {
     };
     searched = start + own.length;
     at = span.at + span.length;
+    if (start - borrowedTo > own.length) return part;
+    borrowedTo = searched;
     return { ...rest, ...span };
   };
 };

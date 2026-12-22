@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { MessagePart } from "@aqt/turnstash-core";
+import { textOfParts, type MessagePart } from "@aqt/turnstash-core";
 import { Effect } from "effect";
 
 import { createBookmark } from "../src/bookmarks.ts";
@@ -350,6 +350,55 @@ test("parts that borrow their text from the search column read back unchanged ev
         target: { kind: "message", messageKey: "answer" },
       });
       expect(bookmark.excerpt).toBe(["short", answer, answer].join("\n").slice(0, 240));
+    }),
+  );
+});
+
+test("text behind a larger tool output keeps its copy, so reads do not fetch the output twice", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      const output = `\u{1F5FC} ${"log line ".repeat(2_000)}`;
+      const note = `The note \u{1F9ED} after the output ${"goes on ".repeat(10)}`;
+      const answer = `The longer \u{1F5FC} answer ${"repeats itself ".repeat(2_000)}`;
+      const result: MessagePart = { type: "tool_result", toolKey: "unknown", output };
+      const partsOf: Record<string, ReadonlyArray<MessagePart>> = {
+        note: [result, { type: "text", text: note }],
+        answer: [result, { type: "text", text: note }, { type: "text", text: answer }],
+      };
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      yield* db.insert(messages).values(
+        Object.entries(partsOf).map(([messageKey, parts], seq) => {
+          const text = textOfParts(parts);
+          const message = { messageKey, seq, role: "tool" as const, parts, text };
+          return {
+            ...message,
+            conversationId: id,
+            createdAt: at,
+            parts: storedPartsOf([])({ ...message, createdAt: at.toISOString() }, text),
+          };
+        }),
+      );
+
+      const rows = yield* db.select(messageContent).from(messages).orderBy(messages.seq);
+      expect(rows.map((row) => row.body)).toEqual([null, [output, note, answer].join("\n")]);
+      expect(JSON.stringify(rows[1]?.parts)).not.toContain("repeats");
+      const page = yield* getMessages(id, undefined, 10);
+      expect(page.items.map((item) => item.parts)).toEqual(Object.values(partsOf));
+      const bookmark = yield* createBookmark({
+        conversationId: id,
+        target: { kind: "message", messageKey: "note" },
+      });
+      expect(bookmark.excerpt).toBe(note);
     }),
   );
 });
