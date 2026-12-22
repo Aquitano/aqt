@@ -192,7 +192,7 @@ const nextUnvaluedActive = Effect.fn("Valuation.nextUnvaluedActive")(function* (
   recomputeFrom: string | null,
 ) {
   const db = yield* Db;
-  yield* db.execute(sql`SET LOCAL enable_nestloop = off`);
+  if (recomputeFrom !== null) yield* db.execute(sql`SET LOCAL enable_nestloop = off`);
   return yield* unvaluedActive(db, limit, recomputeFrom).orderBy(
     modelRequests.conversationId,
     modelRequests.requestedAt,
