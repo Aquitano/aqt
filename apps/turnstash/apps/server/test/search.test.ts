@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 
+import type { MessagePart } from "@aqt/turnstash-core";
 import { Effect } from "effect";
 
+import { createBookmark } from "../src/bookmarks.ts";
 import { getMessages, getToolOutput, projectKeys } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
 import {
@@ -12,6 +14,8 @@ import {
   modelRequests,
   toolExecutions,
 } from "../src/db/schema.ts";
+import { exportMarkdown } from "../src/markdown-export.ts";
+import { messageContent, storedPartsOf } from "../src/message-parts.ts";
 import { search } from "../src/search.ts";
 import { runTest } from "./support.ts";
 
@@ -274,6 +278,78 @@ test("stable message links seek into a transcript and paginate surrounding conte
         Effect.flip,
       );
       expect(missing).toMatchObject({ entity: "message", id: "missing" });
+    }),
+  );
+});
+
+test("parts that borrow their text from the search column read back unchanged everywhere", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const id = crypto.randomUUID();
+      const at = new Date("2026-09-21T10:00:00Z");
+      const thinking = `\u{1F9ED} weighing the options ${"carefully ".repeat(10)}`;
+      const answer = `The lighthouse \u{1F5FC} answer ${"repeats itself ".repeat(10)}`;
+      const input = { command: "ls lighthouse" };
+      const parts: ReadonlyArray<MessagePart> = [
+        { type: "thinking", text: thinking },
+        { type: "text", text: "short" },
+        { type: "text", text: answer },
+        { type: "text", text: answer },
+        { type: "tool_call", toolKey: "tool", name: "shell", input },
+      ];
+      const tool = {
+        toolKey: "tool",
+        messageKey: "answer",
+        name: "shell",
+        input,
+        output: null,
+        status: "ok" as const,
+      };
+      const text = [thinking, "short", answer, answer, "shell", input.command].join("\n");
+      const stored = storedPartsOf([tool])(
+        {
+          messageKey: "answer",
+          seq: 0,
+          role: "assistant",
+          createdAt: "2026-09-21T10:00:00.000Z",
+          parts,
+          text,
+        },
+        text,
+      );
+      expect(JSON.stringify(stored)).not.toContain("carefully");
+      expect(JSON.stringify(stored)).not.toContain("repeats");
+      yield* db.insert(conversations).values({
+        id,
+        provider: "claude",
+        conversationKey: id,
+        startedAt: at,
+        endedAt: at,
+        parserVersion: 1,
+      });
+      const message = { conversationId: id, role: "assistant" as const, createdAt: at };
+      yield* db.insert(messages).values([
+        { ...message, messageKey: "answer", seq: 0, parts: stored, text },
+        { ...message, messageKey: "compass", seq: 1, parts: [{ type: "text" }], text: "compass" },
+      ]);
+      yield* db.insert(toolExecutions).values({ ...tool, conversationId: id });
+
+      const [row] = yield* db.select(messageContent).from(messages).orderBy(messages.seq).limit(1);
+      expect(row?.body).toBe([thinking, "short", answer, answer].join("\n"));
+      const page = yield* getMessages(id, undefined, 10);
+      expect(page.items[0]?.parts).toEqual(parts);
+      const [hit] = (yield* search({ q: "compass", context: 1 })).hits;
+      expect(hit?.context?.[0]?.text).toBe(
+        ["[thinking]", "short", answer, answer, "shell"].join("\n"),
+      );
+      const { markdown } = yield* exportMarkdown(id, { selection: { kind: "conversation" } });
+      expect(markdown).toContain(["short", answer, answer].join("\n\n"));
+      const bookmark = yield* createBookmark({
+        conversationId: id,
+        target: { kind: "message", messageKey: "answer" },
+      });
+      expect(bookmark.excerpt).toBe(["short", answer, answer].join("\n").slice(0, 240));
     }),
   );
 });

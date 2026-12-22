@@ -199,10 +199,14 @@ export const conversationMachines = pgTable(
   (table) => [primaryKey({ columns: [table.conversationId, table.machineId] })],
 );
 
+// Where a part's text sits in messages.text, in code points as Postgres counts them. Without a span the part
+// is all of it.
+type BorrowedText = { readonly at: number; readonly length: number } | {};
+
 export type StoredPart =
   | MessagePart
-  | { readonly type: "text" }
-  | { readonly type: "thinking" }
+  | ({ readonly type: "text" } & BorrowedText)
+  | ({ readonly type: "thinking"; readonly redacted?: boolean } & BorrowedText)
   | Omit<Extract<MessagePart, { type: "tool_call" }>, "input">;
 
 export const messages = pgTable(

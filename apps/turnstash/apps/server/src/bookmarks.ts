@@ -5,7 +5,7 @@ import { Effect, Schema } from "effect";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { bookmarks, conversations, conversationTurns, messages } from "./db/schema.ts";
-import { messageContent } from "./message-parts.ts";
+import { messageContent, partTextOf } from "./message-parts.ts";
 import { scrubText } from "./scrub.ts";
 
 const bookmarkRows = (db: Db["Service"]) =>
@@ -30,8 +30,11 @@ const bookmarkRows = (db: Db["Service"]) =>
       ),
     );
 
-const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) =>
-  Schema.decodeUnknownEffect(BookmarkView)({
+const decodeBookmark = Schema.decodeUnknownEffect(BookmarkView);
+
+const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) => {
+  const textOf = partTextOf(row.body);
+  return decodeBookmark({
     id: row.bookmark.id,
     conversationId: row.bookmark.conversationId,
     conversationTitle: row.conversationTitle,
@@ -44,9 +47,7 @@ const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) =>
       row.bookmark.kind === "turn"
         ? (row.turnExcerpt ?? "")
         : (row.parts ?? [])
-            .flatMap((part) =>
-              part.type === "text" ? ["text" in part ? part.text : row.body] : [],
-            )
+            .flatMap((part) => (part.type === "text" ? [textOf(part)] : []))
             .join("\n")
             .slice(0, 240),
     available:
@@ -55,6 +56,7 @@ const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) =>
     createdAt: row.bookmark.createdAt.toISOString(),
     updatedAt: row.bookmark.updatedAt.toISOString(),
   }).pipe(Effect.orDie);
+};
 
 const getBookmark = Effect.fn("Bookmarks.get")(function* (id: string) {
   const db = yield* Db;
