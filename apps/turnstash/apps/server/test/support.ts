@@ -5,6 +5,7 @@ import { ConfigProvider, Effect, Layer } from "effect";
 
 import { ServerConfig, ServerConfigLive } from "../src/config.ts";
 import { Db, DbLive, PgLive, runMigrations } from "../src/db/client.ts";
+import { failureSummary } from "../src/db/errors.ts";
 import { Normalizers, normalizersLayer } from "../src/registry.ts";
 import { ensureBundledCatalog } from "../src/valuation.ts";
 
@@ -74,7 +75,10 @@ export const resetDatabase = Effect.gen(function* () {
   }
   yield* runMigrations();
   const db = yield* Db;
-  yield* db.execute(sql.raw(`TRUNCATE ${tables.map((table) => `"${table}"`).join(", ")} CASCADE`));
+  // pg_search merges its index segments in the background and can deadlock with the TRUNCATE.
+  yield* db
+    .execute(sql.raw(`TRUNCATE ${tables.map((table) => `"${table}"`).join(", ")} CASCADE`))
+    .pipe(Effect.retry({ times: 3, while: (error) => failureSummary(error).sqlState === "40P01" }));
   yield* ensureBundledCatalog();
 });
 
