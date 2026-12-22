@@ -30,16 +30,19 @@ const within = (conversationId: AnyColumn, ids: ReadonlyArray<string> | undefine
   ids === undefined ? undefined : inArray(conversationId, sql`(${uuidValues(ids)})`);
 
 /**
- * Holds off deletions of these conversations until the transaction ends. A transaction that reprices requests
- * calls it first: a deletion locks the conversation before its valuations, so writing the valuations first and
- * the buckets, which reference the conversation, last would deadlock with it.
+ * Locks the specified conversations, or those with requests during a catalog swap.
+ * Deletion locks a conversation before its valuations. Pricing needs the same order because inserting
+ * usage buckets takes a key-share lock on the conversation after the valuation updates.
  */
 export const holdConversations = Effect.fn("Usage.holdConversations")(function* (
   ids?: ReadonlyArray<string>,
 ) {
   const db = yield* Db;
+  const affected =
+    within(conversations.id, ids) ??
+    sql`EXISTS (SELECT 1 FROM ${modelRequests} WHERE ${modelRequests.conversationId} = ${conversations.id})`;
   yield* db.execute(
-    sql`SELECT count(*) FROM (SELECT 1 FROM ${conversations} WHERE ${within(conversations.id, ids) ?? sql`true`} FOR KEY SHARE) AS held`,
+    sql`SELECT count(*) FROM (SELECT 1 FROM ${conversations} WHERE ${affected} FOR KEY SHARE) AS held`,
   );
 });
 
