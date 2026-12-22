@@ -47,7 +47,7 @@ import {
 } from "./db/schema.ts";
 import { excluded, textValues, uuidValues } from "./db/sql.ts";
 import { number } from "./filters.ts";
-import { holdConversations, refreshUsage } from "./usage.ts";
+import { holdConversations, refreshUsage, refreshUsageAround } from "./usage.ts";
 
 const decodeEntries = Schema.decodeUnknownSync(CatalogEntries);
 
@@ -183,6 +183,21 @@ const unvaluedActive = (db: Db["Service"], limit: number, recomputeFrom: string 
     ),
     limit,
   );
+
+// Requests next to each other share usage buckets, so a pass in this order rebuilds few of them. Right after a
+// recompute starts the planner still expects almost no current valuations, and with a nested loop it would
+// compare every request with each of them.
+const nextUnvaluedActive = Effect.fn("Valuation.nextUnvaluedActive")(function* (
+  limit: number,
+  recomputeFrom: string | null,
+) {
+  const db = yield* Db;
+  yield* db.execute(sql`SET LOCAL enable_nestloop = off`);
+  return yield* unvaluedActive(db, limit, recomputeFrom).orderBy(
+    modelRequests.conversationId,
+    modelRequests.requestedAt,
+  );
+}, inTransaction);
 
 // Turns take the model of their first request, so they follow whenever a request is regrouped.
 const refreshPrimaryModels = Effect.fn("Valuation.refreshPrimaryModels")(function* (
@@ -324,7 +339,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
             computedAt: sql`now()`,
           },
         });
-      if (active) yield* refreshUsage(conversationIds);
+      if (active) yield* refreshUsageAround(rows.map((row) => row.requestId));
     }),
   );
   return rows.length;
@@ -447,7 +462,7 @@ const carryOverValuations = Effect.fn("Valuation.carryOverValuations")(function*
 export const valuePending = Effect.fn("Valuation.valuePending")(function* (limit: number) {
   const db = yield* Db;
   const { catalog, recomputeFrom } = yield* activeState();
-  const pending = yield* unvaluedActive(db, limit, recomputeFrom);
+  const pending = yield* nextUnvaluedActive(limit, recomputeFrom);
   let valued = pending.length === 0 ? 0 : yield* valueRows(catalog, pending, true);
   if (recomputeFrom !== null && (yield* unvaluedActive(db, 1, recomputeFrom)).length === 0) {
     yield* db

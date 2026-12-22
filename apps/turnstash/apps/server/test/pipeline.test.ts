@@ -652,6 +652,88 @@ test("usage buckets follow normalization, pricing, a catalog swap and deletion",
   );
 });
 
+test("each pricing batch rebuilds only the usage buckets around its requests", async () => {
+  await runTest(
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const conversationId = crypto.randomUUID();
+      const at = (time: string) => new Date(`2026-05-01T${time}Z`);
+      yield* db.insert(conversations).values({
+        id: conversationId,
+        provider: "claude",
+        conversationKey: "batched",
+        startedAt: at("09:00:00"),
+        endedAt: at("10:00:00"),
+        parserVersion: 1,
+      });
+      // The first batch of two ends inside the first bucket. The rows are stored out of order, and every
+      // request moves from the group "outdated" to its model when it is priced.
+      const times = ["09:50:00", "09:01:00", "09:35:00", "09:14:59.999", "09:20:00", "09:02:00"];
+      yield* db.insert(modelRequests).values(
+        times.map((time, index) => ({
+          conversationId,
+          provider: "claude" as const,
+          requestKey: `request-${index}`,
+          modelRaw: "claude-sonnet-4-5",
+          modelId: "outdated",
+          requestedAt: at(time),
+          inputTokens: 1000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheWrite1hTokens: 0,
+          reasoningTokens: 0,
+          usageBasis: "reported" as const,
+        })),
+      );
+      yield* refreshUsage();
+
+      const buckets = db
+        .select()
+        .from(usageBuckets)
+        .orderBy(usageBuckets.bucketStart, usageBuckets.modelId);
+      const versions = db
+        .select({
+          start: usageBuckets.bucketStart,
+          version: sql<string>`${usageBuckets}.xmin::text`,
+        })
+        .from(usageBuckets);
+      const priceBatch = Effect.gen(function* () {
+        const before = new Set((yield* versions).map((row) => row.version));
+        expect(yield* valuePending(2)).toBe(2);
+        const rebuilt = (yield* versions).filter((row) => !before.has(row.version));
+        const incremental = yield* buckets;
+        yield* refreshUsage();
+        expect(incremental).toEqual(yield* buckets);
+        return [...new Set(rebuilt.map((row) => row.start.toISOString().slice(11, 16)))].sort();
+      });
+
+      expect(yield* priceBatch).toEqual(["09:00"]);
+      expect((yield* buckets).slice(0, 2)).toMatchObject([
+        { modelId: "claude-sonnet-4-5", requests: 2, unpriced: 0 },
+        { modelId: "outdated", requests: 1, unpriced: 1 },
+      ]);
+      expect(yield* priceBatch).toEqual(["09:00", "09:15"]);
+      expect(yield* priceBatch).toEqual(["09:30", "09:45"]);
+      const priced = yield* buckets;
+      expect(priced.map((row) => [row.modelId, row.requests, row.unpriced])).toEqual([
+        ["claude-sonnet-4-5", 3, 0],
+        ["claude-sonnet-4-5", 1, 0],
+        ["claude-sonnet-4-5", 1, 0],
+        ["claude-sonnet-4-5", 1, 0],
+      ]);
+
+      yield* db.update(valuations).set({ costUsd: "999" });
+      yield* refreshUsage();
+      yield* activateCatalog(catalogVersion(bundledEntries));
+      expect(yield* priceBatch).toEqual(["09:00"]);
+      expect(yield* priceBatch).toEqual(["09:00", "09:15"]);
+      expect(yield* priceBatch).toEqual(["09:30", "09:45"]);
+      expect(yield* buckets).toEqual(priced);
+    }),
+  );
+});
+
 test("reprocessing queues retained records even when their earlier normalization produced nothing", async () => {
   let available = false;
   const normalizer: Normalizer = {

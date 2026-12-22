@@ -43,12 +43,12 @@ export const holdConversations = Effect.fn("Usage.holdConversations")(function* 
   );
 });
 
-/** Rebuilds the usage buckets of these conversations, or of all of them, inside the caller's transaction. */
-export const refreshUsage = Effect.fn("Usage.refreshUsage")(function* (
-  ids?: ReadonlyArray<string>,
+const rebuildUsage = Effect.fn("Usage.rebuildUsage")(function* (
+  buckets: SQL | undefined,
+  requests: SQL | undefined,
 ) {
   const db = yield* Db;
-  yield* db.delete(usageBuckets).where(within(usageBuckets.conversationId, ids));
+  yield* db.delete(usageBuckets).where(buckets);
   yield* db.insert(usageBuckets).select(
     db
       .select({
@@ -71,7 +71,7 @@ export const refreshUsage = Effect.fn("Usage.refreshUsage")(function* (
       })
       .from(modelRequests)
       .leftJoin(valuations, activeValuation)
-      .where(within(modelRequests.conversationId, ids))
+      .where(requests)
       .groupBy(
         modelRequests.conversationId,
         sql`bucket`,
@@ -81,6 +81,29 @@ export const refreshUsage = Effect.fn("Usage.refreshUsage")(function* (
       ),
   );
 });
+
+/** Rebuilds the usage buckets of these conversations, or of all of them, inside the caller's transaction. */
+export const refreshUsage = (ids?: ReadonlyArray<string>) =>
+  rebuildUsage(within(usageBuckets.conversationId, ids), within(modelRequests.conversationId, ids));
+
+/**
+ * Rebuilds the usage buckets from the first to the last of these requests in each of their conversations, inside
+ * the caller's transaction. Pricing one batch of a large conversation then leaves its other buckets alone.
+ */
+export const refreshUsageAround = (requestIds: ReadonlyArray<string>) => {
+  const spans = sql`
+    SELECT conversation_id, date_bin('15 minutes', min(requested_at), 'epoch') AS first_bucket,
+      date_bin('15 minutes', max(requested_at), 'epoch') + interval '15 minutes' AS span_end
+    FROM ${modelRequests} WHERE id IN (${uuidValues(requestIds)})
+    GROUP BY conversation_id`;
+  const inSpan = (conversationId: AnyColumn, time: AnyColumn<{ data: Date }>) =>
+    sql`EXISTS (SELECT 1 FROM (${spans}) AS span WHERE span.conversation_id = ${conversationId}
+      AND ${time} >= span.first_bucket AND ${time} < span.span_end)`;
+  return rebuildUsage(
+    inSpan(usageBuckets.conversationId, usageBuckets.bucketStart),
+    inSpan(modelRequests.conversationId, modelRequests.requestedAt),
+  );
+};
 
 /** Rebuilds the message buckets of these conversations, or of all of them, inside the caller's transaction. */
 export const refreshMessageCounts = Effect.fn("Usage.refreshMessageCounts")(function* (
