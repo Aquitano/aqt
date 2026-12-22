@@ -12,8 +12,12 @@ type TextPart = Extract<MessagePart, { type: "text" | "thinking" }>;
 const minBorrowedChars = 64;
 
 // Postgres counts code points and JavaScript counts UTF-16 units.
-const surrogatePairs = /[\ud800-\udbff][\udc00-\udfff]/g;
-const codePointsIn = (text: string) => text.length - (text.match(surrogatePairs)?.length ?? 0);
+const unitsAt = (text: string, unit: number) => ((text.codePointAt(unit) ?? 0) > 0xffff ? 2 : 1);
+const codePointsIn = (text: string) => {
+  let points = 0;
+  for (let unit = 0; unit < text.length; points++) unit += unitsAt(text, unit);
+  return points;
+};
 
 // messages.text repeats the text of a message's text and thinking parts, in order. A part that is all of it
 // stores nothing, any other names where its text starts, and one that is short or not found keeps its copy.
@@ -29,14 +33,14 @@ const borrowFrom = (text: string) => {
     if (own.length < minBorrowedChars) return part;
     const start = text.indexOf(own, searched);
     if (start === -1) return part;
+    searched = start + own.length;
+    if (start - borrowedTo > own.length) return part;
     const span = {
-      at: at + codePointsIn(text.slice(searched, start)),
+      at: at + codePointsIn(text.slice(borrowedTo, start)),
       length: codePointsIn(own),
     };
-    searched = start + own.length;
-    at = span.at + span.length;
-    if (start - borrowedTo > own.length) return part;
     borrowedTo = searched;
+    at = span.at + span.length;
     return { ...rest, ...span };
   };
 };
@@ -81,7 +85,7 @@ export const partTextOf = (body: string | null) => {
   let point = 0;
   let unit = 0;
   const offset = (end: number) => {
-    for (; point < end; point++) unit += (text.codePointAt(unit) ?? 0) > 0xffff ? 2 : 1;
+    for (; point < end; point++) unit += unitsAt(text, unit);
     return unit;
   };
   return (part: Extract<StoredPart, { type: TextPart["type"] }>): string => {

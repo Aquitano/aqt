@@ -366,7 +366,12 @@ test("text behind a larger tool output keeps its copy, so reads do not fetch the
       const result: MessagePart = { type: "tool_result", toolKey: "unknown", output };
       const partsOf: Record<string, ReadonlyArray<MessagePart>> = {
         note: [result, { type: "text", text: note }],
-        answer: [result, { type: "text", text: note }, { type: "text", text: answer }],
+        answer: [
+          result,
+          { type: "text", text: note },
+          { type: "text", text: answer },
+          { type: "text", text: note },
+        ],
       };
       yield* db.insert(conversations).values({
         id,
@@ -390,7 +395,7 @@ test("text behind a larger tool output keeps its copy, so reads do not fetch the
       );
 
       const rows = yield* db.select(messageContent).from(messages).orderBy(messages.seq);
-      expect(rows.map((row) => row.body)).toEqual([null, [output, note, answer].join("\n")]);
+      expect(rows.map((row) => row.body)).toEqual([null, [output, note, answer, note].join("\n")]);
       expect(JSON.stringify(rows[1]?.parts)).not.toContain("repeats");
       const page = yield* getMessages(id, undefined, 10);
       expect(page.items.map((item) => item.parts)).toEqual(Object.values(partsOf));
