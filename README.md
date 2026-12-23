@@ -91,9 +91,11 @@ so Bun collects every other test, and its `test` script runs both runners.
 Dependabot covers Bun, Go modules, Dockerfiles, Compose images and GitHub Actions.
 Tooling updates are separate from application dependencies. Check catalog entries with
 `bun outdated` after each update and keep related Effect packages on one version.
-Dependabot skips `vite-plus` and its `vite` alias because they move together: set both
-root catalog entries to the same version (`vite` is
-`npm:@voidzero-dev/vite-plus-core@<version>`) and run `bun install`.
+Dependabot skips `vite-plus` and its `vite` alias because they move together: set `vite-plus`
+in the root catalog, set `vite` to what `npm view vite-plus@<version> dependencies.vite`
+prints, and run `bun install`. It also skips the root `overrides`. Keep
+`@effect/platform-node-shared` and `@tanstack/query-core` on the versions that
+`@effect/platform-bun` and `@tanstack/react-query` depend on.
 The weekly `swift-dependencies` workflow checks version-tagged Swift dependencies
 in XcodeGen `project.yml` files. It skips dependencies pinned to audited Git revisions,
 which require manual review. Dependabot does not read XcodeGen manifests.
