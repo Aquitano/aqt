@@ -178,7 +178,7 @@ turnstash_compose up -d --wait --wait-timeout 300
 
 Totals are incomplete until the worker finishes. See the [main README](../README.md#server) for what reprocessing keeps.
 
-Once `dirty_conversations` is empty, return the space freed by trimmed records and rebuilt conversations to the file system. The same applies after the first start on a version that seals idle conversations: the first hourly run seals everything that is idle and then logs `sealed idle conversations`, after which the vacuum pays off. `VACUUM FULL` rewrites each table and its indexes, including the search index, and locks the table while it runs. It needs free space for a full copy of the largest table and its indexes:
+Once `dirty_conversations` is empty, return the space freed by trimmed records and rebuilt conversations to the file system. The same applies after the first start on a version that seals idle conversations: the first hourly run seals everything that is idle and then logs `sealed idle conversations`, after which the vacuum pays off. `VACUUM FULL` rewrites each table and its indexes, including the search index, and locks the table while it runs. It needs free space for a full copy of the largest table and its indexes. It also clears each table's visibility map, and without one Postgres reads table rows for counts that an index could answer. A plain `VACUUM (ANALYZE)` rebuilds the maps and can run while the server is up:
 
 ```sh
 turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM dirty_conversations"'
@@ -187,6 +187,7 @@ df -h
 turnstash_compose stop server
 turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "VACUUM FULL source_records, messages, tool_executions"'
 turnstash_compose up -d --wait --wait-timeout 300
+turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "VACUUM (ANALYZE)"'
 ```
 
 ## Restore

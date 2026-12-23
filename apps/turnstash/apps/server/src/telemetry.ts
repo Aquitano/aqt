@@ -1,6 +1,6 @@
 import { providerIds } from "@aqt/turnstash-core";
 import { sql } from "drizzle-orm";
-import { Cause, Config, Effect, Layer, Metric, Schedule } from "effect";
+import { Cause, Config, type Duration, Effect, Layer, Metric, Schedule } from "effect";
 import { Otlp, OtlpSerialization } from "effect/observability";
 
 import { serverVersion } from "./config.ts";
@@ -42,10 +42,10 @@ export const workerItems = Metric.counter("turnstash.worker.items", {
 const queueDepth = Metric.gauge("turnstash.queue.depth", {
   description: "Dirty conversations waiting for the worker, by state (due or backoff)",
 });
-const archiveRows = Metric.gauge("turnstash.archive.rows", {
+export const archiveRows = Metric.gauge("turnstash.archive.rows", {
   description: "Rows in the archive, by table",
 });
-const unpricedRequests = Metric.gauge("turnstash.requests.unpriced", {
+export const unpricedRequests = Metric.gauge("turnstash.requests.unpriced", {
   description: "Requests without an active valuation",
 });
 const machineSyncAge = Metric.gauge("turnstash.machine.sync_age", {
@@ -55,40 +55,23 @@ const costUsd = Metric.gauge("turnstash.cost.usd", {
   description: "API-equivalent cost so far in the current UTC day or month, by provider and period",
 });
 
-interface Totals extends Record<string, unknown> {
+interface Queue extends Record<string, unknown> {
   readonly due: string;
   readonly backoff: string;
-  readonly unpriced: string;
-  readonly conversations: string;
-  readonly messages: string;
-  readonly requests: string;
-  readonly valuations: string;
 }
 
-const sampleGauges = Effect.fn("Telemetry.sampleGauges")(function* () {
+const sampleQueue = Effect.fn("Telemetry.sampleQueue")(function* () {
   const db = yield* Db;
-  const [totals] = yield* db.execute<Totals>(
+  const [queue] = yield* db.execute<Queue>(
     sql`select
-      (select count(*) from dirty_conversations where marked_at <= now()) as due,
-      (select count(*) from dirty_conversations where marked_at > now() and attempts > 0) as backoff,
-      (select count(*) from model_requests r where not exists (
-        select 1 from valuations v where v.request_id = r.id and v.active)) as unpriced,
-      (select count(*) from conversations) as conversations,
-      (select count(*) from messages) as messages,
-      (select count(*) from model_requests) as requests,
-      (select count(*) from valuations) as valuations`,
+      count(*) filter (where marked_at <= now()) as due,
+      count(*) filter (where marked_at > now() and attempts > 0) as backoff
+    from dirty_conversations`,
     "objects",
   );
-  if (totals !== undefined) {
-    yield* Metric.update(Metric.withAttributes(queueDepth, { state: "due" }), Number(totals.due));
-    yield* Metric.update(
-      Metric.withAttributes(queueDepth, { state: "backoff" }),
-      Number(totals.backoff),
-    );
-    yield* Metric.update(unpricedRequests, Number(totals.unpriced));
-    for (const table of ["conversations", "messages", "requests", "valuations"] as const)
-      yield* Metric.update(Metric.withAttributes(archiveRows, { table }), Number(totals[table]));
-  }
+  if (queue !== undefined)
+    for (const state of ["due", "backoff"] as const)
+      yield* Metric.update(Metric.withAttributes(queueDepth, { state }), Number(queue[state]));
   const machines = yield* db.execute<{ name: string; age: string | null }>(
     sql`select name, extract(epoch from now() - last_seen_at)::bigint as age from machines`,
     "objects",
@@ -99,6 +82,35 @@ const sampleGauges = Effect.fn("Telemetry.sampleGauges")(function* () {
         Metric.withAttributes(machineSyncAge, { machine: machine.name }),
         Number(machine.age),
       );
+});
+
+interface Totals extends Record<string, unknown> {
+  readonly unpriced: string;
+  readonly conversations: string;
+  readonly messages: string;
+  readonly requests: string;
+  readonly valuations: string;
+}
+
+// Normalization updates these counts in the same transaction as the messages and requests.
+export const sampleArchive = Effect.fn("Telemetry.sampleArchive")(function* () {
+  const db = yield* Db;
+  const [totals] = yield* db.execute<Totals>(
+    sql`select
+      (select count(*) from model_requests r where not exists (
+        select 1 from valuations v where v.request_id = r.id and v.active)) as unpriced,
+      (select count(*) from valuations) as valuations,
+      count(*) as conversations,
+      coalesce(sum(message_count), 0) as messages,
+      coalesce(sum(request_count), 0) as requests
+    from conversations`,
+    "objects",
+  );
+  if (totals !== undefined) {
+    yield* Metric.update(unpricedRequests, Number(totals.unpriced));
+    for (const table of ["conversations", "messages", "requests", "valuations"] as const)
+      yield* Metric.update(Metric.withAttributes(archiveRows, { table }), Number(totals[table]));
+  }
   const costs = yield* db.execute<{ provider: string; today: string; month: string }>(
     sql`select r.provider,
         coalesce(sum(v.cost_usd) filter (where r.requested_at >= date_trunc('day', now() at time zone 'UTC') at time zone 'UTC'), 0) as today,
@@ -123,18 +135,23 @@ const sampleGauges = Effect.fn("Telemetry.sampleGauges")(function* () {
   }
 });
 
-// The gauges cost a few counting queries, so they are sampled only when metrics are exported at all.
+const repeatSample = <E, R>(sample: Effect.Effect<void, E, R>, every: Duration.Input) =>
+  sample.pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterrupts(cause),
+      (cause) => Effect.logWarning("metric sampling failed", failureSummary(cause)),
+    ),
+    Effect.repeat(Schedule.spaced(every)),
+    Effect.forkScoped,
+  );
+
+// The gauges are sampled only when metrics are exported at all. The archive gauges read every request and
+// valuation, which on a host short of memory comes from disk, so they run far less often than the queue.
 export const GaugeSamplerLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const exporters = yield* Config.String("OTEL_METRICS_EXPORTER").pipe(Config.withDefault(""));
     if (!exporters.toLowerCase().includes("otlp")) return;
-    yield* sampleGauges().pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterrupts(cause),
-        (cause) => Effect.logWarning("metric sampling failed", failureSummary(cause)),
-      ),
-      Effect.repeat(Schedule.spaced("1 minute")),
-      Effect.forkScoped,
-    );
+    yield* repeatSample(sampleQueue(), "1 minute");
+    yield* repeatSample(sampleArchive(), "15 minutes");
   }),
 );
