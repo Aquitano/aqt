@@ -34,7 +34,7 @@ q bun bench/run.ts --root /tmp/claude-1001/turnstash-bench-small --runs 3
 
 ## What a run does
 
-1. Starts `turnstash-bench-db` from the deployment's pinned ParadeDB image with `shared_buffers=256MB` and a 1 GB `/dev/shm`, on port 55491.
+1. Starts `turnstash-bench-db` from the deployment's pinned ParadeDB image with `shared_buffers=64MB` and a 1 GB `/dev/shm`, on port 55491.
 2. Starts the server from source on port 4391 with production worker settings and the LiteLLM refresh off.
 3. Enrolls the agent from source. The agent gets a fake `HOME` holding only the generated trees, so no real transcripts, Claude state file or T3 Code database reach the run.
 4. First sync, then waits until `dirty_conversations` is empty and every request has an active valuation. It checks the archive's record, conversation and request counts against the manifest, records autovacuum state and runs `VACUUM (ANALYZE)`. Production tables have been vacuumed many times, and reading straight after a bulk load measures stale statistics and heap fetches instead.
@@ -56,4 +56,4 @@ Peak RSS per phase comes from `VmHWM` after resetting it through `/proc/<pid>/cl
 
 `baseline/summary.md` is the default-scale run on 2026-12-07, with the product code at `4ea085a1`. Its full results, analyzed plans and CPU profile rankings are attached to the pull request that added this benchmark rather than kept here.
 
-Compare a later run against the baseline by plan shape, buffers, and calls and rows per statement first, because those do not depend on the machine. Timings and RSS moved a lot between three full runs on this shared devbox, with load averages of 8 to 16: `/api/stats` for all time took 2487, 1765 and 1410 ms at p50, and server peak RSS during the first sync was 787, 533 and 575 MB. Treat a timing change as real only when it is well outside that spread.
+Compare a later run against the baseline by plan shape, buffers, and calls and rows per statement first, because those do not depend on the machine. The baseline ran with `shared_buffers=256MB` and later runs use 64 MB, so more of their buffers count as `shared read` instead of `shared hit`. Timings and RSS moved a lot between three full runs on this shared devbox, with load averages of 8 to 16: `/api/stats` for all time took 2487, 1765 and 1410 ms at p50, and server peak RSS during the first sync was 787, 533 and 575 MB. Treat a timing change as real only when it is well outside that spread.

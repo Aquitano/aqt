@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/main.ts",
+    "build": "bun build src/main.ts --target bun --outdir dist/server",
     "start": "bun src/main.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",

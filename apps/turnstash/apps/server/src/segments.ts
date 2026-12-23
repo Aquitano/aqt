@@ -17,8 +17,9 @@ const decompress = promisify(zstdDecompress);
 // written once and read rarely can afford. Higher levels gain under 2% more.
 const compression = { params: { [constants.ZSTD_c_compressionLevel]: 9 } };
 
-// A long session is split so that one segment is unpacked at a time.
-const segmentChars = 32 * 1024 * 1024;
+// A long session is split so that one segment is unpacked at a time. Packing holds a segment in memory several
+// times over, and segments four times as long would only save about 2% of their space.
+const segmentChars = 8 * 1024 * 1024;
 
 export type SegmentEntry = readonly [recordId: number, payload: string];
 

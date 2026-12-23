@@ -17,5 +17,7 @@ COPY . .
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile --production --filter @aqt/turnstash-server
 COPY --from=web /app/apps/turnstash/apps/web/dist ./apps/turnstash/apps/web/dist
+# One bundled file idles at about two thirds of the memory that loading every module from source takes.
+RUN bun run --cwd apps/turnstash/apps/server build
 EXPOSE 4320
-CMD ["bun", "apps/turnstash/apps/server/src/main.ts"]
+CMD ["bun", "apps/turnstash/apps/server/dist/server/main.js"]

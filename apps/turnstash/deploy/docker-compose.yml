@@ -1,8 +1,9 @@
 services:
   db:
     image: paradedb/paradedb:v0.27.1-pg17@sha256:8e5483653e2af1b904428dd025e4ac9564c01a4e10d3af196e73537f8cb94c3f
-    # The image sizes shared_buffers to 25% of the host's RAM; a personal archive needs far less.
-    command: ["postgres", "-c", "shared_buffers=256MB"]
+    # The image sizes shared_buffers to 25% of the host's RAM. Pages that do not fit here still come from the
+    # host's page cache, which it can take back, so a personal archive reads as fast with far less.
+    command: ["postgres", "-c", "shared_buffers=64MB"]
     # Parallel hash joins allocate in /dev/shm; Docker's 64 MB default fails dashboard queries with SQLSTATE 53100.
     shm_size: 1g
     restart: unless-stopped
