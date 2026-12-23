@@ -63,7 +63,7 @@ const contextWindow = (count: number) => {
     ) nearby
     cross join lateral (
       select string_agg(case part->>'type'
-        when 'text' then coalesce(part->>'text', nearby.text)
+        when 'text' then coalesce(part->>'text', substr(nearby.text, (part->>'at')::int + 1, (part->>'length')::int), nearby.text)
         when 'thinking' then '[thinking]'
         when 'tool_call' then part->>'name'
         when 'tool_result' then '[tool result]'
