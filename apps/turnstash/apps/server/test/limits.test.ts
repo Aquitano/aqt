@@ -85,14 +85,7 @@ const seedConversation = Effect.fn("test.seedConversation")(function* (
       requestId: row.id,
       catalogVersion: catalog ?? "",
       costUsd: (requests[index]?.costUsd ?? 0).toFixed(10),
-      breakdown: {
-        inputUsd: 0,
-        outputUsd: 0,
-        cacheWriteUsd: requests[index]?.cacheWriteUsd ?? 0,
-        cacheWrite1hUsd: 0,
-        cacheReadUsd: 0,
-        multiplier: 1,
-      },
+      cacheWriteUsd: (requests[index]?.cacheWriteUsd ?? 0).toFixed(10),
       active: true,
     })),
   );
