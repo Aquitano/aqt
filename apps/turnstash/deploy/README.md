@@ -164,6 +164,8 @@ turnstash_compose ps
 
 Check the dashboard and run an agent sync. Migrations can change the database irreversibly. Reverting only the server image is not a safe rollback after a migration. To roll back, set `SERVER_IMAGE` back to the previous image and restore the pre-upgrade dump. Starting a newer image on the restored dump would migrate it again.
 
+Stop older servers before the upgrade. They can change conversations and prices without updating the new usage summaries. If an older server wrote to the upgraded database, stop it and [reprocess the archive](#reprocess-the-archive). Wait for the worker to finish before relying on the totals.
+
 ## Reprocess the archive
 
 After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into the `blobs` table, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.

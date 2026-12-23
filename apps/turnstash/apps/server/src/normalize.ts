@@ -46,6 +46,7 @@ import { Normalizers } from "./registry.ts";
 import { scrubJson, scrubOptional, scrubText } from "./scrub.ts";
 import { payloadsOf } from "./segments.ts";
 import { normalizeFailures } from "./telemetry.ts";
+import { refreshMessageCounts, refreshUsage } from "./usage.ts";
 import { activeCatalog } from "./valuation.ts";
 
 const homePrefix = /^(?:[a-z]:)?\/?(?:users|home)\/[^/]+\//i;
@@ -515,6 +516,8 @@ const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   yield* replaceRequests(conversationId, provider, normalized);
   yield* replaceTurns(conversationId, normalized, analysis);
   yield* replaceLimits(conversationId, provider, normalized);
+  yield* refreshUsage([conversationId]);
+  yield* refreshMessageCounts([conversationId]);
   return conversationId;
 });
 
