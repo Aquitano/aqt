@@ -416,7 +416,7 @@ test("a rate limit error becomes a limit hit that names its window", () => {
 test("a fork shows the history it copied but counts only its own requests and limits", () => {
   const original = "22222222-2222-4222-8222-222222222222";
   const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
-  const assistant = (id: string, second: number, extra: Schema.JsonObject) =>
+  const assistant = (id: string, second: number, extra: Record<string, Schema.Json>) =>
     JSON.stringify({
       type: "assistant",
       uuid: id,
