@@ -46,6 +46,8 @@ reads this file to tell upstream changes from local ones.
   from `bun:test`. The dotfiles skill carries the same change.
 - `shared/dictionary-types.ts` reads the first intersection member through destructuring, so the
   plugin type-checks under the root `tsconfig.json` and its `noUncheckedIndexedAccess`.
+- `effect/shared/tagged-values.ts` accepts method properties in `propertyName`, which Oxlint 1.98 types
+  separately from other object properties.
 - Turnstash's copy also had `no-array-filter-map` and `no-reduce-accumulator-copy`. They were
   dropped when Turnstash moved in.
 

@@ -320,6 +320,7 @@ export const tombstonesSince = Effect.fn("Ingest.tombstonesSince")(function* (
   since: string | undefined,
 ) {
   const db = yield* Db;
+  // Replay the cursor millisecond so a deletion committed after the previous read is not lost.
   const rows = yield* db
     .select({
       provider: tombstones.provider,
@@ -327,7 +328,6 @@ export const tombstonesSince = Effect.fn("Ingest.tombstonesSince")(function* (
       deletedAt: tombstones.deletedAt,
     })
     .from(tombstones)
-    // Replay the cursor millisecond so a deletion committed after the previous read is not lost.
     .where(since === undefined ? undefined : sql`${tombstones.deletedAt} >= ${since}::timestamptz`);
   return rows.map((row): Tombstone => ({
     provider: row.provider,

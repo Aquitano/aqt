@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       db:
-        image: paradedb/paradedb:v0.26.4-pg17@sha256:533732a54d011c4e9c239cba2d4555c9e2ae5a3f51bcbcfd09252848e4815423
+        image: paradedb/paradedb:v0.28.3-pg17@sha256:a3f9439c429067e77321fd6c541b8a024763389ce5677ee5c4c26a98d1bd7159
         env:
           POSTGRES_USER: turnstash
           POSTGRES_PASSWORD: turnstash

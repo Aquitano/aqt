@@ -204,8 +204,8 @@ export async function markFailed(
 
 export async function pendingCounts(): Promise<{ events: number; captures: number }> {
   const [events, captures] = await Promise.all([
-    settle((await objectStore("events", "readonly")).count()),
-    settle((await objectStore("captures", "readonly")).count()),
+    objectStore("events", "readonly").then((store) => settle(store.count())),
+    objectStore("captures", "readonly").then((store) => settle(store.count())),
   ]);
   return { events, captures };
 }
