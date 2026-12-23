@@ -20,20 +20,20 @@
     "catalog": {
       "dotenv": "^18.0.10",
       "zod": "^4.6.7",
-      "typescript": "^7.0.2",
-      "@types/bun": "^1.4.5",
-      "@types/node": "^26.6.11",
-      "hono": "^4.13.23",
-      "@trpc/server": "^11.32.2",
+      "typescript": "^7.1.2",
+      "@types/bun": "^1.5.0",
+      "@types/node": "^26.6.12",
+      "hono": "^4.13.28",
+      "@trpc/server": "^11.37.2",
       "next-themes": "^0.4.6",
-      "@trpc/client": "^11.32.2",
+      "@trpc/client": "^11.37.2",
       "@types/react-dom": "^19.3.0",
       "react": "^19.3.1",
       "react-dom": "^19.3.1",
-      "lucide-react": "^1.82.0",
-      "effect": "4.1.7",
-      "@effect/platform-bun": "4.1.7",
-      "@effect/sql-pg": "4.1.7",
+      "lucide-react": "^1.95.0",
+      "effect": "4.2.1",
+      "@effect/platform-bun": "4.2.1",
+      "@effect/sql-pg": "4.2.1",
       "vite": "npm:@voidzero-dev/vite-plus-core@1.2.0",
       "vite-plus": "1.2.0"
     }
@@ -50,13 +50,13 @@
   "devDependencies": {
     "@shadcn/lint": "0.2.5",
     "@types/node": "catalog:",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },
   "overrides": {
-    "@effect/platform-node-shared": "4.1.1",
-    "@tanstack/query-core": "5.107.1",
+    "@effect/platform-node-shared": "4.2.1",
+    "@tanstack/query-core": "5.108.9",
     "postcss-selector-parser": "^7.1.6",
     "vite": "catalog:"
   },
