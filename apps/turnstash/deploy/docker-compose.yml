@@ -1,6 +1,6 @@
 services:
   db:
-    image: paradedb/paradedb:v0.27.1-pg17@sha256:8e5483653e2af1b904428dd025e4ac9564c01a4e10d3af196e73537f8cb94c3f
+    image: paradedb/paradedb:v0.28.3-pg17@sha256:a3f9439c429067e77321fd6c541b8a024763389ce5677ee5c4c26a98d1bd7159
     # The image sizes shared_buffers to 25% of the host's RAM. Pages that do not fit here still come from the
     # host's page cache, which it can take back, so a personal archive reads as fast with far less.
     command: ["postgres", "-c", "shared_buffers=64MB"]
