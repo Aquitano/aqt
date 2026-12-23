@@ -1,0 +1,91 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "799677cb-d2a7-4e7b-b967-2026efafd21d",
+  "prevIds": [
+    "a2d6b93b-1fbd-4ded-946f-6a0da2d8e379"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "valuations",
+        "breakdown"
+      ],
+      "writes": [
+        "s|col|public.valuations.breakdown",
+        "n|col|public.valuations.breakdown",
+        "s|col|public.valuations.cache_write_usd",
+        "n|col|public.valuations.cache_write_usd"
+      ],
+      "reads": [
+        "n|tbl|public.valuations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "source_records",
+        "content_hash"
+      ],
+      "writes": [
+        "s|colprop|public.source_records.content_hash.type",
+        "s|colprop|public.source_records.content_hash.default"
+      ],
+      "reads": [
+        "n|tbl|public.source_records",
+        "n|sch|public",
+        "n|col|public.source_records.content_hash"
+      ],
+      "sqlHash": "0bdffb1e883b7827"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "valuations",
+        "cache_write_usd"
+      ],
+      "writes": [
+        "s|colprop|public.valuations.cache_write_usd.type",
+        "s|colprop|public.valuations.cache_write_usd.default"
+      ],
+      "reads": [
+        "n|tbl|public.valuations",
+        "n|sch|public",
+        "n|col|public.valuations.cache_write_usd"
+      ],
+      "sqlHash": "362bc8503c59ce5d"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"valuations\",\"breakdown\"]",
+      "set": {
+        "name": "cache_write_usd"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"source_records\",\"content_hash\"]",
+      "set": {
+        "type": "bytea"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"valuations\",\"cache_write_usd\"]",
+      "set": {
+        "type": "numeric(16,10)"
+      }
+    }
+  ]
+}

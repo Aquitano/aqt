@@ -51,7 +51,7 @@ import { activeValuation, conversationConditions, number, unknownProject } from 
 import { commitsForConversation } from "./git.ts";
 import { messageContent, restoreParts } from "./message-parts.ts";
 import { deleteConversationSegments } from "./segments.ts";
-import { activeCatalog } from "./valuation.ts";
+import { activeCatalog, costBreakdown } from "./valuation.ts";
 
 const costByConversation = (db: Db["Service"], ids: ReadonlyArray<string>) =>
   db
@@ -523,15 +523,17 @@ export const getRequest = Effect.fn("Conversations.request")(function* (id: stri
     provider: conversation.provider,
     conversationKey: conversation.conversationKey,
     conversationTitle: conversation.title,
-    valuations: history.map((valuation) => ({
-      catalogVersion: valuation.catalogVersion,
-      priceKey: valuation.priceKey,
-      costUsd: valuation.costUsd === null ? null : number(valuation.costUsd),
-      unpricedReason: valuation.unpricedReason,
-      breakdown: valuation.breakdown,
-      computedAt: valuation.computedAt.toISOString(),
-      active: valuation.active,
-    })),
+    valuations: yield* Effect.forEach(history, (valuation) =>
+      Effect.map(costBreakdown(row, valuation.catalogVersion), (breakdown) => ({
+        catalogVersion: valuation.catalogVersion,
+        priceKey: valuation.priceKey,
+        costUsd: valuation.costUsd === null ? null : number(valuation.costUsd),
+        unpricedReason: valuation.unpricedReason,
+        breakdown,
+        computedAt: valuation.computedAt.toISOString(),
+        active: valuation.active,
+      })),
+    ),
     priceEntry:
       "kind" in priceEntry ? null : { priceKey: priceEntry.priceKey, ...priceEntry.costs },
     sourceRecord: source[0] ?? null,

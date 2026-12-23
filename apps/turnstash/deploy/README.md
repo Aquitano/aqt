@@ -166,6 +166,8 @@ Check the dashboard and run an agent sync. Migrations can change the database ir
 
 Stop older servers before the upgrade. They can change conversations and prices without updating the new usage summaries. If an older server wrote to the upgraded database, stop it and [reprocess the archive](#reprocess-the-archive). Wait for the worker to finish before relying on the totals.
 
+The version after 0.11.0 stores record hashes as bytes and no longer stores a cost breakdown per request. Its migration rewrites `source_records`, `valuations` and `model_requests`, which also returns the space that sealed records left behind. It needs free disk space for a compact copy of those tables and locks them until it finishes. Older images cannot read the result.
+
 ## Reprocess the archive
 
 After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into the `blobs` table, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.

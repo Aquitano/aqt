@@ -1259,10 +1259,15 @@ test("the request inspector follows rate, alias and unpriced rules", async () =>
         outputPerMillion: 11,
       });
       yield* workOnce();
-      expect((yield* getRequest(request.id)).priceEntry).toMatchObject({
+      const rated = yield* getRequest(request.id);
+      expect(rated.priceEntry).toMatchObject({
         priceKey: `user:${request.modelRaw.toLowerCase()}`,
         inputPerToken: 7e-6,
         outputPerToken: 11e-6,
+      });
+      expect(rated.valuations.find((valuation) => valuation.active)?.breakdown).toMatchObject({
+        inputUsd: expect.closeTo(request.inputTokens * 7e-6, 10),
+        outputUsd: expect.closeTo(request.outputTokens * 11e-6, 10),
       });
 
       yield* upsertRule("inspector-target", {

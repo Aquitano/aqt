@@ -9,7 +9,6 @@ import type {
   TaskCategory,
   UnpricedReason,
 } from "@aqt/turnstash-core";
-import type { CostBreakdown } from "@aqt/turnstash-pricing";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -17,6 +16,7 @@ import {
   boolean,
   bytea,
   check,
+  customType,
   date,
   doublePrecision,
   foreignKey,
@@ -36,6 +36,13 @@ import {
 import type { Schema } from "effect";
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+
+/** A hash that the code handles as lowercase hex and Postgres stores in half the space. */
+const hexBytes = customType<{ data: string; driverData: Uint8Array }>({
+  dataType: () => "bytea",
+  toDriver: (hex) => Buffer.from(hex, "hex"),
+  fromDriver: (bytes) => Buffer.from(bytes).toString("hex"),
+});
 
 export const roleEnum = pgEnum("message_role", ["user", "assistant", "system", "tool"]);
 export const usageBasisEnum = pgEnum("usage_basis", ["reported", "cumulative_delta", "estimated"]);
@@ -109,7 +116,7 @@ export const sourceRecords = pgTable(
       .references(() => sourceStreams.id, { onDelete: "cascade" }),
     provider: text("provider").$type<ProviderId>().notNull(),
     recordKey: text("record_key").notNull(),
-    contentHash: text("content_hash").notNull(),
+    contentHash: hexBytes("content_hash").notNull(),
     // Null once the record is sealed. The row still decides which records exist: a segment entry counts only
     // while its row points at that segment.
     payload: text("payload"),
@@ -341,7 +348,9 @@ export const valuations = pgTable(
     priceKey: text("price_key"),
     costUsd: numeric("cost_usd", { precision: 16, scale: 10 }),
     unpricedReason: text("unpriced_reason").$type<UnpricedReason>(),
-    breakdown: jsonb("breakdown").$type<CostBreakdown>(),
+    // The part of the cost that went into writing the prompt cache. The other parts are priced again when a
+    // request is opened, because the catalog and the token counts determine them.
+    cacheWriteUsd: numeric("cache_write_usd", { precision: 16, scale: 10 }),
     computedAt: timestamptz("computed_at").notNull().defaultNow(),
     active: boolean("active").notNull().default(true),
     pricingVersion: integer("pricing_version").notNull().default(0),

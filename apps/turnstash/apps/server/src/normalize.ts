@@ -335,6 +335,7 @@ const replaceRequests = Effect.fn("Normalize.replaceRequests")(function* (
   conversationId: string,
   provider: ProviderId,
   normalized: NormalizedConversation,
+  analysis: ConversationAnalysis,
 ) {
   const db = yield* Db;
   const catalog = yield* activeCatalog();
@@ -375,6 +376,7 @@ const replaceRequests = Effect.fn("Normalize.replaceRequests")(function* (
             usageBasis: request.usageBasis,
             speed: request.speed ?? null,
             sourceRecordKey: request.sourceRecordKey ?? null,
+            turnIndex: analysis.turnOfRequest.get(request.requestKey) ?? null,
           };
         }),
       )
@@ -390,8 +392,8 @@ const replaceRequests = Effect.fn("Normalize.replaceRequests")(function* (
     yield* db.delete(valuations).where(sql`${valuations.requestId} IN (${uuidValues(changedIds)})`);
 });
 
-// Turn indexes shift whenever messages are re-ordered; they are written apart from the request upsert so a
-// shifted index never invalidates a valuation.
+// Turn indexes shift whenever messages are re-ordered. A new request is inserted with its index, but a stored
+// one gets a shifted index here, apart from the request upsert, so the shift never invalidates a valuation.
 const replaceTurns = Effect.fn("Normalize.replaceTurns")(function* (
   conversationId: string,
   normalized: NormalizedConversation,
@@ -513,7 +515,7 @@ const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   const analysis = analyzeConversation(normalized);
   yield* replaceMessages(conversationId, normalized, analysis);
   yield* replaceToolExecutions(conversationId, normalized);
-  yield* replaceRequests(conversationId, provider, normalized);
+  yield* replaceRequests(conversationId, provider, normalized, analysis);
   yield* replaceTurns(conversationId, normalized, analysis);
   yield* replaceLimits(conversationId, provider, normalized);
   yield* refreshUsage([conversationId]);

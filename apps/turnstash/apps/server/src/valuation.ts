@@ -246,6 +246,29 @@ const regroupAll = Effect.fn("Valuation.regroupAll")(function* (catalog: Catalog
   yield* refreshPrimaryModels([...touched]);
 });
 
+const priceStored = (catalog: Catalog, request: typeof modelRequests.$inferSelect) =>
+  priceRequest(catalog, {
+    modelRaw: request.modelRaw,
+    usage: {
+      inputTokens: request.inputTokens,
+      cacheReadTokens: request.cacheReadTokens,
+      cacheWriteTokens: request.cacheWriteTokens,
+      cacheWrite1hTokens: request.cacheWrite1hTokens,
+      outputTokens: request.outputTokens,
+      reasoningTokens: request.reasoningTokens,
+    },
+    speed: request.speed ?? undefined,
+  });
+
+/** The parts of a stored cost, or null for an unpriced request. */
+export const costBreakdown = Effect.fn("Valuation.costBreakdown")(function* (
+  request: typeof modelRequests.$inferSelect,
+  version: string,
+) {
+  const valuation = priceStored(yield* loadCatalog(version), request);
+  return valuation.kind === "priced" ? valuation.breakdown : null;
+});
+
 const valueRows = Effect.fn("Valuation.valueRows")(function* (
   catalog: Catalog,
   pending: ReadonlyArray<typeof modelRequests.$inferSelect>,
@@ -258,18 +281,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
       })
     : [];
   const rows = pending.map((request) => {
-    const valuation = priceRequest(catalog, {
-      modelRaw: request.modelRaw,
-      usage: {
-        inputTokens: request.inputTokens,
-        cacheReadTokens: request.cacheReadTokens,
-        cacheWriteTokens: request.cacheWriteTokens,
-        cacheWrite1hTokens: request.cacheWrite1hTokens,
-        outputTokens: request.outputTokens,
-        reasoningTokens: request.reasoningTokens,
-      },
-      speed: request.speed ?? undefined,
-    });
+    const valuation = priceStored(catalog, request);
     return valuation.kind === "priced"
       ? {
           requestId: request.id,
@@ -277,7 +289,9 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
           priceKey: valuation.priceKey,
           costUsd: valuation.costUsd.toFixed(10),
           unpricedReason: null,
-          breakdown: valuation.breakdown,
+          cacheWriteUsd: (
+            valuation.breakdown.cacheWriteUsd + valuation.breakdown.cacheWrite1hUsd
+          ).toFixed(10),
           active,
           pricingVersion,
         }
@@ -287,7 +301,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
           priceKey: valuation.priceKey,
           costUsd: null,
           unpricedReason: valuation.reason,
-          breakdown: null,
+          cacheWriteUsd: null,
           active,
           pricingVersion,
         };
@@ -333,7 +347,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
               "costUsd",
               "priceKey",
               "unpricedReason",
-              "breakdown",
+              "cacheWriteUsd",
               "pricingVersion",
             ]),
             computedAt: sql`now()`,
@@ -436,7 +450,7 @@ const carryOverValuations = Effect.fn("Valuation.carryOverValuations")(function*
               priceKey: valuations.priceKey,
               costUsd: valuations.costUsd,
               unpricedReason: valuations.unpricedReason,
-              breakdown: valuations.breakdown,
+              cacheWriteUsd: valuations.cacheWriteUsd,
               computedAt: valuations.computedAt,
               active: sql<boolean>`false`.as("active"),
               pricingVersion: valuations.pricingVersion,

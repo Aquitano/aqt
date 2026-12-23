@@ -121,7 +121,7 @@ const seed = Effect.gen(function* () {
     streamRef: stream.id,
     provider: "pi",
     recordKey: "record",
-    contentHash: "hash",
+    contentHash: sha256Hex("hash"),
     payload: "already archived fixture",
     observedAt: new Date(at),
     conversationKey,

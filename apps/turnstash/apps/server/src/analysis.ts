@@ -84,7 +84,7 @@ const cacheBreakRows = (filter: StatsFilter) => {
       CASE WHEN o.requested_at - o.previous_at <= interval '5 minutes' THEN true
         WHEN o.requested_at - o.previous_at > interval '60 minutes' THEN false
         ELSE extract(epoch FROM o.requested_at - o.previous_at) / 60 <= o.previous_lifetime END AS within_lifetime,
-      coalesce((${valuations.breakdown} ->> 'cacheWriteUsd')::numeric, 0) + coalesce((${valuations.breakdown} ->> 'cacheWrite1hUsd')::numeric, 0) AS rewrite_cost
+      coalesce(${valuations.cacheWriteUsd}, 0) AS rewrite_cost
     FROM ordered AS o
     JOIN ${conversations} ON ${conversations.id} = o.conversation_id
     LEFT JOIN ${valuations} ON ${valuations.requestId} = o.id AND ${valuations.active}
