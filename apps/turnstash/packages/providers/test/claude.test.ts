@@ -438,8 +438,10 @@ test("a fork shows the history it copied but counts only its own requests and li
     [
       assistant("copied", 1, { forkedFrom }),
       assistant("copied-limit", 2, { ...limit, forkedFrom }),
-      assistant("own", 3, {}),
-      assistant("own-limit", 4, limit),
+      assistant("copied-by-flag", 3, { requestSessionId: original }),
+      assistant("own", 4, {}),
+      assistant("own-named", 5, { requestSessionId: session }),
+      assistant("own-limit", 6, limit),
     ].join("\n"),
     "2026-12-01T12:00:00.000Z",
   );
@@ -447,12 +449,14 @@ test("a fork shows the history it copied but counts only its own requests and li
   expect(conversation?.messages.map((message) => message.messageKey)).toEqual([
     "copied",
     "copied-limit",
+    "copied-by-flag",
     "own",
+    "own-named",
     "own-limit",
   ]);
-  expect(conversation?.requests.map((request) => request.requestKey)).toEqual(["own"]);
+  expect(conversation?.requests.map((request) => request.requestKey)).toEqual(["own", "own-named"]);
   expect(conversation?.limitHits?.map((hit) => hit.occurredAt)).toEqual([
-    "2026-12-01T09:00:04.000Z",
+    "2026-12-01T09:00:06.000Z",
   ]);
 });
 

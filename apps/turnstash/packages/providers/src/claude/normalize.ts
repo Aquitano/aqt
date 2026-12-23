@@ -298,7 +298,11 @@ const normalize = (
       const message = asObject(record["message"]);
       if (message === undefined) continue;
       // A fork starts with a copy of the original session, which already counts its own requests and limits.
-      const copied = record["forkedFrom"] !== undefined;
+      // /branch marks the copies with forkedFrom, --fork-session only names the session that made each request.
+      const requestedBy = asString(record["requestSessionId"]);
+      const copied =
+        record["forkedFrom"] !== undefined ||
+        (requestedBy !== undefined && requestedBy !== conversationKey);
       if (!copied && record["isApiErrorMessage"] === true && record["error"] === "rate_limit") {
         const text = textOfContent(message["content"]) ?? "Usage limit reached";
         const windowMinutes = limitWindowOf(text);
