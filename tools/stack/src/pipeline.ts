@@ -117,7 +117,7 @@ export async function scaffold(
     );
     await shell.spawn("bun", ["install"], { cwd: workspaceRoot });
     const dependencies = ["arktype", "@t3-oss/env-nextjs"];
-    if (config.hono) dependencies.push("hono", "@hono/standard-validator");
+    if (config.hono) dependencies.push("hono", "@hono/standard-validator", "@hono/vercel");
     await shell.install(dependencies, { cwd: projectPath });
     if (config.testing) {
       await shell.install(
