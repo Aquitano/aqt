@@ -260,12 +260,13 @@ const priceStored = (catalog: Catalog, request: typeof modelRequests.$inferSelec
     speed: request.speed ?? undefined,
   });
 
-/** The parts of a stored cost, or null for an unpriced request. */
+/** The parts of a stored cost, or null when it is unpriced or waits to be repriced by newer pricing code. */
 export const costBreakdown = Effect.fn("Valuation.costBreakdown")(function* (
   request: typeof modelRequests.$inferSelect,
-  version: string,
+  stored: Pick<typeof valuations.$inferSelect, "catalogVersion" | "pricingVersion">,
 ) {
-  const valuation = priceStored(yield* loadCatalog(version), request);
+  if (stored.pricingVersion !== pricingVersion) return null;
+  const valuation = priceStored(yield* loadCatalog(stored.catalogVersion), request);
   return valuation.kind === "priced" ? valuation.breakdown : null;
 });
 

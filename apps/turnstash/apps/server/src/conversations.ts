@@ -524,7 +524,7 @@ export const getRequest = Effect.fn("Conversations.request")(function* (id: stri
     conversationKey: conversation.conversationKey,
     conversationTitle: conversation.title,
     valuations: yield* Effect.forEach(history, (valuation) =>
-      Effect.map(costBreakdown(row, valuation.catalogVersion), (breakdown) => ({
+      Effect.map(costBreakdown(row, valuation), (breakdown) => ({
         catalogVersion: valuation.catalogVersion,
         priceKey: valuation.priceKey,
         costUsd: valuation.costUsd === null ? null : number(valuation.costUsd),
@@ -538,7 +538,7 @@ export const getRequest = Effect.fn("Conversations.request")(function* (id: stri
       "kind" in priceEntry ? null : { priceKey: priceEntry.priceKey, ...priceEntry.costs },
     sourceRecord: source[0] ?? null,
   } satisfies RequestDetail;
-});
+}, inReadSnapshot);
 
 export const deleteConversation = Effect.fn("Conversations.delete")(function* (id: string) {
   const db = yield* Db;
