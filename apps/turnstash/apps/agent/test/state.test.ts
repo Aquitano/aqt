@@ -183,6 +183,29 @@ test("JSONL prefix hashes migrate with old state and survive reopening", () =>
     ).toEqual(checkpoint);
   }));
 
+test("an earlier agent's record hashes move to the smaller table and stay known", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "state.db");
+    const sent = record("0", "sent by an earlier agent");
+    const legacy = new Database(path);
+    legacy.exec(`CREATE TABLE streams (provider TEXT NOT NULL, stream_id TEXT NOT NULL, byte_offset INTEGER NOT NULL DEFAULT 0, last_scanned_at TEXT NOT NULL, PRIMARY KEY (provider, stream_id));
+      CREATE TABLE records (provider TEXT NOT NULL, stream_id TEXT NOT NULL, record_key TEXT NOT NULL, content_hash TEXT NOT NULL, PRIMARY KEY (provider, stream_id, record_key))`);
+    legacy.query("INSERT INTO streams VALUES ('claude', ?, 10, ?)").run(streamId, now);
+    legacy
+      .query("INSERT INTO records VALUES ('claude', ?, ?, ?)")
+      .run(streamId, sent.recordKey, sent.contentHash);
+    legacy.close();
+    const known = Effect.flatMap(AgentState.Service, (state) =>
+      state.knownHashes("claude", streamId, [sent.recordKey, RecordKey.make("10")]),
+    );
+    const expected = new Map([[sent.recordKey, sent.contentHash]]);
+    expect(await runState(path, known)).toEqual(expected);
+    expect(await runState(path, known)).toEqual(expected);
+    const db = new Database(path);
+    expect(db.query("SELECT name FROM sqlite_master WHERE name = 'records'").all()).toEqual([]);
+    db.close();
+  }));
+
 test("lines an earlier agent skipped as too large are read again exactly once", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "state.db");

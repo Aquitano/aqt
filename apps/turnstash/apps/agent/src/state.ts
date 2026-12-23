@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+
 import {
   encodedJsonBytes,
   IngestBatchMetadata,
@@ -13,21 +15,25 @@ import { type ExtractionLimits, extractionLimits, type SkippedRecord } from "./e
 import { outboxRecord } from "./payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "./sqlite.ts";
 
-const schema = `
-CREATE TABLE IF NOT EXISTS streams (
+const streamColumns = `
+  id INTEGER PRIMARY KEY,
   provider TEXT NOT NULL,
   stream_id TEXT NOT NULL,
   byte_offset INTEGER NOT NULL DEFAULT 0,
   last_scanned_at TEXT NOT NULL,
-  PRIMARY KEY (provider, stream_id)
-);
-CREATE TABLE IF NOT EXISTS records (
-  provider TEXT NOT NULL,
-  stream_id TEXT NOT NULL,
+  fingerprint TEXT,
+  prefix_hash TEXT,
+  UNIQUE (provider, stream_id)
+`;
+
+const schema = `
+CREATE TABLE IF NOT EXISTS streams (${streamColumns});
+CREATE TABLE IF NOT EXISTS record_hashes (
+  stream INTEGER NOT NULL,
   record_key TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  PRIMARY KEY (provider, stream_id, record_key)
-);
+  content_hash BLOB NOT NULL,
+  PRIMARY KEY (stream, record_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   provider TEXT NOT NULL,
@@ -121,6 +127,42 @@ export class BatchEnvelopeTooLarge extends Schema.TaggedError<BatchEnvelopeTooLa
   },
 ) {}
 
+const columnsOf = (db: Database, table: string) =>
+  db
+    .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+    .all()
+    .map((row) => row.name);
+
+// Earlier agents kept every record's hash as text under the full path of its stream, in the table and again in
+// its index. A record now names its stream by number, which takes about an eighth of the space.
+const moveRecordHashes = (db: Database) => {
+  const moved = db
+    .transaction(() => {
+      if (!columnsOf(db, "streams").includes("id")) {
+        const kept = "provider, stream_id, byte_offset, last_scanned_at, fingerprint, prefix_hash";
+        db.exec(`CREATE TABLE numbered_streams (${streamColumns})`);
+        db.exec(`INSERT INTO numbered_streams (${kept}) SELECT ${kept} FROM streams`);
+        db.exec("DROP TABLE streams");
+        db.exec("ALTER TABLE numbered_streams RENAME TO streams");
+      }
+      if (columnsOf(db, "records").length === 0) return false;
+      const move = db.query(
+        "INSERT OR REPLACE INTO record_hashes (stream, record_key, content_hash) VALUES (?, ?, ?)",
+      );
+      const hashes = db.query<{ id: number; record_key: string; content_hash: string }, []>(
+        "SELECT id, record_key, content_hash FROM records JOIN streams USING (provider, stream_id)",
+      );
+      for (const row of hashes.iterate())
+        move.run(row.id, row.record_key, Buffer.from(row.content_hash, "hex"));
+      db.exec("DROP TABLE records");
+      db.exec("PRAGMA incremental_vacuum");
+      return true;
+    })
+    .immediate();
+  // The SQLite that Bun uses on macOS keeps the log after closing, at the size of the whole conversion.
+  if (moved) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+};
+
 const incrementalAutoVacuum = 2;
 
 const make = Effect.fn("AgentState.make")(function* (path: string) {
@@ -130,13 +172,10 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(schema);
     for (const { table, column, definition } of addedColumns) {
-      const existing = db
-        .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
-        .all()
-        .map((row) => row.name);
-      if (!existing.includes(column))
+      if (!columnsOf(db, table).includes(column))
         db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
+    moveRecordHashes(db);
     // Earlier agents skipped every line over the send limit and moved their checkpoints past it. Most of
     // those lines now fit without their inline images, so their streams are read again once; records
     // already sent are recognised by hash and not sent again.
@@ -223,7 +262,8 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       return yield* sqliteOperation("knownHashes", path, () => {
         const rows = db
           .query<{ record_key: string; content_hash: string }, [string, string, string]>(
-            `SELECT record_key, content_hash FROM records WHERE provider = ? AND stream_id = ?
+            `SELECT record_key, lower(hex(content_hash)) AS content_hash FROM record_hashes
+             WHERE stream = (SELECT id FROM streams WHERE provider = ? AND stream_id = ?)
              AND record_key IN (SELECT value FROM json_each(?))`,
           )
           .all(provider, streamId, JSON.stringify(recordKeys));
@@ -247,13 +287,17 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
         );
       }
       return yield* sqliteOperation("commitScan", path, () => {
-        const upsertStream = db.query(
+        const upsertStream = db.query<
+          { id: number },
+          [string, string, number, string, string | null]
+        >(
           `INSERT INTO streams (provider, stream_id, byte_offset, last_scanned_at, prefix_hash) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(provider, stream_id) DO UPDATE SET byte_offset = excluded.byte_offset, last_scanned_at = excluded.last_scanned_at, prefix_hash = excluded.prefix_hash`,
+           ON CONFLICT(provider, stream_id) DO UPDATE SET byte_offset = excluded.byte_offset, last_scanned_at = excluded.last_scanned_at, prefix_hash = excluded.prefix_hash
+           RETURNING id`,
         );
         const upsertRecord = db.query(
-          `INSERT INTO records (provider, stream_id, record_key, content_hash) VALUES (?, ?, ?, ?)
-           ON CONFLICT(provider, stream_id, record_key) DO UPDATE SET content_hash = excluded.content_hash`,
+          `INSERT INTO record_hashes (stream, record_key, content_hash) VALUES (?, ?, ?)
+           ON CONFLICT(stream, record_key) DO UPDATE SET content_hash = excluded.content_hash`,
         );
         // Only the newest version of a record is worth sending. With two batches in flight, an
         // older version queued behind a newer one could otherwise reach the server last.
@@ -272,17 +316,18 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
           "DELETE FROM skipped_records WHERE provider = ? AND stream_id = ? AND record_key = ?",
         );
         db.transaction(() => {
-          upsertStream.run(
+          const stream = upsertStream.get(
             provider,
             streamId,
             checkpoint.byteOffset,
             scannedAt,
             checkpoint.prefixHash ?? null,
           );
+          if (stream === null) throw new Error("stream upsert returned no row");
           for (const record of skipped)
             skip.run(provider, streamId, record.recordKey, record.bytes);
           for (const record of changed) {
-            upsertRecord.run(provider, streamId, record.recordKey, record.contentHash);
+            upsertRecord.run(stream.id, record.recordKey, Buffer.from(record.contentHash, "hex"));
             unskip.run(provider, streamId, record.recordKey);
             supersede.run(provider, streamId, record.recordKey);
             enqueue.run(
