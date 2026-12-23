@@ -413,6 +413,53 @@ test("a rate limit error becomes a limit hit that names its window", () => {
   ]);
 });
 
+test("a fork shows the history it copied but counts only its own requests and limits", () => {
+  const original = "22222222-2222-4222-8222-222222222222";
+  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
+  const assistant = (id: string, second: number, extra: Record<string, Schema.Json>) =>
+    JSON.stringify({
+      type: "assistant",
+      uuid: id,
+      sessionId: session,
+      timestamp: `2026-12-01T09:00:0${second}.000Z`,
+      message: {
+        id,
+        model: "claude-opus-5-6",
+        role: "assistant",
+        content: [{ type: "text", text: id }],
+        usage: { input_tokens: 4, output_tokens: 30 },
+      },
+      ...extra,
+    });
+  const forkedFrom = { sessionId: original, messageUuid: "copied" };
+  const limit = { isApiErrorMessage: true, error: "rate_limit" };
+  const rows = jsonlRows(
+    streamId,
+    [
+      assistant("copied", 1, { forkedFrom }),
+      assistant("copied-limit", 2, { ...limit, forkedFrom }),
+      assistant("copied-by-flag", 3, { requestSessionId: original }),
+      assistant("own", 4, {}),
+      assistant("own-named", 5, { requestSessionId: session }),
+      assistant("own-limit", 6, limit),
+    ].join("\n"),
+    "2026-12-01T12:00:00.000Z",
+  );
+  const conversation = claudeNormalizer.normalize(session, rows);
+  expect(conversation?.messages.map((message) => message.messageKey)).toEqual([
+    "copied",
+    "copied-limit",
+    "copied-by-flag",
+    "own",
+    "own-named",
+    "own-limit",
+  ]);
+  expect(conversation?.requests.map((request) => request.requestKey)).toEqual(["own", "own-named"]);
+  expect(conversation?.limitHits?.map((hit) => hit.occurredAt)).toEqual([
+    "2026-12-01T09:00:06.000Z",
+  ]);
+});
+
 test("trimming drops tool output the result block repeats, and nothing else", async () => {
   const output = "line of build output\n".repeat(80);
   const file = "export const kept = true;\n".repeat(80);

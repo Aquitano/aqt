@@ -297,7 +297,13 @@ const normalize = (
     if (type === "assistant") {
       const message = asObject(record["message"]);
       if (message === undefined) continue;
-      if (record["isApiErrorMessage"] === true && record["error"] === "rate_limit") {
+      // A fork starts with a copy of the original session, which already counts its own requests and limits.
+      // /branch marks the copies with forkedFrom, --fork-session only names the session that made each request.
+      const requestedBy = asString(record["requestSessionId"]);
+      const copied =
+        record["forkedFrom"] !== undefined ||
+        (requestedBy !== undefined && requestedBy !== conversationKey);
+      if (!copied && record["isApiErrorMessage"] === true && record["error"] === "rate_limit") {
         const text = textOfContent(message["content"]) ?? "Usage limit reached";
         const windowMinutes = limitWindowOf(text);
         limitHits.push({
@@ -361,6 +367,7 @@ const normalize = (
         }
       }
 
+      if (copied) continue;
       const usage = asObject(message["usage"]);
       const model = asString(message["model"]);
       const synthetic = model === "<synthetic>" || record["isApiErrorMessage"] === true;
@@ -557,7 +564,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const claudeNormalizer: Normalizer = {
   id: "claude",
-  parserVersion: 5,
+  parserVersion: 6,
   conversationKeyOf,
   normalize,
   trim,
