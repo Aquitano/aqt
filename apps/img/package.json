@@ -40,7 +40,7 @@
   },
   "devDependencies": {
     "@aqt/config": "workspace:*",
-    "@cloudflare/vite-plugin": "^1.72.3",
+    "@cloudflare/vite-plugin": "^2.2.0",
     "@tanstack/devtools-vite": "^0.8.8",
     "@tanstack/router-cli": "^1.168.2",
     "@types/node": "catalog:",
