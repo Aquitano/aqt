@@ -166,7 +166,7 @@ Check the dashboard and run an agent sync. Migrations can change the database ir
 
 Stop older servers before the upgrade. They can change conversations and prices without updating the new usage summaries. If an older server wrote to the upgraded database, stop it and [reprocess the archive](#reprocess-the-archive). Wait for the worker to finish before relying on the totals.
 
-The version after 0.11.0 stores record hashes as bytes and no longer stores a cost breakdown per request. Its migration rewrites `source_records`, `valuations` and `model_requests`, which also returns the space that sealed records left behind. It needs free disk space for a compact copy of those tables and locks them until it finishes. Older images cannot read the result.
+The version after 0.11.0 stores record hashes as bytes and no longer stores a cost breakdown per request. Its migration rewrites `source_records`, `valuations` and `model_requests`, which also returns the space that sealed records left behind. It locks those tables until it finishes. Check the free disk space first. The migration needs room for a compact copy of the tables and their indexes, and about as much again for the write-ahead log. If few records are sealed yet, that can reach twice the current size of the tables. Older images cannot read the result.
 
 ## Reprocess the archive
 
