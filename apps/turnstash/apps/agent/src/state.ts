@@ -145,7 +145,7 @@ const moveRecordHashes = (db: Database) =>
         db.exec("DROP TABLE streams");
         db.exec("ALTER TABLE numbered_streams RENAME TO streams");
       }
-      if (columnsOf(db, "records").length === 0) return false;
+      if (columnsOf(db, "records").length === 0) return;
       const move = db.query(
         "INSERT OR REPLACE INTO record_hashes (stream, record_key, content_hash) VALUES (?, ?, ?)",
       );
@@ -155,7 +155,7 @@ const moveRecordHashes = (db: Database) =>
       for (const row of hashes.iterate())
         move.run(row.id, row.record_key, Buffer.from(row.content_hash, "hex"));
       db.exec("DROP TABLE records");
-      return true;
+      db.exec("PRAGMA incremental_vacuum");
     })
     .immediate();
 
@@ -171,7 +171,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       if (!columnsOf(db, table).includes(column))
         db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
-    if (moveRecordHashes(db)) db.exec("PRAGMA incremental_vacuum");
+    moveRecordHashes(db);
     // Earlier agents skipped every line over the send limit and moved their checkpoints past it. Most of
     // those lines now fit without their inline images, so their streams are read again once; records
     // already sent are recognised by hash and not sent again.
