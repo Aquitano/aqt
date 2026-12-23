@@ -34,7 +34,7 @@ q bun bench/run.ts --root /tmp/claude-1001/turnstash-bench-small --runs 3
 
 ## What a run does
 
-1. Starts `turnstash-bench-db` from the deployment's pinned ParadeDB image with `shared_buffers=256MB` and a 1 GB `/dev/shm`, on port 55491.
+1. Starts `turnstash-bench-db` from the deployment's pinned ParadeDB image with `shared_buffers=64MB` and a 1 GB `/dev/shm`, on port 55491.
 2. Starts the server from source on port 4391 with production worker settings and the LiteLLM refresh off.
 3. Enrolls the agent from source. The agent gets a fake `HOME` holding only the generated trees, so no real transcripts, Claude state file or T3 Code database reach the run.
 4. First sync, then waits until `dirty_conversations` is empty and every request has an active valuation. It checks the archive's record, conversation and request counts against the manifest, records autovacuum state and runs `VACUUM (ANALYZE)`. Production tables have been vacuumed many times, and reading straight after a bulk load measures stale statistics and heap fetches instead.

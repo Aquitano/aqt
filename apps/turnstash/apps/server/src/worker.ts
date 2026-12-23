@@ -25,6 +25,10 @@ const hasWork = Effect.gen(function* () {
   return (yield* hasDueConversations()) || (yield* hasCatalogWork());
 }).pipe(Effect.withTracerEnabled(false));
 
+// Rebuilding or sealing a long conversation fills the heap with its transcript, and Bun keeps that memory while
+// the server idles until the next sync.
+const releaseMemory = Effect.sync(() => Bun.gc(true));
+
 // A pass that filled its batch probably left work behind, so the next one starts at once instead of after the
 // idle interval; a reprocess otherwise spent most of its time sleeping. Unpriced requests only appear in a pass
 // that normalizes and a completed drain prices them all, so polling skips the full-history unpriced check; after
@@ -39,6 +43,7 @@ const drain = (settled: Ref.Ref<boolean>) =>
       }),
     );
     yield* Ref.set(settled, true);
+    yield* releaseMemory;
   });
 
 export const WorkerLive = Layer.effectDiscard(
@@ -68,6 +73,7 @@ export const SealingLive = Layer.effectDiscard(
     if (sealAfterDays === 0) return;
     yield* Effect.gen(function* () {
       const sealed = yield* sealIdle(sealAfterDays);
+      if (sealed.records > 0) yield* releaseMemory;
       const dropped = yield* deleteUnreferencedSegments();
       if (sealed.conversations > 0 || dropped > 0)
         yield* Effect.logInfo("sealed idle conversations", { ...sealed, dropped });

@@ -148,7 +148,7 @@ const results: Results = {
     root,
     agentState,
     image,
-    sharedBuffers: "256MB",
+    sharedBuffers: "64MB",
     dbMemory: flags["db-memory"] ?? null,
     runs,
     workerIntervalMs: 2000,
@@ -209,7 +209,7 @@ const startDatabase = async () => {
     image,
     "postgres",
     "-c",
-    "shared_buffers=256MB",
+    "shared_buffers=64MB",
     // The image preloads the first three; auto_explain stays off until the plan pass turns it on.
     "-c",
     "shared_preload_libraries=pg_search,pg_cron,pg_stat_statements,auto_explain",
