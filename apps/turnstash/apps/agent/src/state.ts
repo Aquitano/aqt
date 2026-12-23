@@ -135,8 +135,8 @@ const columnsOf = (db: Database, table: string) =>
 
 // Earlier agents kept every record's hash as text under the full path of its stream, in the table and again in
 // its index. A record now names its stream by number, which takes about an eighth of the space.
-const moveRecordHashes = (db: Database) =>
-  db
+const moveRecordHashes = (db: Database) => {
+  const moved = db
     .transaction(() => {
       if (!columnsOf(db, "streams").includes("id")) {
         const kept = "provider, stream_id, byte_offset, last_scanned_at, fingerprint, prefix_hash";
@@ -145,7 +145,7 @@ const moveRecordHashes = (db: Database) =>
         db.exec("DROP TABLE streams");
         db.exec("ALTER TABLE numbered_streams RENAME TO streams");
       }
-      if (columnsOf(db, "records").length === 0) return;
+      if (columnsOf(db, "records").length === 0) return false;
       const move = db.query(
         "INSERT OR REPLACE INTO record_hashes (stream, record_key, content_hash) VALUES (?, ?, ?)",
       );
@@ -156,8 +156,12 @@ const moveRecordHashes = (db: Database) =>
         move.run(row.id, row.record_key, Buffer.from(row.content_hash, "hex"));
       db.exec("DROP TABLE records");
       db.exec("PRAGMA incremental_vacuum");
+      return true;
     })
     .immediate();
+  // The SQLite that Bun uses on macOS keeps the log after closing, at the size of the whole conversion.
+  if (moved) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+};
 
 const incrementalAutoVacuum = 2;
 
