@@ -276,7 +276,7 @@ export const insertRequests = Effect.fn("test.insertRequests")(function* (
   if (priced.length > 0) yield* db.insert(schema.valuations).values(priced);
 });
 
-/** Quota readings, with their times in minutes from now. */
+/** Quota readings, with their times in minutes from the time this returns. */
 export const insertSamples = (
   provider: ProviderId,
   windowMinutes: number,
@@ -294,6 +294,7 @@ export const insertSamples = (
         usedPercent,
       })),
     );
+    return now;
   });
 
 /** An HTTP client whose every request gets this body. */

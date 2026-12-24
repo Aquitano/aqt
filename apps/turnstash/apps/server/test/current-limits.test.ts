@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 
 import { sql } from "drizzle-orm";
-import { Clock, Effect } from "effect";
+import { Effect } from "effect";
 
 import { currentLimitWindows, currentLimitsReport } from "../src/current-limits.ts";
 import { Db } from "../src/db/client.ts";
@@ -44,8 +44,7 @@ dbTest("the machine roster is ordered by name", function* () {
 });
 
 dbTest("reset drift preserves the original alert identity across polling cutoffs", function* () {
-  const now = yield* Clock.currentTimeMillis;
-  yield* insertSamples("claude", 300, [
+  const now = yield* insertSamples("claude", 300, [
     [-120, -11, 20],
     [-40, -5, 50],
     [-6, 1, 95],
