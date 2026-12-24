@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,15 +53,6 @@ type IdentitySuggestion struct {
 	Samples  []string `json:"samples"`
 }
 
-// ErrNoContact reports a filter naming a contact that does not exist. It is a
-// usage mistake, not an empty result: silently returning nothing would read as
-// "this person said nothing", which is a different and wrong answer.
-type ErrNoContact struct{ Name string }
-
-func (e *ErrNoContact) Error() string {
-	return fmt.Sprintf("no contact %q — see 'bank contact list'", e.Name)
-}
-
 // ErrConflict reports that an alias would make one identity mean two people.
 type ErrConflict struct {
 	Alias string
@@ -71,18 +63,22 @@ func (e *ErrConflict) Error() string {
 	return fmt.Sprintf("alias %q already belongs to contact %q", e.Alias, e.Owner)
 }
 
+// aliasKey is the form of alias a that messages.participants holds: its value
+// alone, or after its source when it counts in that source only.
+const aliasKey = `case when a.source = '' then a.value_norm else a.source || chr(31) || a.value_norm end`
+
 // aliasMatch is the predicate deciding whether message m belongs to the
-// contact named by the given placeholder. An alias matches when any form of
-// the sender, or of any recipient, equals it and, for a scoped alias, when
-// the source agrees too: m.participants holds both spellings, which the GIN
-// index on it finds.
+// contact named by the given placeholder: any form of its sender, or of any
+// recipient, equals an alias. The GIN index on participants finds it.
 func aliasMatch(contactPlaceholder string) string {
-	return ` m.participants && array(select case when a.source = '' then a.value_norm else a.source || chr(31) || a.value_norm end
-		from contact_aliases a where a.contact_id = ` + contactPlaceholder + `)`
+	return ` m.participants && array(select ` + aliasKey + ` from contact_aliases a where a.contact_id = ` + contactPlaceholder + `)`
 }
 
+// contactName is a name as the contacts table holds it.
+func contactName(name string) string { return strings.TrimSpace(CleanText(name)) }
+
 func (s *Store) CreateContact(ctx context.Context, name, note string) (Contact, error) {
-	name = strings.TrimSpace(CleanText(name))
+	name = contactName(name)
 	if name == "" {
 		return Contact{}, fail.Invalidf("contact name must not be empty")
 	}
@@ -133,25 +129,26 @@ func (s *Store) ImportContacts(ctx context.Context, in []ContactImport) ([]Conta
 	for _, c := range in {
 		res := ContactImportResult{Name: strings.TrimSpace(c.Name)}
 		_, err := s.GetContact(ctx, res.Name)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			if _, err := s.CreateContact(ctx, res.Name, c.Note); err != nil {
-				res.Errors = append(res.Errors, err.Error())
-				out = append(out, res)
-				continue
-			}
-			res.Created = true
-		case err != nil:
-			res.Errors = append(res.Errors, err.Error())
-			out = append(out, res)
-			continue
+		if errors.Is(err, ErrNotFound) {
+			_, err = s.CreateContact(ctx, res.Name, c.Note)
+			res.Created = err == nil
+		}
+		if errors.Is(err, fail.ErrInvalid) {
+			res.Errors, c.Aliases = append(res.Errors, err.Error()), nil
+		} else if err != nil {
+			return nil, err
 		}
 		for _, a := range c.Aliases {
-			if _, err := s.AddAlias(ctx, res.Name, a.Source, a.Value); err != nil {
+			_, err := s.AddAlias(ctx, res.Name, a.Source, a.Value)
+			_, taken := errors.AsType[*ErrConflict](err)
+			switch {
+			case err == nil:
+				res.Aliases++
+			case taken, errors.Is(err, fail.ErrInvalid):
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", a.Value, err))
-				continue
+			default:
+				return nil, err
 			}
-			res.Aliases++
 		}
 		out = append(out, res)
 	}
@@ -159,30 +156,25 @@ func (s *Store) ImportContacts(ctx context.Context, in []ContactImport) ([]Conta
 }
 
 func (s *Store) DeleteContact(ctx context.Context, name string) error {
-	tag, err := s.pool.Exec(ctx, `delete from contacts where name = $1`, strings.TrimSpace(CleanText(name)))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	tag, err := s.pool.Exec(ctx, `delete from contacts where name = $1`, contactName(name))
+	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return err
 }
+
+const contactSQL = `select c.id, c.name, c.note, c.self, c.created_at,
+	(select coalesce(json_agg(json_build_object('source', a.source, 'value', a.value, 'normalized', a.value_norm)
+		order by a.source, a.value_norm), '[]') from contact_aliases a where a.contact_id = c.id) as aliases
+	from contacts c`
 
 // GetContact returns one contact with its aliases, or ErrNotFound.
 func (s *Store) GetContact(ctx context.Context, name string) (Contact, error) {
-	var c Contact
-	err := s.pool.QueryRow(ctx,
-		`select id, name, note, self, created_at from contacts where name = $1`,
-		strings.TrimSpace(CleanText(name))).Scan(&c.ID, &c.Name, &c.Note, &c.Self, &c.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return c, ErrNotFound
-	}
-	if err != nil {
-		return c, err
-	}
-	c.Aliases, err = s.contactAliases(ctx, c.ID)
-	return c, err
+	return one[Contact](ctx, s.pool, contactSQL+` where c.name = $1`, contactName(name))
+}
+
+func (s *Store) ListContacts(ctx context.Context) ([]Contact, error) {
+	return collect[Contact](ctx, s.pool, contactSQL+` order by c.name`)
 }
 
 // ContactDetail is a contact plus where its messages actually are — the
@@ -194,65 +186,16 @@ type ContactDetail struct {
 	Sources []ContactSourceCount `json:"sources"`
 }
 
-// GetContactDetail returns one contact with its per-source message counts,
-// or ErrNotFound.
+// GetContactDetail returns one contact with how many messages each source
+// contributes, or ErrNotFound.
 func (s *Store) GetContactDetail(ctx context.Context, name string) (ContactDetail, error) {
 	c, err := s.GetContact(ctx, name)
 	if err != nil {
 		return ContactDetail{}, err
 	}
-	counts, err := s.ContactSourceCounts(ctx, c.ID)
-	return ContactDetail{Contact: c, Sources: counts}, err
-}
-
-func (s *Store) contactAliases(ctx context.Context, contactID int64) ([]ContactAlias, error) {
-	rows, err := s.pool.Query(ctx,
-		`select source, value, value_norm from contact_aliases
-		 where contact_id = $1 order by source, value_norm`, contactID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ContactAlias{}
-	for rows.Next() {
-		var a ContactAlias
-		if err := rows.Scan(&a.Source, &a.Value, &a.Normalized); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) ListContacts(ctx context.Context) ([]Contact, error) {
-	rows, err := s.pool.Query(ctx, `
-		select c.id, c.name, c.note, c.self, c.created_at,
-		       a.value is not null, coalesce(a.source, ''), coalesce(a.value, ''), coalesce(a.value_norm, '')
-		from contacts c
-		left join contact_aliases a on a.contact_id = c.id
-		order by c.name, a.source, a.value_norm`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Contact{}
-	for rows.Next() {
-		var c Contact
-		var a ContactAlias
-		var hasAlias bool
-		if err := rows.Scan(&c.ID, &c.Name, &c.Note, &c.Self, &c.CreatedAt,
-			&hasAlias, &a.Source, &a.Value, &a.Normalized); err != nil {
-			return nil, err
-		}
-		if len(out) == 0 || out[len(out)-1].ID != c.ID {
-			c.Aliases = []ContactAlias{}
-			out = append(out, c)
-		}
-		if hasAlias {
-			out[len(out)-1].Aliases = append(out[len(out)-1].Aliases, a)
-		}
-	}
-	return out, rows.Err()
+	sources, err := collect[ContactSourceCount](ctx, s.pool, `select m.source, count(*) as messages from messages m where`+aliasMatch("$1")+`
+		group by m.source order by m.source`, c.ID)
+	return ContactDetail{Contact: c, Sources: sources}, err
 }
 
 // AddAlias attaches one identity to a contact. Normalization happens in SQL so
@@ -267,18 +210,18 @@ func (s *Store) AddAlias(ctx context.Context, name, source, value string) (Conta
 	if err != nil {
 		return a, err
 	}
-	var norm string
-	if err := s.pool.QueryRow(ctx, `select bank_identity_key($1)`, value).Scan(&norm); err != nil {
+	// An overlap would make one identity resolve to two people, silently: two
+	// aliases overlap when they share a normalized value and their scopes can
+	// both apply to one message, which a global alias always can. Refuse it
+	// here rather than at the unique index, so the error can say who has it.
+	var norm, owner string
+	if err := s.pool.QueryRow(ctx, `select k, coalesce((select c.name from contact_aliases a join contacts c on c.id = a.contact_id
+		where a.value_norm = k and a.contact_id <> $2 and ($3 = '' or a.source in ('', $3)) limit 1), '')
+		from bank_identity_key($1) k`, value, c.ID, source).Scan(&norm, &owner); err != nil {
 		return a, err
 	}
 	if norm == "" {
 		return a, fail.Invalidf("alias %q normalizes to nothing", value)
-	}
-	// An overlap would make one identity resolve to two people, silently. Refuse
-	// it here rather than at the unique index, so the error can say who has it.
-	owner, err := s.aliasOwner(ctx, c.ID, source, norm)
-	if err != nil {
-		return a, err
 	}
 	if owner != "" {
 		return a, &ErrConflict{Alias: norm, Owner: owner}
@@ -288,23 +231,6 @@ func (s *Store) AddAlias(ctx context.Context, name, source, value string) (Conta
 		 values ($1, $2, $3, $4) on conflict (source, value_norm) do nothing`,
 		c.ID, source, value, norm)
 	return ContactAlias{Source: source, Value: value, Normalized: norm}, err
-}
-
-// aliasOwner names the other contact whose alias would overlap this one. Two
-// aliases overlap when they share a normalized value and their scopes can both
-// apply to the same message — which a global alias always can.
-func (s *Store) aliasOwner(ctx context.Context, contactID int64, source, norm string) (string, error) {
-	var owner string
-	err := s.pool.QueryRow(ctx, `
-		select c.name from contact_aliases a
-		join contacts c on c.id = a.contact_id
-		where a.value_norm = $1 and a.contact_id <> $2
-		  and ($3 = '' or a.source = '' or a.source = $3)
-		limit 1`, norm, contactID, source).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return owner, err
 }
 
 // RemoveAlias detaches one identity. Matching stops immediately and the
@@ -322,16 +248,9 @@ func (s *Store) RemoveAlias(ctx context.Context, name, source, value string) err
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fail.Invalidf("contact %q has no alias %q in scope %q", name, value, scopeName(source))
+		return fail.Invalidf("contact %q has no alias %q in scope %q", name, value, cmp.Or(source, "all sources"))
 	}
 	return nil
-}
-
-func scopeName(source string) string {
-	if source == "" {
-		return "all sources"
-	}
-	return source
 }
 
 // SetSelf marks the contact as the archive's owner, so browse leaves the
@@ -341,33 +260,12 @@ func (s *Store) SetSelf(ctx context.Context, name string) error {
 		if _, err := tx.Exec(ctx, `update contacts set self = false where self`); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update contacts set self = true where name = $1`, strings.TrimSpace(CleanText(name)))
+		tag, err := tx.Exec(ctx, `update contacts set self = true where name = $1`, contactName(name))
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
 		return err
 	})
-}
-
-// ContactSourceCounts reports how many messages each source contributes, the
-// quickest way to see that a contact spans more than one of them.
-func (s *Store) ContactSourceCounts(ctx context.Context, contactID int64) ([]ContactSourceCount, error) {
-	rows, err := s.pool.Query(ctx,
-		`select m.source, count(*) from messages m where`+aliasMatch("$1")+
-			` group by m.source order by m.source`, contactID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ContactSourceCount{}
-	for rows.Next() {
-		var c ContactSourceCount
-		if err := rows.Scan(&c.Source, &c.Messages); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 // ContactMessagesOpts narrows a contact's history the same way search does.
@@ -390,66 +288,33 @@ func (s *Store) ContactMessages(ctx context.Context, name string, o ContactMessa
 	if err != nil {
 		return nil, err
 	}
-	o.Limit = page.Limit(o.Limit)
-	if err := page.Check(o.Limit, o.Offset); err != nil {
-		return nil, err
-	}
 	if !o.Before.IsZero() && o.Offset > 0 {
 		return nil, fail.Invalidf("use a before cursor without offset")
 	}
-	sql := `select ` + messageColumns + ` from messages m where` + aliasMatch("$1")
-	args := []any{c.ID}
-	next := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	a := args{c.ID}
+	where := aliasMatch("$1")
 	if o.Source != "" {
-		sql += " and m.source = " + next(o.Source)
+		where += " and m.source = " + a.next(o.Source)
 	}
 	if !o.Since.IsZero() {
-		sql += " and m.sent_at >= " + next(o.Since)
+		where += " and m.sent_at >= " + a.next(o.Since)
 	}
 	if !o.Until.IsZero() {
-		sql += " and m.sent_at < " + next(o.Until)
+		where += " and m.sent_at < " + a.next(o.Until)
 	}
 	if !o.Before.IsZero() {
-		var id int64
-		err := s.pool.QueryRow(ctx, `select m.id from messages m where m.ref=$2 and`+aliasMatch("$1"), c.ID, o.Before.String()).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("before cursor is not a message for this contact")
+		id, err := value[int64](ctx, s.pool, `select m.id from messages m where m.ref=$2 and`+aliasMatch("$1"), c.ID, o.Before.String())
+		if errors.Is(err, ErrNotFound) {
+			return nil, fail.Invalidf("before cursor is not a message for this contact")
 		}
 		if err != nil {
 			return nil, err
 		}
-		anchor := next(id)
-		sql += " and (m.sort_at,m.id)<((select sort_at from messages where id=" + anchor + ")," + anchor + ")"
+		anchor := a.next(id)
+		where += " and (m.sort_at,m.id)<((select sort_at from messages where id=" + anchor + ")," + anchor + ")"
 	}
-	sql += " order by m.sort_at desc, m.id desc limit " + next(o.Limit)
-	if o.Offset > 0 {
-		sql += " offset " + next(o.Offset)
-	}
-
-	rows, err := s.pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []MessageDetail{}
-	for rows.Next() {
-		var m MessageDetail
-		if err := m.scanFull(rows); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	if err := s.loadAttachments(ctx, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return collect[MessageDetail](ctx, s.pool, `select `+detailColumns+` from messages m where`+where+`
+		order by m.sort_at desc, m.id desc limit `+a.next(page.Limit(o.Limit))+` offset `+a.next(o.Offset), a...)
 }
 
 // The AI chat exports record who spoke as a role, not as a person: every
@@ -465,11 +330,7 @@ var (
 // mail they account for, so attaching the people who actually matter does not
 // start with guessing what the archive calls them.
 func (s *Store) SuggestIdentities(ctx context.Context, limit int) ([]IdentitySuggestion, error) {
-	limit = page.Limit(limit)
-	if err := page.Check(limit, 0); err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `
+	return collect[IdentitySuggestion](ctx, s.pool, `
 		with seen as (
 			select bank_identity_key(m.sender) as identity, m.source, m.sender as sample
 			from messages m where m.sender <> ''
@@ -477,7 +338,7 @@ func (s *Store) SuggestIdentities(ctx context.Context, limit int) ([]IdentitySug
 			select bank_identity_key(r), m.source, r
 			from messages m, unnest(m.recipients) r where r <> ''
 		)
-		select identity, count(*), array_agg(distinct source), (array_agg(distinct sample))[1:3]
+		select identity, count(*) as messages, array_agg(distinct source) as sources, (array_agg(distinct sample))[1:3] as samples
 		from seen
 		where identity <> ''
 		  and not (source = any ($2::text[]) and identity = any ($3::text[]))
@@ -487,19 +348,6 @@ func (s *Store) SuggestIdentities(ctx context.Context, limit int) ([]IdentitySug
 		group by identity
 		order by count(*) desc, identity
 		limit $1`, limit, llmRoleSources, llmRoles)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []IdentitySuggestion{}
-	for rows.Next() {
-		var s IdentitySuggestion
-		if err := rows.Scan(&s.Identity, &s.Messages, &s.Sources, &s.Samples); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
 }
 
 // ContactAliasScope splits an alias written as "source:value" into its parts.

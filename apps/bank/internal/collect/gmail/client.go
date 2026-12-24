@@ -1,10 +1,10 @@
 package gmail
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -96,33 +96,44 @@ func (c *client) profile(ctx context.Context) (profile, error) {
 	return p, err
 }
 
-// listMessageIDs walks the full mailbox (newest first), calling fn per id.
-func (c *client) listMessageIDs(ctx context.Context, fn func(id string) error) error {
-	pageToken := ""
-	for {
-		path := "/messages?maxResults=500"
-		if pageToken != "" {
-			path += "&pageToken=" + url.QueryEscape(pageToken)
-		}
-		var page struct {
-			Messages []struct {
-				ID string `json:"id"`
-			} `json:"messages"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		if err := c.getJSON(ctx, path, &page); err != nil {
+// getPages reads every page of a list, whose path already has a query.
+func getPages[P interface{ next() string }](ctx context.Context, c *client, path string, each func(P)) error {
+	for next := path; ; {
+		var page P
+		if err := c.getJSON(ctx, next, &page); err != nil {
 			return err
 		}
-		for _, m := range page.Messages {
-			if err := fn(m.ID); err != nil {
-				return err
-			}
-		}
-		if page.NextPageToken == "" {
+		each(page)
+		if page.next() == "" {
 			return nil
 		}
-		pageToken = page.NextPageToken
+		next = path + "&pageToken=" + url.QueryEscape(page.next())
 	}
+}
+
+type pageToken struct {
+	NextPageToken string `json:"nextPageToken"`
+}
+
+func (p pageToken) next() string { return p.NextPageToken }
+
+type messageID struct {
+	ID string `json:"id"`
+}
+
+// listMessageIDs walks the full mailbox, newest first.
+func (c *client) listMessageIDs(ctx context.Context) ([]string, error) {
+	type page struct {
+		pageToken
+		Messages []messageID `json:"messages"`
+	}
+	var ids []string
+	err := getPages(ctx, c, "/messages?maxResults=500", func(p page) {
+		for _, m := range p.Messages {
+			ids = append(ids, m.ID)
+		}
+	})
+	return ids, err
 }
 
 type rawMessage struct {
@@ -154,50 +165,32 @@ func (c *client) getRaw(ctx context.Context, id string) (rawMessage, error) {
 }
 
 // listHistory returns message ids added since startHistoryID and the new
-// history id. A second return of false means the start id has expired and the
-// caller must fall back to a full listing.
-func (c *client) listHistory(ctx context.Context, startHistoryID string) ([]string, string, bool, error) {
-	seen := map[string]bool{}
+// history id. errNotFound means the start id has expired and the caller must
+// fall back to a full listing.
+func (c *client) listHistory(ctx context.Context, startHistoryID string) ([]string, string, error) {
+	type page struct {
+		pageToken
+		HistoryID string `json:"historyId"`
+		History   []struct {
+			MessagesAdded []struct {
+				Message messageID `json:"message"`
+			} `json:"messagesAdded"`
+		} `json:"history"`
+	}
+	seen := map[string]bool{"": true}
 	var ids []string
-	newHistoryID := ""
-	pageToken := ""
-	for {
-		path := "/history?historyTypes=messageAdded&maxResults=500&startHistoryId=" + url.QueryEscape(startHistoryID)
-		if pageToken != "" {
-			path += "&pageToken=" + url.QueryEscape(pageToken)
-		}
-		var page struct {
-			History []struct {
-				MessagesAdded []struct {
-					Message struct {
-						ID string `json:"id"`
-					} `json:"message"`
-				} `json:"messagesAdded"`
-			} `json:"history"`
-			HistoryID     string `json:"historyId"`
-			NextPageToken string `json:"nextPageToken"`
-		}
-		err := c.getJSON(ctx, path, &page)
-		if errors.Is(err, errNotFound) {
-			return nil, "", false, nil
-		}
-		if err != nil {
-			return nil, "", true, err
-		}
-		if page.HistoryID != "" {
-			newHistoryID = page.HistoryID
-		}
-		for _, h := range page.History {
-			for _, ma := range h.MessagesAdded {
-				if id := ma.Message.ID; id != "" && !seen[id] {
+	historyID := ""
+	path := "/history?historyTypes=messageAdded&maxResults=500&startHistoryId=" + url.QueryEscape(startHistoryID)
+	err := getPages(ctx, c, path, func(p page) {
+		historyID = cmp.Or(p.HistoryID, historyID)
+		for _, h := range p.History {
+			for _, added := range h.MessagesAdded {
+				if id := added.Message.ID; !seen[id] {
 					seen[id] = true
 					ids = append(ids, id)
 				}
 			}
 		}
-		if page.NextPageToken == "" {
-			return ids, newHistoryID, true, nil
-		}
-		pageToken = page.NextPageToken
-	}
+	})
+	return ids, historyID, err
 }

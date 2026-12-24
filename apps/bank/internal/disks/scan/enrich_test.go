@@ -12,11 +12,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/ai"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/enrich"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
+	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
@@ -35,23 +37,28 @@ func (p *visionStub) Read(ctx context.Context, path string) (ai.Result, error) {
 	return p.read(ctx, path)
 }
 
+// enrichable scans root and returns an API over the catalogue in this process,
+// options that read what it found with p, and the volume's id.
+func enrichable(t *testing.T, st *store.Store, root string, p ai.Provider, limit int) (*client.Client, enrich.Options, string) {
+	t.Helper()
+	v := scanAt(t, st, root, testVolume).Volume
+	cfg := config.Default()
+	cfg.Temp = t.TempDir()
+	return client.InProcess(server.New(st, nil, t.TempDir(), nil).LocalHandler()),
+		enrich.Options{Config: cfg, Provider: p, Limit: limit, Mounts: map[string]disk.Volume{v.ID: {Fingerprint: testVolume, Root: root}}}, v.ID
+}
+
 func TestEnrichDedupRetriesVersionsAndSearch(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
 	root := t.TempDir()
 	write(t, root, "a.png", "same image")
 	write(t, root, "b.png", "same image")
 	write(t, root, "c.png", "bad image")
-	scanAt(t, st, root, testVolume)
-	vols, err := st.KnownVolumes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Default()
-	cfg.AI.Temp = t.TempDir()
 	fail := true
 	p := &visionStub{key: ai.Key{Task: ai.Describe, Provider: "test", Model: "one", PromptVersion: "v1"}}
+	bank, o, volume := enrichable(t, st, root, p, 20)
 	p.read = func(_ context.Context, path string) (ai.Result, error) {
-		if !strings.HasPrefix(path, cfg.AI.Temp+string(filepath.Separator)) {
+		if !strings.HasPrefix(path, o.Config.Temp+string(filepath.Separator)) {
 			t.Errorf("provider got original path %s", path)
 		}
 		data, err := os.ReadFile(path)
@@ -63,10 +70,9 @@ func TestEnrichDedupRetriesVersionsAndSearch(t *testing.T) {
 		}
 		return ai.Result{Text: "yellow submarine <underwater> & blue sea", ReportedModel: p.key.Model}, nil
 	}
-	o := enrich.Options{Config: cfg, Provider: p, Limit: 20, Mounts: map[string]disk.Volume{vols[0].ID: {Fingerprint: testVolume, Root: root}}}
 	run := func() enrich.Summary {
 		t.Helper()
-		s, err := enrich.Run(t.Context(), st, o)
+		s, err := enrich.Run(t.Context(), bank, o)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +95,7 @@ func TestEnrichDedupRetriesVersionsAndSearch(t *testing.T) {
 	if s := run(); s.Attempted != 2 {
 		t.Fatalf("new model %+v", s)
 	}
-	hits, err := st.SearchAI(t.Context(), store.SearchOptions{Query: "submarine", VolumeID: vols[0].ID, Limit: 20})
+	hits, err := st.SearchAI(t.Context(), store.SearchOptions{Query: "submarine", VolumeID: volume, Limit: 20})
 	if err != nil || len(hits) != 4 {
 		t.Fatalf("hits %+v %v", hits, err)
 	}
@@ -134,7 +140,7 @@ func TestEnrichDedupRetriesVersionsAndSearch(t *testing.T) {
 		t.Fatalf("lost good answers: %d", n)
 	}
 	// A concurrent request cannot claim work already held by another runner.
-	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{vols[0].ID}, Extensions: []string{"png"}, Key: p.key, Force: true}, 0, 1)
+	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{volume}, Extensions: []string{"png"}, Key: p.key, Force: true}, 0, 1)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("queue %+v %v", files, err)
 	}
@@ -159,18 +165,11 @@ func TestEnrichSelectionRulesChangedFilesLimitAndCancel(t *testing.T) {
 	write(t, root, "a.png", "first")
 	write(t, root, "b.png", "second")
 	write(t, root, "c.png", "third")
-	scanAt(t, st, root, testVolume)
-	vols, err := st.KnownVolumes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Default()
-	cfg.AI.Temp = t.TempDir()
-	cfg.NameOnly = []string{"a.png"}
 	p := &visionStub{key: ai.Key{Task: ai.OCR, Provider: "test", Model: "one", PromptVersion: "v1"}, read: func(context.Context, string) (ai.Result, error) { return ai.Result{Text: "invoice"}, nil }}
-	o := enrich.Options{Config: cfg, Provider: p, Limit: 1, Mounts: map[string]disk.Volume{vols[0].ID: {Fingerprint: testVolume, Root: root}}}
+	bank, o, volume := enrichable(t, st, root, p, 1)
+	o.Config.NameOnly = []string{"a.png"}
 	write(t, root, "b.png", "changed")
-	s, err := enrich.Run(t.Context(), st, o)
+	s, err := enrich.Run(t.Context(), bank, o)
 	if err != nil || s.Attempted != 1 || s.Skipped != 2 {
 		t.Fatalf("rules and changed file: %+v %v", s, err)
 	}
@@ -178,7 +177,7 @@ func TestEnrichSelectionRulesChangedFilesLimitAndCancel(t *testing.T) {
 		t.Fatalf("stored %d", n)
 	}
 	// Explicit refs select only that content; changing the model doesn't broaden it.
-	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{vols[0].ID}, Extensions: []string{"png"}, Key: p.key, Force: true}, 0, 3)
+	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{volume}, Extensions: []string{"png"}, Key: p.key, Force: true}, 0, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,20 +195,20 @@ func TestEnrichSelectionRulesChangedFilesLimitAndCancel(t *testing.T) {
 		{"ref", nil, []ref.Content{first}, 1},
 		{"mixed", []int64{files[1].ID}, []ref.Content{first}, 2},
 	} {
-		selection := store.AISelection{Volumes: []string{vols[0].ID}, Extensions: []string{"png"}, Key: p.key, Force: true, Entries: tc.entries, Refs: tc.refs}
+		selection := store.AISelection{Volumes: []string{volume}, Extensions: []string{"png"}, Key: p.key, Force: true, Entries: tc.entries, Refs: tc.refs}
 		selected, err := st.NextAI(t.Context(), selection, 0, 20)
 		if err != nil || len(selected) != tc.want {
 			t.Fatalf("%s selection: %+v %v", tc.name, selected, err)
 		}
 		selectedVolumes, err := st.AIVolumes(t.Context(), selection)
-		if err != nil || len(selectedVolumes) != 1 || selectedVolumes[0] != vols[0].ID {
+		if err != nil || len(selectedVolumes) != 1 || selectedVolumes[0] != volume {
 			t.Fatalf("%s volumes: %v %v", tc.name, selectedVolumes, err)
 		}
 	}
 	o.Selection.Refs = []ref.Content{first}
 	o.Config.NameOnly = nil
 	p.key.Model = "two"
-	s, err = enrich.Run(t.Context(), st, o)
+	s, err = enrich.Run(t.Context(), bank, o)
 	if err != nil || s.Attempted != 1 {
 		t.Fatalf("ref selection: %+v %v", s, err)
 	}
@@ -217,7 +216,7 @@ func TestEnrichSelectionRulesChangedFilesLimitAndCancel(t *testing.T) {
 	p.key.Model = "three"
 	ctx, cancel := context.WithCancel(t.Context())
 	p.read = func(context.Context, string) (ai.Result, error) { cancel(); return ai.Result{}, ctx.Err() }
-	_, err = enrich.Run(ctx, st, o)
+	_, err = enrich.Run(ctx, bank, o)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel %v", err)
 	}
@@ -232,18 +231,14 @@ func TestEnrichPDFQueueAndFolderSelection(t *testing.T) {
 	write(t, root, "docs/scanned.pdf", "%PDF-1.4 scanned fixture")
 	write(t, root, "docs/failed.pdf", "%PDF-1.4 broken fixture")
 	write(t, root, "other.png", "outside selected folder")
-	scanAt(t, st, root, testVolume)
+	volume := scanAt(t, st, root, testVolume).Volume.ID
 	// Seed the text phase's no-text-layer outcome. Failed PDFs stay outside
 	// this queue; actual rasterization is tested in the shared extractor.
 	n := pgschematest.QueryInt(t, dsn, `with changed as (update texts set status='needs_ocr' where content_id=(select content_id from entries where path='/docs/scanned.pdf') returning content_id) select count(*) from changed`)
 	if n != 1 {
 		t.Fatalf("seeded %d PDF states", n)
 	}
-	vols, err := st.KnownVolumes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{vols[0].ID}, Under: "/docs", Extensions: []string{"pdf", "png"}, Key: ai.Key{Task: ai.OCR, Provider: "test", Model: "one", PromptVersion: "v1"}}, 0, 20)
+	files, err := st.NextAI(t.Context(), store.AISelection{Volumes: []string{volume}, Under: "/docs", Extensions: []string{"pdf", "png"}, Key: ai.Key{Task: ai.OCR, Provider: "test", Model: "one", PromptVersion: "v1"}}, 0, 20)
 	if err != nil || len(files) != 1 || files[0].Path != "/docs/scanned.pdf" {
 		t.Fatalf("PDF queue %+v %v", files, err)
 	}
@@ -254,11 +249,6 @@ func TestEnrichNewWorkPrecedesPermanentFailures(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "a.png", "poison")
 	write(t, root, "b.png", "good")
-	scanAt(t, st, root, testVolume)
-	vols, err := st.KnownVolumes(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	p := &visionStub{key: ai.Key{Task: ai.Describe, Provider: "test", Model: "one", PromptVersion: "v1"}, read: func(_ context.Context, path string) (ai.Result, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -269,18 +259,16 @@ func TestEnrichNewWorkPrecedesPermanentFailures(t *testing.T) {
 		}
 		return ai.Result{Text: "submarine"}, nil
 	}}
-	cfg := config.Default()
-	cfg.AI.Temp = t.TempDir()
-	o := enrich.Options{Config: cfg, Provider: p, Limit: 1, Mounts: map[string]disk.Volume{vols[0].ID: {Fingerprint: testVolume, Root: root}}}
-	first, err := enrich.Run(t.Context(), st, o)
+	bank, o, _ := enrichable(t, st, root, p, 1)
+	first, err := enrich.Run(t.Context(), bank, o)
 	if err != nil || first.Failed != 1 {
 		t.Fatalf("first %+v %v", first, err)
 	}
-	second, err := enrich.Run(t.Context(), st, o)
+	second, err := enrich.Run(t.Context(), bank, o)
 	if err != nil || second.Saved != 1 {
 		t.Fatalf("second %+v %v", second, err)
 	}
-	third, err := enrich.Run(t.Context(), st, o)
+	third, err := enrich.Run(t.Context(), bank, o)
 	if err != nil || third.Failed != 1 {
 		t.Fatalf("retry %+v %v", third, err)
 	}
@@ -304,9 +292,8 @@ func TestEnrichUnavailableProviderAndRejectedInput(t *testing.T) {
 				write(t, root, "a-copy.png", strings.Repeat("x", 21<<20))
 				write(t, root, "b.png", "not an image")
 			}
-			scanAt(t, st, root, testVolume)
 			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
 				if mode == "disconnect" {
 					w.Header().Set("Content-Length", "1000")
@@ -320,20 +307,15 @@ func TestEnrichUnavailableProviderAndRejectedInput(t *testing.T) {
 				}
 				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"invoice"}}]}`)
 			}))
-			defer server.Close()
-			cfg := config.Default()
-			cfg.AI.Temp = t.TempDir()
-			cfg.AI.Model = "test"
-			cfg.AI.Endpoint = server.URL
-			p, err := ai.New(t.Context(), cfg.AI, ai.Describe)
+			defer provider.Close()
+			cfg := config.Default().AI
+			cfg.Model, cfg.Endpoint = "test", provider.URL
+			p, err := ai.New(t.Context(), cfg, ai.Describe)
 			if err != nil {
 				t.Fatal(err)
 			}
-			vols, err := st.KnownVolumes(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			s, err := enrich.Run(t.Context(), st, enrich.Options{Config: cfg, Provider: p, Limit: 20, Mounts: map[string]disk.Volume{vols[0].ID: {Fingerprint: testVolume, Root: root}}})
+			bank, o, _ := enrichable(t, st, root, p, 20)
+			s, err := enrich.Run(t.Context(), bank, o)
 			if requests.Load() != 1 || s.Attempted != 1 {
 				t.Fatalf("requests=%d summary=%+v err=%v", requests.Load(), s, err)
 			}

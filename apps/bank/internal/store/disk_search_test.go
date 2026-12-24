@@ -51,68 +51,44 @@ func searchFixture(t *testing.T) (*store.Store, *pgx.Conn) {
 	return st, conn
 }
 
+// matched is how many entries, members, texts, metadata and analyses o finds.
+func matched(t *testing.T, st *store.Store, o store.SearchOptions) [5]int {
+	t.Helper()
+	entries, err1 := st.Search(t.Context(), o)
+	members, err2 := st.SearchMembers(t.Context(), o)
+	texts, err3 := st.SearchDiskTexts(t.Context(), o)
+	metadata, err4 := st.SearchMetadata(t.Context(), o)
+	analyses, err5 := st.SearchAI(t.Context(), o)
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+		t.Fatal(err)
+	}
+	return [5]int{len(entries), len(members), len(texts), len(metadata), len(analyses)}
+}
+
 func TestSearchPunctuationAcrossResults(t *testing.T) {
 	st, _ := searchFixture(t)
+	all, none := [5]int{1, 1, 1, 1, 2}, [5]int{}
 	for _, tc := range []struct {
-		query   string
-		match   search.Mode
-		matches int
+		query string
+		match search.Mode
+		want  [5]int
 	}{
-		{"Tom Jerry", search.All, 1},
-		{"Tom & Jerry", search.All, 1},
-		{"Tom ++ Jerry", search.All, 1},
-		{"absent & Jerry", search.All, 0},
-		{"absent & Jerry", search.Any, 1},
-		{"absent & Jerry", search.Best, 1},
+		{"Tom Jerry", search.All, all},
+		{"Tom & Jerry", search.All, all},
+		{"Tom ++ Jerry", search.All, all},
+		{"absent & Jerry", search.All, none},
+		{"absent & Jerry", search.Any, all},
+		{"absent & Jerry", search.Best, all},
+		{"&", search.All, none},
+		{"++", search.Any, none},
 	} {
-		t.Run(tc.query+" "+string(tc.match), func(t *testing.T) {
-			o := store.SearchOptions{Query: tc.query, Match: tc.match}
-			entries, err := st.Search(t.Context(), o)
-			if err != nil || len(entries) != tc.matches {
-				t.Errorf("entries: %+v, %v", entries, err)
-			}
-			members, err := st.SearchMembers(t.Context(), o)
-			if err != nil || len(members) != tc.matches {
-				t.Errorf("members: %+v, %v", members, err)
-			}
-			texts, err := st.SearchDiskTexts(t.Context(), o)
-			if err != nil || len(texts) != tc.matches {
-				t.Errorf("texts: %+v, %v", texts, err)
-			}
-			meta, err := st.SearchMetadata(t.Context(), o)
-			if err != nil || len(meta) != tc.matches {
-				t.Errorf("metadata: %+v, %v", meta, err)
-			}
-			ai, err := st.SearchAI(t.Context(), o)
-			if err != nil || len(ai) != 2*tc.matches {
-				t.Errorf("AI: %+v, %v", ai, err)
-			}
-		})
-	}
-	for _, match := range []search.Mode{search.All, search.Any} {
-		for _, query := range []string{"&", "++"} {
-			o := store.SearchOptions{Query: query, Match: match, VolumeID: "00000000-0000-0000-0000-000000000001"}
-			entries, err := st.Search(t.Context(), o)
-			if err != nil || len(entries) != 0 {
-				t.Errorf("punctuation entries: %+v, %v", entries, err)
-			}
-			members, err := st.SearchMembers(t.Context(), o)
-			if err != nil || len(members) != 0 {
-				t.Errorf("punctuation members: %+v, %v", members, err)
-			}
-			texts, err := st.SearchDiskTexts(t.Context(), o)
-			if err != nil || len(texts) != 0 {
-				t.Errorf("punctuation texts: %+v, %v", texts, err)
-			}
-			meta, err := st.SearchMetadata(t.Context(), o)
-			if err != nil || len(meta) != 0 {
-				t.Errorf("punctuation metadata: %+v, %v", meta, err)
-			}
-			ai, err := st.SearchAI(t.Context(), o)
-			if err != nil || len(ai) != 0 {
-				t.Errorf("punctuation AI: %+v, %v", ai, err)
-			}
+		if got := matched(t, st, store.SearchOptions{Query: tc.query, Match: tc.match}); got != tc.want {
+			t.Errorf("%s %s: %v, want %v", tc.query, tc.match, got, tc.want)
 		}
+	}
+	// A filter does not turn a query without words into a listing.
+	if got := matched(t, st, store.SearchOptions{Query: "&", VolumeID: "00000000-0000-0000-0000-000000000001"}); got != none {
+		t.Errorf("punctuation with a filter: %v", got)
 	}
 }
 
@@ -181,35 +157,12 @@ func TestSearchUsesIndexedTerms(t *testing.T) {
 	}
 	// A query without a letter or digit matches nothing, as for every
 	// other kind of record.
-	for _, tc := range []struct {
-		query              string
-		names, textMatches int
-	}{
-		{"東京 &", 1, 1}, {"C++", 1, 1}, {"a+", 1, 1}, {"oo-b", 1, 0}, {"werkstudent", 1, 0}, {"!!!", 0, 0},
+	for query, want := range map[string][5]int{
+		"東京 &": {1, 1, 1, 1, 2}, "C++": {1, 1, 1, 1, 2}, "a+": {1, 1, 1, 1, 2}, "oo-b": {1, 1}, "werkstudent": {1, 1}, "!!!": {},
 	} {
-		t.Run(tc.query, func(t *testing.T) {
-			o := store.SearchOptions{Query: tc.query}
-			entries, err := st.Search(t.Context(), o)
-			if err != nil || len(entries) != tc.names {
-				t.Errorf("entries: %+v, %v", entries, err)
-			}
-			members, err := st.SearchMembers(t.Context(), o)
-			if err != nil || len(members) != tc.names {
-				t.Errorf("members: %+v, %v", members, err)
-			}
-			texts, err := st.SearchDiskTexts(t.Context(), o)
-			if err != nil || len(texts) != tc.textMatches {
-				t.Errorf("texts: %+v, %v", texts, err)
-			}
-			meta, err := st.SearchMetadata(t.Context(), o)
-			if err != nil || len(meta) != tc.textMatches {
-				t.Errorf("metadata: %+v, %v", meta, err)
-			}
-			ai, err := st.SearchAI(t.Context(), o)
-			if err != nil || len(ai) != tc.textMatches*2 {
-				t.Errorf("AI: %+v, %v", ai, err)
-			}
-		})
+		if got := matched(t, st, store.SearchOptions{Query: query}); got != want {
+			t.Errorf("%s: %v, want %v", query, got, want)
+		}
 	}
 }
 

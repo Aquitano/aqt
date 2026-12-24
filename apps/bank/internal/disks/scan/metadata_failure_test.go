@@ -92,7 +92,7 @@ func testMetadataToolFailureDoesNotStarveLaterFiles(t *testing.T, catalogue newC
 	for i := range 64 {
 		write(t, root, fmt.Sprintf("b-good-%02d.png", i), fmt.Sprintf("good %d", i))
 	}
-	cfg := config.Config{Metadata: config.Metadata{Enabled: true, ExifTool: binary, Temp: t.TempDir(), MaxBytes: 1 << 20}}
+	cfg := config.Config{Temp: t.TempDir(), Metadata: config.Metadata{Enabled: true, ExifTool: binary, MaxBytes: 1 << 20}}
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config = cfg })
 	if first.Counts.Metadata != 65 || first.Counts.Skipped != 1 {
 		t.Fatalf("first: %+v", first)

@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aquitano/aqt/apps/bank/internal/content"
-	"github.com/aquitano/aqt/apps/bank/internal/page"
 )
 
 // VerifyFile is a catalogued file or link with the full digest its bytes had
@@ -33,15 +30,11 @@ func (s *Store) ResolveVerificationPath(ctx context.Context, volumeID, under str
 			return under, nil
 		}
 		exact := parent + "/" + name
-		rows, err := s.pool.Query(ctx, `select e.path
+		paths, err := values[string](ctx, s.pool, `select e.path
 			from entries e join entries p on p.id = e.parent_id
 			where p.volume_id = $1 and p.path collate "C" = $2
 			and e.volume_id = $1 and lower(e.name) = lower($3)
 			group by e.path order by (e.path = $4) desc, e.path collate "C" limit 2`, volumeID, parent, name, exact)
-		if err != nil {
-			return "", err
-		}
-		paths, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return "", err
 		}
@@ -63,22 +56,11 @@ func (s *Store) VerifyFiles(ctx context.Context, volumeID, under string, after V
 	if volumeID == "" {
 		return nil, errors.New("verification needs a selected volume")
 	}
-	if err := page.Check(limit, 0); err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `select e.id, e.path, e.kind, e.hash_state,
-		e.missing_scan is not null, c.blake3
+	return collect[VerifyFile](ctx, s.pool, `select e.id, e.path, e.kind, e.hash_state,
+		e.missing_scan is not null as missing, c.blake3 as digest
 		from entries e left join contents c on c.id = e.content_id
 		where e.volume_id = $1::uuid and e.kind <> 'dir'
 		and ($2 = '' or e.path = $2 or (e.path collate "C" > $2 || '/' and e.path collate "C" < $2 || '0'))
 		and (e.path collate "C", e.id) > ($3::text collate "C", $4::bigint)
 		order by e.path collate "C", e.id limit $5`, volumeID, under, after.Path, after.ID, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (VerifyFile, error) {
-		var f VerifyFile
-		err := row.Scan(&f.ID, &f.Path, &f.Kind, &f.HashState, &f.Missing, &f.Digest)
-		return f, err
-	})
 }

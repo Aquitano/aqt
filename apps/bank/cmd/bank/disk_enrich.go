@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 
 	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/ai"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/enrich"
+	"github.com/aquitano/aqt/apps/bank/internal/disks/view"
 	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
@@ -28,7 +30,7 @@ type enrichCmd struct {
 	JSON     bool     `help:"Print JSON."`
 }
 
-func (cmd *enrichCmd) Run(ctx context.Context, connect connector) error {
+func (cmd *enrichCmd) Run(ctx context.Context, bank *client.Client) error {
 	if len(cmd.Targets) == 0 && cmd.Under == "" {
 		return errors.New("enrich needs entry ids, refs, or --under; first select files with bank disk search")
 	}
@@ -57,18 +59,16 @@ func (cmd *enrichCmd) Run(ctx context.Context, connect connector) error {
 	if cmd.Endpoint != "" {
 		cfg.AI.Endpoint = cmd.Endpoint
 	}
-	if err := enrich.ValidateLimit(cfg.AI.Provider, cmd.Limit); err != nil {
-		return err
+	if cmd.Limit < 1 || cmd.Limit > 1000 {
+		return errors.New("--limit must be between 1 and 1000")
+	}
+	if cfg.AI.Provider == "codex" && cmd.Limit > 20 {
+		return errors.New("Codex enrichment is limited to 20 contents per run")
 	}
 	p, err := ai.New(ctx, cfg.AI, cmd.Task)
 	if err != nil {
 		return err
 	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	vols, err := knownVolumes(ctx, bank)
 	if err != nil {
 		return err
@@ -83,16 +83,10 @@ func (cmd *enrichCmd) Run(ctx context.Context, connect connector) error {
 			return err
 		}
 	}
-	mounts := map[string]disk.Volume{}
-	for _, m := range disk.Mounted() {
-		for _, v := range vols {
-			if (selected == "" || selected == v.ID) && v.Holds(m.Fingerprint) {
-				mounts[v.ID] = m
-			}
-		}
-	}
+	mounts := view.OnlineMounts(vols)
+	maps.DeleteFunc(mounts, func(id string, _ disk.Volume) bool { return selected != "" && id != selected })
 	fmt.Fprintf(os.Stderr, "%s using %s / %s; at most %d contents\n", p.Key().Task, p.Key().Provider, p.Key().Model, cmd.Limit)
-	summary, runErr := enrich.Run(ctx, remote{bank}, enrich.Options{Config: cfg, Provider: p, Selection: selection, Mounts: mounts, Limit: cmd.Limit, Progress: func(f store.ContentFile, status string) {
+	summary, runErr := enrich.Run(ctx, bank, enrich.Options{Config: cfg, Provider: p, Selection: selection, Mounts: mounts, Limit: cmd.Limit, Progress: func(f store.ContentFile, status string) {
 		fmt.Fprintf(os.Stderr, "%s  %s: %s\n", f.Ref, f.Path, status)
 	}})
 	if cmd.JSON {
@@ -111,12 +105,7 @@ type analysisCmd struct {
 	JSON   bool   `help:"Print JSON."`
 }
 
-func (cmd *analysisCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *analysisCmd) Run(ctx context.Context, bank *client.Client) error {
 	cited, err := contentOf(ctx, bank, cmd.Target)
 	if err != nil {
 		return err

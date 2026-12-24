@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 )
 
 // Query limits. The timeout is a literal in the SET LOCAL below because
@@ -42,13 +44,6 @@ type QueryResult struct {
 	CutValues int `json:"cut_values" doc:"Values longer than 64 KiB, cut to their first 64 KiB. A cut value that was not text is a cut string of its JSON."`
 }
 
-// BadQueryError marks a failure caused by the caller's SQL or options, so the
-// server can answer 400 instead of 500.
-type BadQueryError struct{ Err error }
-
-func (e *BadQueryError) Error() string { return e.Err.Error() }
-func (e *BadQueryError) Unwrap() error { return e.Err }
-
 // Query runs one ad-hoc SQL query and returns up to limit rows (0 means the
 // default cap). It is the OLAP escape hatch behind `bank query`, held on a
 // separately authenticated, restricted connection. A READ ONLY transaction,
@@ -61,7 +56,7 @@ func (s *Store) Query(ctx context.Context, query string, limit int) (QueryResult
 		limit = queryDefaultRows
 	}
 	if limit < 1 || limit > queryMaxRows {
-		return QueryResult{}, &BadQueryError{fmt.Errorf("limit must be 1-%d, got %d", queryMaxRows, limit)}
+		return QueryResult{}, fail.Invalidf("limit must be 1-%d, got %d", queryMaxRows, limit)
 	}
 	if s.queryPool == nil {
 		return QueryResult{}, fmt.Errorf("ad-hoc queries require BANK_QUERY_DATABASE_URL with a restricted login role")
@@ -159,13 +154,11 @@ func capValue(v any) (any, int, bool) {
 	return s, len(s), true
 }
 
+// classifyQueryErr marks what Postgres refused as the caller's mistake.
 func classifyQueryErr(err error) error {
-	if err == nil {
-		return nil
-	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return &BadQueryError{err}
+		return fail.Invalidf("%s", err)
 	}
 	return err
 }

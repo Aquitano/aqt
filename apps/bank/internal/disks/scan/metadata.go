@@ -12,46 +12,30 @@ import (
 )
 
 func (r *run) readMetadata(ctx context.Context) error {
-	var err error
-	r.total, err = r.sc.MetadataTotals(ctx)
-	if err != nil || r.total == 0 {
+	total, err := r.sc.MetadataTotals(ctx)
+	if err != nil {
 		return err
 	}
-	r.done, r.seen = 0, map[int64]bool{}
-	r.progress(true)
 	exiftool := metadata.NewReader(r.o.Config.Metadata.ExifTool)
 	defer exiftool.Close()
-	var after store.ContentFile
 	// A page is fetched before its results commit, so it can hold two copies.
 	read := map[int64]bool{}
-	for {
-		batch, err := r.sc.NextMetadata(ctx, after, 64)
-		if err != nil || len(batch) == 0 {
-			return err
-		}
-		for _, p := range batch {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			r.count(p.ContentID)
-			if r.rulesFor(p.Path).SkipContent(p.Path) || read[p.ContentID] {
-				continue
+	return contents(ctx, r, total, func(p store.ContentFile) int64 { return p.ContentID },
+		func(ctx context.Context, after store.ContentFile) ([]store.ContentFile, error) {
+			return r.sc.NextMetadata(ctx, after, pageSize)
+		},
+		func(ctx context.Context, p store.ContentFile) error {
+			if r.folders.For(p.Path).SkipContent(p.Path) || read[p.ContentID] {
+				return nil
 			}
 			if max := r.o.Config.Metadata.MaxBytes; max > 0 && p.Size > max {
 				r.sc.Skip(p.Path, "too_big", "", "over metadata.max_bytes")
-				continue
+				return nil
 			}
 			ok, err := r.readOneMetadata(ctx, exiftool, p)
-			if err != nil {
-				return err
-			}
 			read[p.ContentID] = ok
-		}
-		after = batch[len(batch)-1]
-		if err := r.sc.MaybeCommit(ctx); err != nil {
 			return err
-		}
-	}
+		})
 }
 
 func (r *run) readOneMetadata(ctx context.Context, exiftool *metadata.Reader, p store.ContentFile) (bool, error) {

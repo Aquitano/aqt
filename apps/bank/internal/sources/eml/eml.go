@@ -5,6 +5,7 @@ package eml
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -137,16 +138,6 @@ func GmailThreadID(thread uint64) string {
 	return strconv.FormatUint(thread, 16)
 }
 
-// nativeThreadID prefers the explicit provider thread ID. Only a Takeout mbox,
-// an mbox in the gmail source, falls back to the X-GM-THRID header: Takeout
-// writes it, while in any other mail it is whatever the sender put there.
-func (m *Message) nativeThreadID(explicit string, takeout bool) string {
-	if explicit != "" || !takeout {
-		return explicit
-	}
-	return m.GmailThreadID
-}
-
 // parser collects body candidates while walking the MIME tree.
 type parser struct {
 	out   *Message
@@ -195,10 +186,7 @@ func (p *parser) walk(contentType, transferEncoding, disposition string, r io.Re
 	}
 
 	disp, dispParams := parseDisposition(disposition)
-	filename := decodeHeader(dispParams["filename"])
-	if filename == "" {
-		filename = decodeHeader(params["name"])
-	}
+	filename := decodeHeader(cmp.Or(dispParams["filename"], params["name"]))
 	isText := mediaType == "text/plain" || mediaType == "text/html"
 
 	data, err := io.ReadAll(decodeTransfer(r, transferEncoding))

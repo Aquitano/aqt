@@ -38,19 +38,10 @@ func CheckVolume(source disk.Fingerprint, base string) error {
 	return nil
 }
 
-// Copy reads through disk.Open and checks the bytes against the catalogue hash.
-// External programs receive this copy, never the original's path or handle.
-func (w *Workspace) Copy(ctx context.Context, source string, digest content.Digest, maxBytes int64) (path string, err error) {
-	f, err := disk.Open(source)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	return w.CopyOpen(ctx, f, digest, maxBytes)
-}
-
-// CopyOpen verifies an already-open source. The caller retains its handle.
-func (w *Workspace) CopyOpen(ctx context.Context, f *os.File, digest content.Digest, maxBytes int64) (path string, err error) {
+// Copy copies an open source, whose handle stays the caller's, and checks the
+// bytes against the catalogue hash. External programs receive this copy, never
+// the original's path or handle.
+func (w *Workspace) Copy(ctx context.Context, f *os.File, digest content.Digest, maxBytes int64) (path string, err error) {
 	info, err := f.Stat()
 	if err != nil {
 		return "", err

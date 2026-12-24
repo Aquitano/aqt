@@ -24,8 +24,8 @@ func TestChatGPTBranchesUseMessageIDsAndFollowStructuralParents(t *testing.T) {
 	if err := json.Unmarshal([]byte(branchedExport), &convs); err != nil {
 		t.Fatal(err)
 	}
-	messages := parseChatGPTConversation(convs[0])
-	byID := map[string]message{}
+	messages := parseChatGPTConversation(convs[0], chatGPTAssets{})
+	byID := map[string]ingest.Message{}
 	for _, m := range messages {
 		byID[m.ExternalID] = m
 	}
@@ -46,7 +46,7 @@ func TestChatGPTBranchesImportAndReimport(t *testing.T) {
 	target := importtest.Target(t, chatgptKind)
 	st := target.Store
 	ctx := context.Background()
-	path := writeFile(t, t.TempDir(), "conversations.json", branchedExport)
+	path := importtest.Write(t, t.TempDir(), "conversations.json", branchedExport)
 
 	got := importtest.MustImport(t, target, "chatgpt", path, nil)
 	if got.Report.Inserted != 4 || got.Status != "complete" {
@@ -71,7 +71,7 @@ func TestChatGPTBranchesImportAndReimport(t *testing.T) {
 	}
 
 	// A malformed input is still stored, and its failure recorded on it.
-	bad := writeFile(t, t.TempDir(), "conversations.json", "not json")
+	bad := importtest.Write(t, t.TempDir(), "conversations.json", "not json")
 	failed, err := importtest.Import(t, target, "chatgpt", bad, nil)
 	if err == nil || failed.Status != "failed" {
 		t.Fatalf("malformed input: %+v %v", failed, err)
@@ -81,7 +81,7 @@ func TestChatGPTBranchesImportAndReimport(t *testing.T) {
 func TestChatGPTCompletenessReportKeepsMissingAndUnsupportedDetails(t *testing.T) {
 	target := importtest.Target(t, chatgptKind)
 	raw := `[{"id":"gaps","mapping":{"q":{"message":{"id":"question","author":{"role":"user"},"metadata":{"attachments":[{"id":"file-absent","name":"lost.pdf"}]},"content":{"parts":["Text",{"content_type":"unknown_widget","payload":42}]}}}}}]`
-	path := writeFile(t, t.TempDir(), "conversations.json", raw)
+	path := importtest.Write(t, t.TempDir(), "conversations.json", raw)
 
 	got := importtest.MustImport(t, target, "chatgpt", path, nil)
 	r := got.Report

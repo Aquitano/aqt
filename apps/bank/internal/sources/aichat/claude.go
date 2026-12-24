@@ -1,6 +1,7 @@
 package aichat
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -48,11 +49,7 @@ func (Claude) Parse(_ context.Context, raw ingest.Raw, _ Options, out ingest.Emi
 	}
 	files, err := eachConversation(raw, exp.FS, out, func(file string, c claudeConversation) error {
 		thread := claudeThread(c)
-		named := c.Name
-		if named == "" {
-			named = thread
-		}
-		return emitConversation(out, "claude", file+": conversation "+thread, named, parseClaudeConversation(c), nil)
+		return emitConversation(out, "claude", file+": conversation "+thread, cmp.Or(c.Name, thread), parseClaudeConversation(c))
 	})
 	if err != nil {
 		return err
@@ -65,16 +62,11 @@ func (Claude) Parse(_ context.Context, raw ingest.Raw, _ Options, out ingest.Emi
 
 // claudeThread picks the conversation's identity. The uuid is the stable one;
 // the name is display data and repeats across unrelated conversations.
-func claudeThread(c claudeConversation) string {
-	if c.UUID != "" {
-		return c.UUID
-	}
-	return c.Name
-}
+func claudeThread(c claudeConversation) string { return cmp.Or(c.UUID, c.Name) }
 
-func parseClaudeConversation(c claudeConversation) []message {
+func parseClaudeConversation(c claudeConversation) []ingest.Message {
 	thread := claudeThread(c)
-	var out []message
+	var out []ingest.Message
 	for _, m := range c.ChatMessages {
 		body := strings.TrimSpace(m.Text)
 		if body == "" {
@@ -93,10 +85,10 @@ func parseClaudeConversation(c claudeConversation) []message {
 		if sender == "human" {
 			sender = "user"
 		}
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID:       m.UUID,
 			ParentExternalID: m.ParentUUID,
-			Thread:           thread,
+			ThreadID:         thread,
 			Subject:          c.Name,
 			Sender:           sender,
 			Body:             body,

@@ -102,22 +102,13 @@ func TestSharedTempMigratesAliasesAndRejectsConflicts(t *testing.T) {
 func TestProgrammaticValidation(t *testing.T) {
 	c := Default()
 	c.AI.MaxBytes = -1
-	if c.AI.Validate() == nil || c.Validate() == nil {
+	if c.Validate() == nil {
 		t.Fatal("negative AI byte limit accepted")
 	}
 	c = Default()
 	c.Archives.Depth = -1
-	if c.ValidateScan() == nil || c.Validate() == nil {
+	if c.Validate() == nil {
 		t.Fatal("negative archive depth accepted")
-	}
-	c = Default()
-	c.Metadata.Temp = "/scratch"
-	if err := c.NormalizeTemp(); err != nil || c.Temp != "/scratch" || c.Metadata.Temp != "" {
-		t.Fatalf("programmatic legacy temp: %+v, %v", c, err)
-	}
-	c.AI.Temp = "/other"
-	if err := c.NormalizeTemp(); err == nil {
-		t.Fatal("programmatic temp conflict accepted")
 	}
 }
 

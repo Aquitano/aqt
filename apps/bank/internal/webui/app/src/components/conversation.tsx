@@ -19,20 +19,29 @@ import {
   MessageScroller,
   MessageScrollerButton,
   MessageScrollerContent,
+  MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@aqt/ui/components/message-scroller";
 import { cn } from "@aqt/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { Paperclip } from "lucide-react";
-import { memo, useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { FilePreview } from "@/components/file-preview";
 import { MessageProvenance } from "@/components/message-provenance";
 import { getMessageBranch, getMessageParent, type Message as BankMessage } from "@/lib/api";
-import { fmtDay, fmtTime, isMarkdownSource, isMe, Linkified, sourceHue } from "@/lib/format";
+import {
+  fmtBytes,
+  fmtDay,
+  fmtTime,
+  isMarkdownSource,
+  isMe,
+  Linkified,
+  sourceHue,
+} from "@/lib/format";
 import { messageLink } from "@/lib/navigation";
 
 function initials(name: string) {
@@ -59,19 +68,19 @@ function SenderAvatar({ name }: { name: string }) {
   );
 }
 
-function fmtBytes(n?: number) {
-  if (!n) return undefined;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
 function MessageLink({ m }: { m: BankMessage }) {
-  return m.ref ? (
+  return (
     <a className="text-xs text-muted-foreground underline" href={messageLink(m.ref)}>
       Message link
     </a>
-  ) : null;
+  );
+}
+
+function textNote(status?: string) {
+  if (!status || status === "ok" || status === "manual") return undefined;
+  return status === "needs_ocr"
+    ? "Needs OCR to search text"
+    : `Text: ${status.replaceAll("_", " ")}`;
 }
 
 function Attachments({ m }: { m: BankMessage }) {
@@ -79,40 +88,37 @@ function Attachments({ m }: { m: BankMessage }) {
   if (!m.attachments?.length) return null;
   return (
     <div className="flex flex-col gap-1.5">
-      {m.attachments.map((a) => (
-        <div key={a.blake3 + a.filename}>
-          <button
-            type="button"
-            className="block w-full text-left"
-            aria-expanded={open === a.blake3 + a.filename}
-            onClick={() => setOpen(open === a.blake3 + a.filename ? null : a.blake3 + a.filename)}
-          >
-            <Attachment size="sm" className="hover:bg-accent">
-              <AttachmentMedia>
-                <Paperclip className="size-3.5" />
-              </AttachmentMedia>
-              <AttachmentContent>
-                <AttachmentTitle>{a.filename}</AttachmentTitle>
-                {a.text_status && !["ok", "manual"].includes(a.text_status) && (
-                  <AttachmentDescription>
-                    {a.text_status === "needs_ocr"
-                      ? "Needs OCR to search text"
-                      : `Text: ${a.text_status.replaceAll("_", " ")}`}
-                  </AttachmentDescription>
-                )}
-                {fmtBytes(a.size_bytes) && (
-                  <AttachmentDescription>{fmtBytes(a.size_bytes)}</AttachmentDescription>
-                )}
-              </AttachmentContent>
-            </Attachment>
-          </button>
-          {open === a.blake3 + a.filename && (
-            <div className="mt-2 rounded border p-3">
-              <FilePreview file={a} />
-            </div>
-          )}
-        </div>
-      ))}
+      {m.attachments.map((a) => {
+        const key = a.blake3 + a.filename;
+        const notes = [textNote(a.text_status), fmtBytes(a.size_bytes)].filter(Boolean);
+        return (
+          <div key={key}>
+            <button
+              type="button"
+              className="block w-full text-left"
+              aria-expanded={open === key}
+              onClick={() => setOpen(open === key ? null : key)}
+            >
+              <Attachment size="sm" className="hover:bg-accent">
+                <AttachmentMedia>
+                  <Paperclip className="size-3.5" />
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle>{a.filename}</AttachmentTitle>
+                  {notes.length > 0 && (
+                    <AttachmentDescription>{notes.join(" · ")}</AttachmentDescription>
+                  )}
+                </AttachmentContent>
+              </Attachment>
+            </button>
+            {open === key && (
+              <div className="mt-2 rounded border p-3">
+                <FilePreview file={a} />
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -120,12 +126,6 @@ function Attachments({ m }: { m: BankMessage }) {
 function ReplyContext({ m }: { m: BankMessage }) {
   const [open, setOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
-  const parent = useQuery({
-    queryKey: ["parent", m.ref],
-    queryFn: () => getMessageParent(m.ref),
-    enabled: open,
-    retry: false,
-  });
   if (!m.parent_external_id && !m.branch_id) return null;
   return (
     <div className="mb-2 border-b pb-2 text-xs text-muted-foreground">
@@ -137,7 +137,7 @@ function ReplyContext({ m }: { m: BankMessage }) {
         <button
           type="button"
           aria-expanded={open}
-          className="text-left underline"
+          className="mr-3 underline"
           onClick={() => setOpen(!open)}
         >
           View parent message
@@ -147,27 +147,30 @@ function ReplyContext({ m }: { m: BankMessage }) {
         <button
           type="button"
           aria-expanded={branchOpen}
-          className="ml-3 underline"
+          className="underline"
           onClick={() => setBranchOpen(!branchOpen)}
         >
           Read branch to here
         </button>
       )}
       {branchOpen && <BranchReader messageRef={m.ref} />}
-      {open && (
-        <div className="mt-2 border-l-2 pl-2 whitespace-pre-wrap">
-          {parent.isPending ? (
-            "Loading parent…"
-          ) : parent.isError ? (
-            parent.error.message
-          ) : (
-            <>
-              <p className="font-medium">{parent.data.sender}</p>
-              {parent.data.body || "Message has no text"}
-            </>
-          )}
-        </div>
-      )}
+      {open && <ParentReader messageRef={m.ref} />}
+    </div>
+  );
+}
+
+function ParentReader({ messageRef }: { messageRef: string }) {
+  const parent = useQuery({
+    queryKey: ["parent", messageRef],
+    queryFn: () => getMessageParent(messageRef),
+    retry: false,
+  });
+  if (parent.isPending) return <p className="mt-2">Loading parent…</p>;
+  if (parent.isError) return <p role="alert">{parent.error.message}</p>;
+  return (
+    <div className="mt-2 border-l-2 pl-2 whitespace-pre-wrap">
+      <p className="font-medium">{parent.data.sender}</p>
+      {parent.data.body || "Message has no text"}
     </div>
   );
 }
@@ -206,15 +209,15 @@ const MEDIA_TAG =
   /^\[(photo|video|voice message|GIF|sticker|document|location|contact card[^\]]*)\]\s*/;
 
 // AI transcripts are markdown and render as such; everything else is plain
-// text with clickable, shortened URLs. Memoized: archive messages never change.
-const Body = memo(function Body({ m }: { m: BankMessage }) {
+// text with clickable, shortened URLs.
+function Body({ m }: { m: BankMessage }) {
+  const body = m.body ?? "";
   if (isMarkdownSource(m.source))
     return (
       <div className="prose prose-sm max-w-none prose-invert prose-headings:my-2 prose-p:my-1.5 prose-a:break-all prose-pre:overflow-x-auto prose-pre:whitespace-pre-wrap">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.body ?? ""}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
       </div>
     );
-  const body = m.body ?? "";
   const tag = body.match(MEDIA_TAG);
   return (
     <span className="whitespace-pre-wrap">
@@ -227,7 +230,7 @@ const Body = memo(function Body({ m }: { m: BankMessage }) {
       <Linkified text={tag ? body.slice(tag[0].length) : body} />
     </span>
   );
-});
+}
 
 // Consecutive messages from the same sender on the same day render as one
 // MessageGroup: header once, avatar once, timestamps on hover (always on the
@@ -243,7 +246,7 @@ function buildRuns(messages: BankMessage[]): Run[] {
   const runs: Run[] = [];
   for (const m of messages) {
     const day = fmtDay(m.sent_at);
-    const sender = m.sender || "—";
+    const sender = m.sender || "Unknown sender";
     const last = runs[runs.length - 1];
     if (last && last.day === day && last.sender === sender && !m.parent_external_id && !m.branch_id)
       last.messages.push(m);
@@ -271,12 +274,7 @@ function RunBlock({ run, flashRef, solo }: { run: Run; flashRef?: string; solo: 
     const showHeader = i === 0 && !run.me && !solo;
     const showFooter = lastOfRun && (run.me || solo);
     return (
-      <Message
-        key={m.ref}
-        align={run.me ? "end" : "start"}
-        data-mid={m.ref}
-        data-external-id={m.external_id}
-      >
+      <Message key={m.ref} align={run.me ? "end" : "start"} data-mid={m.ref}>
         {!run.me && (
           <MessageAvatar className={cn(!lastOfRun && "invisible")}>
             <SenderAvatar name={run.sender} />
@@ -341,134 +339,105 @@ function RunBlock({ run, flashRef, solo }: { run: Run; flashRef?: string; solo: 
 
 // A lone message (typically an email) is a document, not a chat: read
 // top-down, full width, sender line instead of an avatar bubble.
-function DocumentView({ title, meta, m }: { title: ReactNode; meta: string; m: BankMessage }) {
+function DocumentView({ m }: { m: BankMessage }) {
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-baseline gap-2.5 border-b px-6 py-3">
-        <span className="truncate text-base font-semibold">{title}</span>
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{meta}</span>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <article className="mx-auto max-w-3xl px-6 py-6">
-          {m.subject && <h1 className="mb-1 text-lg font-semibold">{m.subject}</h1>}
-          <div className="mb-5 flex flex-wrap items-baseline gap-x-2 border-b pb-3 text-xs text-muted-foreground">
-            <span className="font-medium text-foreground/80">{m.sender || "—"}</span>
-            {m.recipients?.length ? <span>→ {m.recipients.join(", ")}</span> : null}
-            <span className="ml-auto">
-              {fmtDay(m.sent_at)}, {fmtTime(m.sent_at)}
-            </span>
-            <MessageLink m={m} />
-          </div>
-          <div className="text-sm leading-relaxed">
-            <ReplyContext m={m} />
-            <Body m={m} />
-          </div>
-          <div className="mt-4">
-            <Attachments m={m} />
-            <MessageProvenance message={m} />
-          </div>
-        </article>
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <article className="mx-auto max-w-3xl px-6 py-6">
+        {m.subject && <h1 className="mb-1 text-lg font-semibold">{m.subject}</h1>}
+        <div className="mb-5 flex flex-wrap items-baseline gap-x-2 border-b pb-3 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground/80">{m.sender || "Unknown sender"}</span>
+          {m.recipients?.length ? <span>→ {m.recipients.join(", ")}</span> : null}
+          <span className="ml-auto">
+            {fmtDay(m.sent_at)}, {fmtTime(m.sent_at)}
+          </span>
+          <MessageLink m={m} />
+        </div>
+        <div className="text-sm leading-relaxed">
+          <ReplyContext m={m} />
+          <Body m={m} />
+        </div>
+        <div className="mt-4">
+          <Attachments m={m} />
+          <MessageProvenance message={m} />
+        </div>
+      </article>
     </div>
+  );
+}
+
+function ChatView({ pages, flashRef }: { pages: BankMessage[][]; flashRef?: string }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const lastFlashed = useRef<string | null>(null);
+
+  // The scroller starts pinned to the bottom; a flashed search hit overrides
+  // that and centers the hit instead.
+  useEffect(() => {
+    if (!flashRef || lastFlashed.current === flashRef) return;
+    const target = viewportRef.current?.querySelector(`[data-mid="${flashRef}"]`);
+    if (!target) return;
+    target.scrollIntoView({ block: "center" });
+    lastFlashed.current = flashRef;
+  }, [pages, flashRef]);
+
+  // The scroller keeps the reader's place by the run in view, so a page that
+  // loads later must not add messages to a run already shown.
+  const runs = pages.flatMap(buildRuns);
+  // 1:1 chats need no per-run sender headers; the title already says who
+  const solo = new Set(runs.filter((r) => !r.me).map((r) => r.sender)).size <= 1;
+  return (
+    <MessageScrollerProvider>
+      <MessageScroller className="min-h-0 flex-1">
+        <MessageScrollerViewport ref={viewportRef}>
+          <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-0 px-6 py-5">
+            {runs.map((run, i) => {
+              const newDay = runs[i - 1]?.day !== run.day;
+              const id = run.messages.at(-1)?.ref;
+              return (
+                <MessageScrollerItem
+                  key={id}
+                  messageId={id}
+                  className={cn("[content-visibility:visible]", !newDay && "mt-3.5")}
+                >
+                  {newDay && <DaySeparator day={run.day} />}
+                  <RunBlock run={run} flashRef={flashRef} solo={solo} />
+                </MessageScrollerItem>
+              );
+            })}
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton />
+      </MessageScroller>
+    </MessageScrollerProvider>
   );
 }
 
 export function Conversation({
   title,
   meta,
-  messages,
+  pages,
   flashRef,
   navigation,
 }: {
   title: ReactNode;
   meta: string;
-  messages: BankMessage[];
+  /** Oldest first, as they were loaded. */
+  pages: BankMessage[][];
   flashRef?: string;
   navigation?: ReactNode;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-
-  const scrollAnchor = useRef<{ id: string; top: number; count: number } | null>(null);
-  const rememberScroll = () => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const top = viewport.getBoundingClientRect().top;
-    const visible = Array.from(viewport.querySelectorAll<HTMLElement>("[data-mid]")).find(
-      (element) => element.getBoundingClientRect().bottom > top,
-    );
-    if (visible?.dataset.mid)
-      scrollAnchor.current = {
-        id: visible.dataset.mid,
-        top: visible.getBoundingClientRect().top,
-        count: messages.length,
-      };
-  };
-  useLayoutEffect(() => {
-    const saved = scrollAnchor.current;
-    const viewport = viewportRef.current;
-    if (!saved || !viewport || saved.count === messages.length) return;
-    const element = viewport.querySelector(`[data-mid="${saved.id}"]`);
-    if (element) viewport.scrollTop += element.getBoundingClientRect().top - saved.top;
-    scrollAnchor.current = null;
-  }, [messages]);
-
-  const lastFlashed = useRef<string | null>(null);
-
-  // The scroller starts pinned to the bottom; a flashed search hit overrides
-  // that and centers the hit instead.
-  useEffect(() => {
-    if (!flashRef || lastFlashed.current === flashRef || !messages.some((m) => m.ref === flashRef))
-      return;
-    const target = viewportRef.current?.querySelector(`[data-mid="${flashRef}"]`);
-    if (target) {
-      target.scrollIntoView({ block: "center" });
-      lastFlashed.current = flashRef;
-    }
-  }, [messages, flashRef]);
-
-  const [first] = messages;
-  if (first && messages.length === 1 && !flashRef)
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="flex shrink-0 items-center gap-2 px-6">{navigation}</div>
-        <DocumentView title={title} meta={meta} m={first} />
-      </div>
-    );
-
-  const runs = buildRuns(messages);
-  // 1:1 chats need no per-run sender headers; the title already says who
-  const senders = new Set(runs.filter((r) => !r.me).map((r) => r.sender));
-  const solo = senders.size <= 1;
-
+  const [first, second] = pages.flat();
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-baseline gap-2.5 border-b px-6 py-3">
         <span className="truncate text-base font-semibold">{title}</span>
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{meta}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-2 px-6 py-2" onClickCapture={rememberScroll}>
-        {navigation}
-      </div>
-      <MessageScrollerProvider>
-        <MessageScroller className="min-h-0 flex-1">
-          <MessageScrollerViewport ref={viewportRef}>
-            <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-0 px-6 py-5">
-              {runs.map((run, i) => {
-                const sep = runs[i - 1]?.day !== run.day;
-                return (
-                  <div key={run.messages[0].ref} className="contents">
-                    {sep && <DaySeparator day={run.day} />}
-                    <div className={cn(!sep && i > 0 && "mt-3.5")}>
-                      <RunBlock run={run} flashRef={flashRef} solo={solo} />
-                    </div>
-                  </div>
-                );
-              })}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
-      </MessageScrollerProvider>
+      {navigation && <div className="flex shrink-0 items-center gap-2 px-6 py-2">{navigation}</div>}
+      {first && !second && !flashRef ? (
+        <DocumentView m={first} />
+      ) : (
+        <ChatView pages={pages} flashRef={flashRef} />
+      )}
     </div>
   );
 }

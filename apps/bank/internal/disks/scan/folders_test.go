@@ -213,8 +213,9 @@ func TestArchiveDepthUpgradeRetainsCacheAfterNestedSkip(t *testing.T) {
 }
 
 func TestSatisfiedFolderDepthSkipsArchiveTransaction(t *testing.T) {
-	r := run{rules: config.Default().Rules("", "")}
-	if err := r.listArchive(t.Context(), store.PendingArchive{Path: "/copy.zip", Depth: r.rules.ArchiveDepth}); err != nil {
+	rules := config.Default().Rules("", "")
+	r := run{folders: config.NewFolders("", rules)}
+	if err := r.listArchive(t.Context(), store.PendingArchive{Path: "/copy.zip", Depth: rules.ArchiveDepth}); err != nil {
 		t.Fatal(err)
 	}
 }

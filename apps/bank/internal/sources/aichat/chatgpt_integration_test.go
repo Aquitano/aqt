@@ -17,18 +17,6 @@ var (
 	claudeKind  = importer.Register(Claude{}, "Claude.ai")
 )
 
-func writeFile(t *testing.T, dir, name, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestImportChatGPTSkipsEmptyConversations(t *testing.T) {
 	target := importtest.Target(t, chatgptKind)
 
@@ -43,7 +31,7 @@ func TestImportChatGPTSkipsEmptyConversations(t *testing.T) {
 	           "content": {"content_type": "multimodal_text", "parts": [
 	             {"content_type": "audio_asset_pointer", "asset_pointer": "file-service://wav-1"}]}}}}}
 	]`
-	path := writeFile(t, t.TempDir(), "conversations.json", export)
+	path := importtest.Write(t, t.TempDir(), "conversations.json", export)
 
 	got := importtest.MustImport(t, target, "chatgpt", path, nil)
 	if got.Report.Inserted != 1 || got.Report.Issues[ingest.Skipped] != 1 {
@@ -72,10 +60,10 @@ const cgptAssetExport = `[{
 func writeChatGPTAssetExport(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "chatgpt-export")
-	writeFile(t, dir, "conversations.json", cgptAssetExport)
-	writeFile(t, dir, "file-Img1.dat", "PNG BYTES")
-	writeFile(t, dir, "file_00aa.dat", "SEDIMENT BYTES")
-	writeFile(t, dir, "conversation_asset_file_names.json", `{"file-Img1.dat": "shot.png"}`)
+	importtest.Write(t, dir, "conversations.json", cgptAssetExport)
+	importtest.Write(t, dir, "file-Img1.dat", "PNG BYTES")
+	importtest.Write(t, dir, "file_00aa.dat", "SEDIMENT BYTES")
+	importtest.Write(t, dir, "conversation_asset_file_names.json", `{"file-Img1.dat": "shot.png"}`)
 	return dir
 }
 

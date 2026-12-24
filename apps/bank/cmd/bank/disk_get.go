@@ -17,7 +17,7 @@ type getCmd struct {
 	JSON   bool   `help:"Print the verified digest, destination and source as JSON."`
 }
 
-func (cmd *getCmd) Run(ctx context.Context, connect connector) error {
+func (cmd *getCmd) Run(ctx context.Context, bank *client.Client) error {
 	id, cited, err := parseTarget(cmd.Target)
 	if err != nil {
 		return err
@@ -26,11 +26,6 @@ func (cmd *getCmd) Run(ctx context.Context, connect connector) error {
 	if err != nil {
 		return err
 	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	content, err := client.Call(ctx, bank, server.GetDiskCopies, server.CopiesInput{Ref: cited, Entry: id})
 	if err != nil {
 		return err

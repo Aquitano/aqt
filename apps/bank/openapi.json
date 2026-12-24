@@ -216,23 +216,6 @@
           },
           "owner": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -263,23 +246,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           },
           "ref": {
             "type": "string"
@@ -316,23 +282,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -878,23 +827,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -2127,23 +2059,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -2422,23 +2337,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -2458,23 +2356,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -2743,23 +2624,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -3247,23 +3111,6 @@
           "message": {
             "type": "string"
           },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
-          },
           "retired": {
             "$ref": "#/components/schemas/RetiredMessage"
           }
@@ -3402,23 +3249,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -4522,23 +4352,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -5386,23 +5199,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [
@@ -5422,23 +5218,6 @@
           },
           "message": {
             "type": "string"
-          },
-          "recovery": {
-            "properties": {
-              "action": {
-                "description": "What to do, in a few words.",
-                "type": "string"
-              },
-              "instructions": {
-                "description": "How to do it.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "instructions"
-            ],
-            "type": "object"
           }
         },
         "required": [

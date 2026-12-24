@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
+	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/jackc/pgx/v5"
@@ -122,6 +124,7 @@ func TestVolumeIdentityNeedsExplicitAmbiguityDecision(t *testing.T) {
 
 func TestCatalogueVerificationScopeAndBaseline(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
+	bank := client.InProcess(server.New(st, nil, t.TempDir(), nil).LocalHandler())
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -163,7 +166,7 @@ insert into entries(id,volume_id,parent_id,kind,name,raw_name,path,hash_state,fi
 		}
 	}
 	var results []Result
-	summary, err := Run(ctx, st, volume, "/files", m, func(r Result) error { results = append(results, r); return nil })
+	summary, err := Run(ctx, bank, volume, "/files", m, func(r Result) error { results = append(results, r); return nil })
 	if err == nil || !summary.Complete || summary.Matched != 1 || summary.Mismatched != 1 || summary.Missing != 1 || summary.Unknown != 1 || len(results) != 4 {
 		t.Fatalf("%+v, %v; %+v", summary, err, results)
 	}
@@ -171,13 +174,13 @@ insert into entries(id,volume_id,parent_id,kind,name,raw_name,path,hash_state,fi
 	if err := conn.QueryRow(ctx, `select c.blake3=$1 and e.content_id=$2 and e.hash_state='done' from entries e join contents c on c.id=e.content_id where e.id=2`, digest[:], content).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatalf("baseline changed: %v", err)
 	}
-	summary, err = Run(ctx, st, volume, "/unknown", m, func(r Result) error { return nil })
+	summary, err = Run(ctx, bank, volume, "/unknown", m, func(r Result) error { return nil })
 	if err == nil || !summary.Complete || summary.Unknown != 1 {
 		t.Fatalf("unknown scope: %+v, %v", summary, err)
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	summary, err = Run(cancelCtx, st, volume, "/files", m, func(r Result) error { cancel(); return nil })
+	summary, err = Run(cancelCtx, bank, volume, "/files", m, func(r Result) error { cancel(); return nil })
 	if !errors.Is(err, context.Canceled) || summary.Complete || summary.Mismatched != 1 {
 		t.Fatalf("partial: %+v, %v", summary, err)
 	}

@@ -21,15 +21,7 @@ var kind = importer.Register(Source{}, "Discord data package")
 func packageDir(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	write := func(rel, content string) {
-		p := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := func(name, content string) { importtest.Write(t, root, name, content) }
 	write("account/user.json", `{"username":"me"}`)
 	write("messages/index.json", `{"1":"Direct Message with alice","2":"Direct Message with bob","3":"general"}`)
 	write("messages/c1/messages.csv",

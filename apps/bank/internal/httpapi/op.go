@@ -18,8 +18,15 @@ type StreamOp[I any] struct{ Operation }
 // Register adds op to api. adjust changes Huma's operation before it is
 // registered, such as its body limits. The result is the operation as
 // registered, on which a streamed request body is documented.
-func Register[I, O any](api huma.API, op Op[I, O], handler func(context.Context, *I) (*Body[O], error), adjust ...func(*huma.Operation)) *huma.Operation {
-	return register(api, op.Operation, handler, adjust)
+func Register[I, O any](api huma.API, op Op[I, O], handler func(context.Context, *I) (O, error), adjust ...func(*huma.Operation)) *huma.Operation {
+	type body struct{ Body O }
+	return register(api, op.Operation, func(ctx context.Context, in *I) (*body, error) {
+		out, err := handler(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return &body{out}, nil
+	}, adjust)
 }
 
 // RegisterEmpty adds an operation that answers with a status and no body.

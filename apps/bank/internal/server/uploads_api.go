@@ -41,7 +41,7 @@ func (s *Server) registerUploadsAPI(api huma.API) {
 	for _, kind := range s.kinds {
 		s.registerImport(api, kind)
 	}
-	httpapi.Register(api, UploadLibraryFiles, s.uploadLibraryFiles, func(op *huma.Operation) {
+	serveLibrary(api, UploadLibraryFiles, s.uploadLibraryFiles, func(op *huma.Operation) {
 		op.DefaultStatus = http.StatusCreated
 	}).RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
 		"multipart/form-data": {Schema: &huma.Schema{Type: "object", Properties: map[string]*huma.Schema{
@@ -65,7 +65,7 @@ func ImportOp(kind importer.Kind) httpapi.Op[ImportInput, store.RawInput] {
 // registerImport serves one kind's import route. Its options field has the
 // kind's own options schema.
 func (s *Server) registerImport(api huma.API, kind importer.Kind) {
-	registered := httpapi.Register(api, ImportOp(kind), func(ctx context.Context, in *ImportInput) (*httpapi.Body[store.RawInput], error) {
+	registered := serve(api, ImportOp(kind), func(ctx context.Context, in *ImportInput) (store.RawInput, error) {
 		return s.importInput(ctx, kind, in)
 	})
 	// Every source names its type Options, so the schema is inlined from a
@@ -100,10 +100,10 @@ var imports = make(chan struct{}, 2)
 // maxOptions bounds the options field, which is read into memory.
 const maxOptions = 64 << 10
 
-func (s *Server) importInput(ctx context.Context, kind importer.Kind, in *ImportInput) (*httpapi.Body[store.RawInput], error) {
+func (s *Server) importInput(ctx context.Context, kind importer.Kind, in *ImportInput) (store.RawInput, error) {
 	parts, err := in.Multipart(maxUpload)
 	if err != nil {
-		return nil, err
+		return store.RawInput{}, err
 	}
 	target := importer.Target{Store: s.db, Blobs: s.blobs, Kinds: s.kinds}
 	var options json.RawMessage
@@ -111,45 +111,45 @@ func (s *Server) importInput(ctx context.Context, kind importer.Kind, in *Import
 	for id == 0 {
 		part, err := parts.NextPart()
 		if errors.Is(err, io.EOF) {
-			return nil, httpapi.Invalid.New("no file field in upload")
+			return store.RawInput{}, httpapi.Invalid.New("no file field in upload")
 		}
 		if err != nil {
-			return nil, cmp.Or(in.Failed(), error(httpapi.Invalid.New("malformed multipart body: "+err.Error())))
+			return store.RawInput{}, cmp.Or(in.Failed(), error(httpapi.Invalid.New("malformed multipart body: "+err.Error())))
 		}
 		switch part.FormName() {
 		case "options":
 			if options != nil {
-				return nil, httpapi.Invalid.New("duplicate options field")
+				return store.RawInput{}, httpapi.Invalid.New("duplicate options field")
 			}
 			if options, err = io.ReadAll(io.LimitReader(part, maxOptions+1)); err != nil {
-				return nil, cmp.Or(in.Failed(), error(httpapi.Invalid.New("reading options: "+err.Error())))
+				return store.RawInput{}, cmp.Or(in.Failed(), error(httpapi.Invalid.New("reading options: "+err.Error())))
 			}
 			if len(options) > maxOptions {
-				return nil, httpapi.Invalid.New("options are larger than 64 KiB")
+				return store.RawInput{}, httpapi.Invalid.New("options are larger than 64 KiB")
 			}
 		case "file":
 			name := filepath.Base(filepath.FromSlash(strings.ReplaceAll(part.FileName(), "\\", "/")))
 			id, err = importer.Store(ctx, target, kind.Name, name, part, options)
 			if err != nil {
-				return nil, cmp.Or(in.Failed(), importFailure(err))
+				return store.RawInput{}, cmp.Or(in.Failed(), importFailure(err))
 			}
 		}
 		part.Close()
 	}
 	if _, err := parts.NextPart(); !errors.Is(err, io.EOF) {
-		return nil, cmp.Or(in.Failed(), error(httpapi.Invalid.New("file must be the final multipart field")))
+		return store.RawInput{}, cmp.Or(in.Failed(), error(httpapi.Invalid.New("file must be the final multipart field")))
 	}
 	select {
 	case imports <- struct{}{}:
 		defer func() { <-imports }()
 	case <-ctx.Done():
-		return nil, internal(ctx.Err())
+		return store.RawInput{}, internal(ctx.Err())
 	}
 	raw, err := importer.Run(ctx, target, id)
 	if err != nil {
-		return nil, importFailure(err)
+		return store.RawInput{}, importFailure(err)
 	}
-	return &httpapi.Body[store.RawInput]{Body: raw}, nil
+	return raw, nil
 }
 
 // importFailure classifies an import's error by the importer's contract: a
@@ -172,7 +172,7 @@ type UploadLibraryFilesInput struct {
 
 // uploadLibraryFiles checks everything the request names before it stores a
 // byte, so a refused upload leaves no blob that nothing refers to.
-func (s *Server) uploadLibraryFiles(ctx context.Context, in *UploadLibraryFilesInput) (*httpapi.Body[[]library.File], error) {
+func (s *Server) uploadLibraryFiles(ctx context.Context, in *UploadLibraryFilesInput) ([]library.File, error) {
 	source, account := cmp.Or(in.Source, "files"), cmp.Or(in.Account, "owner")
 	if err := ingest.ValidSource(source); err != nil {
 		return nil, httpapi.Invalid.New(err.Error())
@@ -182,7 +182,7 @@ func (s *Server) uploadLibraryFiles(ctx context.Context, in *UploadLibraryFilesI
 	}
 	if in.ItemID != "" {
 		if _, err := s.db.LibraryItem(ctx, in.ItemID); err != nil {
-			return nil, libraryError(err)
+			return nil, err
 		}
 	}
 	parts, err := in.Multipart(maxUpload)
@@ -215,21 +215,15 @@ func (s *Server) uploadLibraryFiles(ctx context.Context, in *UploadLibraryFilesI
 			files[i].ItemIDs = []string{in.ItemID}
 		}
 	}
-	batch := library.ImportBatch{Version: 1, Files: files}
-	if err := batch.Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	if _, err := s.db.ImportLibrary(ctx, batch); err != nil {
-		return nil, libraryError(err)
+	if _, err := s.db.ImportLibrary(ctx, library.ImportBatch{Version: 1, Files: files}); err != nil {
+		return nil, err
 	}
 	for i := range files {
-		row, err := s.db.LibraryFile(ctx, files[i].ID)
-		if err != nil {
-			return nil, libraryError(err)
+		if files[i], err = s.db.LibraryFile(ctx, files[i].ID); err != nil {
+			return nil, err
 		}
-		files[i] = row
 	}
-	return &httpapi.Body[[]library.File]{Body: files}, nil
+	return files, nil
 }
 
 // storeUploadedFile stores one part's bytes. A part that is not a file is

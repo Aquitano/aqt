@@ -8,23 +8,23 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/scan"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
 
 type scanCmd struct {
-	Folder         string `arg:"" help:"Folder to scan."`
-	Config         string `help:"Configuration file."`
-	NoHash         bool   `help:"List only; hash on a later scan."`
-	RebuildContent bool   `help:"Rebuild archive listings and document text for selected content."`
-	Volume         string `help:"Use this known volume ID after an identity question."`
-	NewVolume      bool   `help:"Record a separate volume even if its fingerprint resembles one."`
-	LogLevel       string `default:"info" help:"Log level: debug, info, warn or error."`
-	JSON           bool   `help:"Print JSON."`
+	Folder         string     `arg:"" help:"Folder to scan."`
+	Config         string     `help:"Configuration file."`
+	NoHash         bool       `help:"List only; hash on a later scan."`
+	RebuildContent bool       `help:"Rebuild archive listings and document text for selected content."`
+	Volume         string     `help:"Use this known volume ID after an identity question."`
+	NewVolume      bool       `help:"Record a separate volume even if its fingerprint resembles one."`
+	LogLevel       slog.Level `default:"info" help:"Log level: debug, info, warn or error."`
+	JSON           bool       `help:"Print JSON."`
 }
 
 func (cmd *scanCmd) Validate() error {
@@ -37,24 +37,15 @@ func (cmd *scanCmd) Validate() error {
 	return nil
 }
 
-func (cmd *scanCmd) Run(ctx context.Context, connect connector) error {
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(cmd.LogLevel)); err != nil {
-		return fmt.Errorf("--log-level: %w", err)
-	}
+func (cmd *scanCmd) Run(ctx context.Context, bank *client.Client) error {
 	cfg, _, err := loadConfig(cmd.Config)
 	if err != nil {
 		return err
 	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 
-	log, logPath, closeLog := openScanLog(level)
+	log, logPath, closeLog := openScanLog(cmd.LogLevel)
 	defer closeLog()
-	log.Info("scan started", "build", buildRevision(), "args", os.Args[1:], "pid", os.Getpid())
+	log.Info("scan started", "build", buildVersion(), "args", os.Args[1:], "pid", os.Getpid())
 	p := &progressLine{tty: stderrIsTerminal(), started: time.Now()}
 	waiting := func(w scan.Wait) {
 		log.Warn("bank serve did not answer", "err", w.Err, "pause_ms", w.Pause.Milliseconds(), "open_until", w.OpenUntil)
@@ -174,24 +165,6 @@ func openScanLog(level slog.Level) (*slog.Logger, string, func()) {
 		return slog.New(slog.DiscardHandler), "", func() {}
 	}
 	return slog.New(slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level})), f.Name(), func() { f.Close() }
-}
-
-// buildRevision names the commit the binary was built from, for the log.
-func buildRevision() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	rev, dirty := "", ""
-	for _, s := range info.Settings {
-		switch {
-		case s.Key == "vcs.revision":
-			rev = s.Value[:min(len(s.Value), 12)]
-		case s.Key == "vcs.modified" && s.Value == "true":
-			dirty = "+dirty"
-		}
-	}
-	return rev + dirty
 }
 
 // progressLine redraws one status line on a terminal and prints one every

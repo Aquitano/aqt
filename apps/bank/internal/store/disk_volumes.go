@@ -2,12 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/fail"
@@ -48,14 +45,7 @@ func (e *AmbiguousVolumeError) Error() string {
 	return b.String()
 }
 
-const volumeColumns = `id, label, fs_type, serial, partition_id, device_serial, size_bytes, stable_ids, mount_path, first_seen, last_seen`
-
-func scanVolume(row pgx.Row) (Volume, error) {
-	var v Volume
-	err := row.Scan(&v.ID, &v.Label, &v.FS, &v.Serial, &v.PartitionID, &v.DeviceSerial, &v.Size, &v.StableIDs,
-		&v.MountPath, &v.FirstSeen, &v.LastSeen)
-	return v, err
-}
+const volumeColumns = `volumes.id::text as id, label, fs_type as fs, serial, partition_id, device_serial, size_bytes as size, stable_ids, mount_path, first_seen, last_seen`
 
 // Holds reports whether a mounted fingerprint is this volume. A partition
 // GUID or device serial only disqualifies when both sides recorded one: some
@@ -104,11 +94,7 @@ func (s *Store) ResolveVolume(ctx context.Context, mounted disk.Volume, forceID 
 		}
 		return s.touchVolume(ctx, v.ID, mounted)
 	}
-	rows, err := s.pool.Query(ctx, `select `+volumeColumns+` from volumes where fs_type = $1 and serial = $2`, fp.FS, fp.Serial)
-	if err != nil {
-		return Volume{}, err
-	}
-	candidates, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Volume, error) { return scanVolume(r) })
+	candidates, err := collect[Volume](ctx, s.pool, `select `+volumeColumns+` from volumes where fs_type = $1 and serial = $2`, fp.FS, fp.Serial)
 	if err != nil {
 		return Volume{}, err
 	}
@@ -124,44 +110,40 @@ func (s *Store) ResolveVolume(ctx context.Context, mounted disk.Volume, forceID 
 }
 
 func (s *Store) Volume(ctx context.Context, id string) (Volume, error) {
-	v, err := scanVolume(s.pool.QueryRow(ctx, `select `+volumeColumns+` from volumes where id::text = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, fmt.Errorf("no volume %s: %w", id, ErrNotFound)
+	v, err := one[Volume](ctx, s.pool, `select `+volumeColumns+` from volumes where id::text = $1`, id)
+	if err != nil {
+		return v, fmt.Errorf("no volume %s: %w", id, err)
 	}
-	return v, err
+	return v, nil
 }
 
 func (s *Store) insertVolume(ctx context.Context, m disk.Volume) (Volume, error) {
-	return scanVolume(s.pool.QueryRow(ctx, `
+	return one[Volume](ctx, s.pool, `
 		insert into volumes (label, fs_type, serial, partition_id, device_serial, size_bytes, stable_ids, mount_path)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		returning `+volumeColumns,
-		CleanText(m.Label), m.FS, m.Serial, m.PartitionID, m.DeviceSerial, m.Size, m.StableIDs, CleanText(m.Root)))
+		CleanText(m.Label), m.FS, m.Serial, m.PartitionID, m.DeviceSerial, m.Size, m.StableIDs, CleanText(m.Root))
 }
 
 // touchVolume records where and as what the volume was just seen. A device
 // serial can legitimately change when a disk moves to another enclosure, and
 // the user has confirmed the volume by then.
 func (s *Store) touchVolume(ctx context.Context, id string, m disk.Volume) (Volume, error) {
-	return scanVolume(s.pool.QueryRow(ctx, `
+	return one[Volume](ctx, s.pool, `
 		update volumes set label = $2, partition_id = coalesce(nullif($3, ''), partition_id),
 		       device_serial = coalesce(nullif($4, ''), device_serial), size_bytes = $5, mount_path = $6, last_seen = now()
 		where id = $1
 		returning `+volumeColumns,
-		id, CleanText(m.Label), m.PartitionID, m.DeviceSerial, m.Size, CleanText(m.Root)))
+		id, CleanText(m.Label), m.PartitionID, m.DeviceSerial, m.Size, CleanText(m.Root))
 }
 
 // FindVolume resolves a volume by id or label, as typed on the command line.
 func (s *Store) FindVolume(ctx context.Context, idOrLabel string) (Volume, error) {
-	rows, err := s.pool.Query(ctx, `select `+volumeColumns+` from volumes where id::text = $1 or lower(label) = lower($1)`, idOrLabel)
+	known, err := s.KnownVolumes(ctx)
 	if err != nil {
 		return Volume{}, err
 	}
-	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Volume, error) { return scanVolume(r) })
-	if err != nil {
-		return Volume{}, err
-	}
-	return oneVolume(found, idOrLabel)
+	return PickVolume(known, idOrLabel)
 }
 
 // PickVolume is FindVolume among volumes already listed, such as a client's
@@ -173,10 +155,6 @@ func PickVolume(vols []Volume, idOrLabel string) (Volume, error) {
 			found = append(found, v)
 		}
 	}
-	return oneVolume(found, idOrLabel)
-}
-
-func oneVolume(found []Volume, idOrLabel string) (Volume, error) {
 	switch len(found) {
 	case 0:
 		return Volume{}, fmt.Errorf("no volume %q: %w", idOrLabel, ErrNotFound)

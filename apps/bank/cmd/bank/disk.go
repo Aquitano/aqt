@@ -38,10 +38,6 @@ func (diskCmd) Help() string {
 		"or through the API in process from DATABASE_URL when it is unset."
 }
 
-// connector opens bank's API: the bank serve at BANK_URL, or its handler in
-// this process. The closer releases what it opened.
-type connector func(context.Context) (*client.Client, func(), error)
-
 // knownVolumes is every volume the catalogue has seen, with the fingerprints
 // this machine matches its mounts against.
 func knownVolumes(ctx context.Context, bank *client.Client) ([]store.Volume, error) {

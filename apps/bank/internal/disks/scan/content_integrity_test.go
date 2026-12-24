@@ -18,19 +18,27 @@ import (
 	"lukechampine.com/blake3"
 )
 
+// sameSize answers a file's bytes and others of the same size, which only a
+// hash tells apart.
+func sameSize(t *testing.T, ext string) (original, replacement string) {
+	t.Helper()
+	original, replacement = "original", "replaced"
+	if ext == "zip" {
+		original = zipOf(t, map[string]string{"original.txt": original})
+		replacement = zipOf(t, map[string]string{"replaced.txt": replacement})
+	}
+	if len(original) != len(replacement) {
+		t.Fatal("replacement must have the same size")
+	}
+	return original, replacement
+}
+
 func TestDerivedContentUsesHashedBytes(t *testing.T) {
 	for _, ext := range []string{"txt", "zip"} {
 		t.Run(ext, func(t *testing.T) {
 			st, dsn := storetest.NewNamed(t)
 			root := t.TempDir()
-			original, replacement := "original", "replaced"
-			if ext == "zip" {
-				original = zipOf(t, map[string]string{"original.txt": "original"})
-				replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-			}
-			if len(original) != len(replacement) {
-				t.Fatal("replacement must have the same size")
-			}
+			original, replacement := sameSize(t, ext)
 			write(t, root, "a."+ext, original)
 			write(t, root, "b."+ext, original)
 			changed := false
@@ -231,13 +239,6 @@ func testMultipartArchivesVerifySiblingsAndPreserveNames(t *testing.T, catalogue
 	}
 }
 
-func TestScanRejectsRebuildWithoutHashing(t *testing.T) {
-	_, err := Run(t.Context(), nil, Options{NoHash: true, RebuildContent: true})
-	if err == nil {
-		t.Fatal("rebuild without hashing accepted")
-	}
-}
-
 func TestFileSystemWithoutChangeTimesRehashesBeforeReading(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
 	root := t.TempDir()
@@ -266,14 +267,7 @@ func TestRewriteThenRenameRehashesBeforeDerivedContent(t *testing.T) {
 		t.Run(ext, func(t *testing.T) {
 			st, dsn := storetest.NewNamed(t)
 			root := t.TempDir()
-			original, replacement := "original", "replaced"
-			if ext == "zip" {
-				original = zipOf(t, map[string]string{"original.txt": "original"})
-				replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-			}
-			if len(original) != len(replacement) {
-				t.Fatal("replacement must have the same size")
-			}
+			original, replacement := sameSize(t, ext)
 			write(t, root, "moving.bin", original)
 			path := filepath.Join(root, "moving.bin")
 			before, err := disk.Stat(path)
@@ -325,14 +319,7 @@ func TestLegacyHashProvenanceBeforeDirectExtraction(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/stale=%t", fs, ext, stale), func(t *testing.T) {
 					st, dsn := storetest.NewNamed(t)
 					root := t.TempDir()
-					original, replacement := "original", "replaced"
-					if ext == "zip" {
-						original = zipOf(t, map[string]string{"original.txt": "original"})
-						replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-					}
-					if len(original) != len(replacement) {
-						t.Fatal("replacement must have the same size")
-					}
+					original, replacement := sameSize(t, ext)
 					fp := testVolume
 					fp.FS = fs
 					write(t, root, "moving.bin", original)

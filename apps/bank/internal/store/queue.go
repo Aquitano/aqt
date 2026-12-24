@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // QueueStat is one job queue's backlog.
@@ -23,21 +21,13 @@ type QueueStat struct {
 // QueueStats reads River's job table per queue, leaving out completed and
 // cancelled jobs.
 func (s *Store) QueueStats(ctx context.Context) ([]QueueStat, error) {
-	rows, err := s.pool.Query(ctx, `
+	return collect[QueueStat](ctx, s.pool, `
 		select queue,
-		       count(*) filter (where state in ('available', 'scheduled', 'retryable')),
-		       count(*) filter (where state = 'running'),
-		       count(*) filter (where state = 'discarded'),
-		       min(scheduled_at) filter (where state = 'available')
+		       count(*) filter (where state in ('available', 'scheduled', 'retryable')) as waiting,
+		       count(*) filter (where state = 'running') as running,
+		       count(*) filter (where state = 'discarded') as failed,
+		       min(scheduled_at) filter (where state = 'available') as oldest_waiting
 		from river_job
 		where state in ('available', 'scheduled', 'retryable', 'running', 'discarded')
 		group by queue order by queue`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (QueueStat, error) {
-		var q QueueStat
-		err := r.Scan(&q.Queue, &q.Waiting, &q.Running, &q.Failed, &q.OldestWaiting)
-		return q, err
-	})
 }

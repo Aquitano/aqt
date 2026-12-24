@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,25 @@ import (
 	"github.com/aquitano/aqt/packages/go/extract"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
+
+// openScan opens a scan of the volume first scanned, for a test that drives
+// its phases itself. A test that fails before finish leaves it to the cleanup.
+func openScan(t *testing.T, st *store.Store, first Result, mountRoot, root string) (*store.Scan, *run, func(context.Context, string) error) {
+	t.Helper()
+	sc, err := st.StartScan(t.Context(), first.Volume, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	finish := func(ctx context.Context, status string) error {
+		var err error
+		once.Do(func() { err = sc.Finish(ctx, status, ctx.Err()) })
+		return err
+	}
+	t.Cleanup(func() { _ = finish(context.Background(), "interrupted") })
+	return sc, &run{sc: localScan{sc}, log: slog.New(slog.DiscardHandler), mountRoot: mountRoot,
+		folders: config.NewFolders(mountRoot, config.Default().Rules(first.Volume.ID, first.Volume.Label)), textsRead: map[int64]bool{}}, finish
+}
 
 func write(t *testing.T, root, rel, body string) {
 	t.Helper()
@@ -622,17 +642,7 @@ func TestDocumentReadFailureTriesAnotherCopy(t *testing.T) {
 	write(t, root, "a.txt", "the same searchable contract")
 	write(t, root, "b.txt", "the same searchable contract")
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config.Text.MaxBytes = 1 })
-	sc, err := st.StartScan(ctx, first.Volume, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := false
-	t.Cleanup(func() {
-		if !finished {
-			_ = sc.Finish(context.Background(), "interrupted", nil)
-		}
-	})
-	r := &run{sc: localScan{sc}, log: slog.New(slog.DiscardHandler), mountRoot: root, rules: config.Default().Rules(first.Volume.ID, first.Volume.Label), textsRead: map[int64]bool{}, seen: map[int64]bool{}}
+	sc, r, finish := openScan(t, st, first, root, "")
 	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -640,8 +650,7 @@ func TestDocumentReadFailureTriesAnotherCopy(t *testing.T) {
 	if err := r.readTexts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	finished = true
-	if err := sc.Finish(ctx, "complete", nil); err != nil {
+	if err := finish(ctx, "complete"); err != nil {
 		t.Fatal(err)
 	}
 	if n := pgschematest.QueryInt(t, dsn, "select count(*) from texts where status = 'ok' and text = $1", "the same searchable contract"); n != 1 {
@@ -662,23 +671,12 @@ func TestCancelledDocumentReadRemainsPending(t *testing.T) {
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config.Text.MaxBytes = 1 })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sc, err := st.StartScan(ctx, first.Volume, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := false
-	t.Cleanup(func() {
-		if !finished {
-			_ = sc.Finish(context.Background(), "interrupted", nil)
-		}
-	})
-	r := &run{sc: localScan{sc}, log: slog.New(slog.DiscardHandler), mountRoot: root, rules: config.Default().Rules(first.Volume.ID, first.Volume.Label), textsRead: map[int64]bool{}, seen: map[int64]bool{}}
+	_, r, finish := openScan(t, st, first, root, "")
 	r.o.Progress = func(Progress) { cancel() }
 	if err := r.readTexts(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read: %v", err)
 	}
-	finished = true
-	if err := sc.Finish(context.WithoutCancel(ctx), "interrupted", nil); err != nil {
+	if err := finish(ctx, "interrupted"); err != nil {
 		t.Fatal(err)
 	}
 	if n := pgschematest.QueryInt(t, dsn, "select count(*) from texts"); n != 0 {

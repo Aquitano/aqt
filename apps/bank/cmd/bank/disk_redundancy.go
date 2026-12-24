@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
-	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
@@ -25,15 +23,7 @@ type redundancyCmd struct {
 	JSON   bool   `help:"Print JSON."`
 }
 
-func (cmd *redundancyCmd) Run(ctx context.Context, connect connector) error {
-	if err := page.Check(cmd.Limit, cmd.Offset); err != nil {
-		return err
-	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *redundancyCmd) Run(ctx context.Context, bank *client.Client) error {
 	in := server.RedundancyInput{Volume: cmd.Volume, Page: httpapi.Page{PageSize: httpapi.PageSize{Limit: cmd.Limit}, Offset: cmd.Offset}}
 	if cmd.Under != "" && !strings.HasPrefix(cmd.Under, "/") {
 		vols, err := knownVolumes(ctx, bank)
@@ -53,15 +43,13 @@ func (cmd *redundancyCmd) Run(ctx context.Context, connect connector) error {
 	if err != nil {
 		return err
 	}
-	return printRedundancy(os.Stdout, r, cmd.JSON)
+	if cmd.JSON {
+		return printJSON(r)
+	}
+	return printRedundancy(os.Stdout, r)
 }
 
-func printRedundancy(w io.Writer, r store.RedundancyReport, asJSON bool) error {
-	if asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(r)
-	}
+func printRedundancy(w io.Writer, r store.RedundancyReport) error {
 	out := bufio.NewWriter(w)
 	fmt.Fprintf(out, "%s unique contents, %s; %s on fewer than two recorded volumes, %s\n",
 		count(r.Contents), humanSize(r.Bytes), count(r.SingleVolume), humanSize(r.SingleVolumeBytes))

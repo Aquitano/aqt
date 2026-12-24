@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -34,7 +33,14 @@ func (s *Stream) Open(max int64) {
 	s.body = http.MaxBytesReader(nil, io.NopCloser(s.ctx.BodyReader()), max)
 }
 
+// stallTimeout is how long an upload may send nothing before it is refused.
+var stallTimeout = 2 * time.Minute
+
+// Read waits at most stallTimeout for more of the body. The server clears the
+// deadline at the body's end, so it does not cut the work that follows.
 func (s *Stream) Read(p []byte) (int, error) {
+	// Only a socket has deadlines; a client in this process has none.
+	_ = s.ctx.SetReadDeadline(time.Now().Add(stallTimeout))
 	n, err := s.body.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
 		s.err = err
@@ -50,20 +56,6 @@ func (s *Stream) Multipart(max int64) (*multipart.Reader, error) {
 	}
 	s.Open(max)
 	return multipart.NewReader(s, params["boundary"]), nil
-}
-
-// ContentLength is the length the client declared, or -1.
-func (s *Stream) ContentLength() int64 {
-	n, err := strconv.ParseInt(s.ctx.Header("Content-Length"), 10, 64)
-	if err != nil {
-		return -1
-	}
-	return n
-}
-
-// SetReadDeadline bounds how long the body may take to arrive.
-func (s *Stream) SetReadDeadline(deadline time.Time) error {
-	return s.ctx.SetReadDeadline(deadline)
 }
 
 // Failed is the failure for a body that could not be read, and nil while

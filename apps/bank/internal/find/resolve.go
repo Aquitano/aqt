@@ -61,7 +61,7 @@ func dated(t time.Time) *time.Time {
 }
 
 func resolveMessage(ctx context.Context, st *store.Store, cited ref.Message) (Resolved, error) {
-	m, attachments, err := st.GetMessageByRef(ctx, cited)
+	m, err := st.GetMessageByRef(ctx, cited)
 	if retired, ok := errors.AsType[*store.RetiredError](err); ok {
 		out := Resolved{Ref: cited.String(), Kind: "retired_message", Title: retired.Retired.Subject, At: dated(retired.Retired.SentAt),
 			Href: "/v1/messages/" + cited.String(), Links: []Link{}}
@@ -81,15 +81,15 @@ func resolveMessage(ctx context.Context, st *store.Store, cited ref.Message) (Re
 		title = firstWords(m.Body)
 	}
 	out := Resolved{Ref: cited.String(), Kind: "message", Title: title, At: dated(m.SentAt), Href: "/v1/messages/" + cited.String(), Links: []Link{}}
-	digests := make([]content.Digest, len(attachments))
-	for i, a := range attachments {
+	digests := make([]content.Digest, len(m.Attachments))
+	for i, a := range m.Attachments {
 		digests[i] = a.BLAKE3
 	}
 	places, err := diskPlaces(ctx, st, digests)
 	if err != nil {
 		return out, err
 	}
-	for _, a := range attachments {
+	for _, a := range m.Attachments {
 		out.Links = append(out.Links, Link{Relation: "attachment", Ref: ref.ForContent(a.BLAKE3).String(), Title: a.Filename, Href: "/v1/blobs/" + a.BLAKE3.String()})
 		out.Links = append(out.Links, onDisk(places[a.BLAKE3])...)
 	}
@@ -131,13 +131,14 @@ func resolveLibrary(ctx context.Context, st *store.Store, cited ref.Ref) (Resolv
 }
 
 func resolveContent(ctx context.Context, st *store.Store, cited ref.Content) (Resolved, error) {
-	found, err := diskContent(ctx, st, cited)
+	detail, err := st.Content(ctx, cited)
 	if errors.Is(err, store.ErrNotFound) {
 		return Resolved{}, fmt.Errorf("%s: %w", cited, ErrNoRecord)
 	}
 	if err != nil {
 		return Resolved{}, err
 	}
+	found := view.NewContent(detail, nil)
 	held, err := st.ArchivePlaces(ctx, found.BLAKE3)
 	if err != nil {
 		return Resolved{}, err
@@ -163,15 +164,6 @@ func resolveContent(ctx context.Context, st *store.Store, cited ref.Content) (Re
 	}
 	out.Links = append(out.Links, onDisk(current)...)
 	return out, nil
-}
-
-// diskContent is one content on disks and every place it lives or lived.
-func diskContent(ctx context.Context, st *store.Store, cited ref.Content) (view.Content, error) {
-	detail, err := st.Content(ctx, cited)
-	if err != nil {
-		return view.Content{}, err
-	}
-	return view.NewContent(detail, nil), nil
 }
 
 // diskPlaces lists where each content sits on disks now: the entries that

@@ -31,6 +31,17 @@ func started(t *testing.T) (*Manager, StartedScan, store.Volume, string) {
 	return m, s, v, dsn
 }
 
+// quietFor makes a session look as if its scan last sent something d ago.
+func quietFor(t *testing.T, m *Manager, id int64, d time.Duration) *session {
+	t.Helper()
+	s, err := m.session(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.seen.Store(time.Now().Add(-d).UnixNano())
+	return s
+}
+
 func TestBatchSentTwiceIsAppliedOnce(t *testing.T) {
 	m, s, _, dsn := started(t)
 	file := func(name string, id int64) ListedEntry {
@@ -70,16 +81,50 @@ func TestBatchSentTwiceIsAppliedOnce(t *testing.T) {
 	}
 }
 
+// A batch that needs an answer is applied whole when it comes back: the folder
+// parts its first attempt took in do not count twice.
+func TestBatchWithQuestionsIsAppliedOnceAnswered(t *testing.T) {
+	m, s, _, dsn := started(t)
+	file := func(name string, id int64) ListedEntry {
+		return ListedEntry{Name: []byte(name), Kind: "file", FileID: id, Size: 4, Modified: time.Unix(1700000000, 0), HashState: "pending"}
+	}
+	dir := func(name string, id int64) ListedEntry {
+		return ListedEntry{Name: []byte(name), Kind: "dir", Folder: id, FileID: 100 + id, HashState: "pending"}
+	}
+	if _, err := m.Apply(t.Context(), s.ScanID, Batch{Seq: 1, Ops: []Op{
+		{Listing: &FolderListing{Entries: []ListedEntry{dir("", 1)}}},
+		{Listing: &FolderListing{Folder: 1, Complete: true, Entries: []ListedEntry{file("a.txt", 2), dir("sub", 2)}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	b := Batch{Seq: 2, Ops: []Op{
+		{Listing: &FolderListing{Folder: 2, More: true, Entries: []ListedEntry{file("part.txt", 3)}}},
+		{Listing: &FolderListing{Folder: 2, Complete: true, Entries: []ListedEntry{file("link.txt", 2)}}},
+	}}
+	asked, err := m.Apply(t.Context(), s.ScanID, b)
+	if err != nil || len(asked.Questions) != 1 || asked.Questions[0].Path != "/a.txt" {
+		t.Fatalf("questions: %+v, %v", asked, err)
+	}
+	b.Answers = []HoldsAnswer{{Location: asked.Questions[0], Holds: true}}
+	done, err := m.Apply(t.Context(), s.ScanID, b)
+	if err != nil || len(done.Questions) != 0 || done.Counts.Listed != 5 {
+		t.Fatalf("answered batch: %+v, %v", done, err)
+	}
+	if n := pgschematest.QueryInt(t, dsn, `select count(*) from entries where path in ('/a.txt', '/sub/part.txt', '/sub/link.txt') and missing_scan is null`); n != 3 {
+		t.Errorf("%d files, want a.txt, its link and the file from the first part", n)
+	}
+}
+
 func TestIdleScanIsInterruptedAndReleasesItsVolume(t *testing.T) {
 	m, s, v, dsn := started(t)
 	if _, err := m.Start(t.Context(), ScanStart{VolumeID: v.ID}); !errors.Is(err, store.ErrScanRunning) {
 		t.Fatalf("second scan of an open volume: %v", err)
 	}
-	m.expire(time.Now().Add(m.idle - time.Second))
+	m.expire(quietFor(t, m, s.ScanID, m.idle-time.Second))
 	if err := m.Touch(s.ScanID); err != nil {
 		t.Fatalf("a scan expired before its idle time: %v", err)
 	}
-	m.expire(time.Now().Add(m.idle + time.Second))
+	m.expire(quietFor(t, m, s.ScanID, m.idle+time.Second))
 	if _, err := m.Apply(t.Context(), s.ScanID, Batch{Seq: 1}); !errors.Is(err, ErrNotOpen) {
 		t.Fatalf("batch for an expired scan: %v", err)
 	}
@@ -100,16 +145,11 @@ func TestIdleScanIsInterruptedAndReleasesItsVolume(t *testing.T) {
 
 func TestQuietScanIsReplacedAndALiveOneRefused(t *testing.T) {
 	m, s, v, dsn := started(t)
-	open, err := m.session(s.ScanID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quietFor := func(d time.Duration) { open.seen.Store(time.Now().Add(-d).UnixNano()) }
-	quietFor(2*m.keepAlive - time.Second)
+	quietFor(t, m, s.ScanID, 2*m.keepAlive-time.Second)
 	if _, err := m.Start(t.Context(), ScanStart{VolumeID: v.ID}); !errors.Is(err, store.ErrScanRunning) {
 		t.Fatalf("a scan still sending keepalives was replaced: %v", err)
 	}
-	quietFor(2*m.keepAlive + time.Second)
+	quietFor(t, m, s.ScanID, 2*m.keepAlive+time.Second)
 	next, err := m.Start(t.Context(), ScanStart{VolumeID: v.ID})
 	if err != nil {
 		t.Fatalf("a quiet scan kept its volume: %v", err)

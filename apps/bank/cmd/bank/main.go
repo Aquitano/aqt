@@ -140,13 +140,37 @@ func newParser(root *cli) *kong.Kong {
 	)
 }
 
+// execute runs one command. A Run that asks for the API or for the archive on
+// this machine gets it opened first, and it is closed when Run returns.
 func execute(ctx context.Context, args []string) error {
 	kctx, err := newParser(newCLI()).Parse(args)
 	if err != nil {
 		return err
 	}
 	kctx.BindTo(ctx, (*context.Context)(nil))
-	kctx.Bind(connector(connect))
+	closeOpened := func() {}
+	defer func() { closeOpened() }()
+	if err := errors.Join(
+		kctx.BindSingletonProvider(func() (*client.Client, error) {
+			api, closeAPI, err := connect(ctx)
+			if err == nil {
+				closeOpened = closeAPI
+			}
+			return api, err
+		}),
+		kctx.BindSingletonProvider(func() (*localArchive, error) {
+			if err := onTheBox(); err != nil {
+				return nil, err
+			}
+			a, err := openArchive(ctx)
+			if err == nil {
+				closeOpened = a.Close
+			}
+			return a, err
+		}),
+	); err != nil {
+		return err
+	}
 	return kctx.Run()
 }
 
@@ -208,45 +232,35 @@ func databaseURL() string {
 	return cmp.Or(os.Getenv("DATABASE_URL"), db.DefaultURL)
 }
 
-// localDB is the store on its pool, for the API served in process and the
-// commands that work on the box itself.
-type localDB struct {
-	*store.Store
+// localArchive is the database and blob store on this machine, for the API served
+// in process and the commands that work on the box itself.
+type localArchive struct {
+	importer.Target
 	pool *pgxpool.Pool
 }
 
-func (l *localDB) Close() {
-	l.CloseQuery()
-	l.pool.Close()
+func (a *localArchive) Close() {
+	a.Store.CloseQuery()
+	a.pool.Close()
 }
 
-func openStore(ctx context.Context) (*localDB, error) {
+func openArchive(ctx context.Context) (*localArchive, error) {
 	pool, err := db.Open(ctx, databaseURL())
 	if err != nil {
 		return nil, err
 	}
-	l := &localDB{Store: store.New(pool), pool: pool}
+	a := &localArchive{Target: importer.Target{Store: store.New(pool), Kinds: sources.All}, pool: pool}
 	if queryURL := os.Getenv("BANK_QUERY_DATABASE_URL"); queryURL != "" {
-		if err := l.ConfigureQuery(ctx, queryURL); err != nil {
-			l.Close()
-			return nil, err
-		}
+		err = a.Store.ConfigureQuery(ctx, queryURL)
 	}
-	return l, nil
-}
-
-// openLocal is openStore plus the blob store and the registered kinds.
-func openLocal(ctx context.Context) (*importer.Target, func(), error) {
-	st, err := openStore(ctx)
+	if err == nil {
+		a.Blobs, err = blob.New(filepath.Join(dataDir(), "blobs"))
+	}
 	if err != nil {
-		return nil, nil, err
+		a.Close()
+		return nil, err
 	}
-	blobs, err := blob.New(filepath.Join(dataDir(), "blobs"))
-	if err != nil {
-		st.Close()
-		return nil, nil, err
-	}
-	return &importer.Target{Store: st.Store, Blobs: blobs, Kinds: sources.All}, st.Close, nil
+	return a, nil
 }
 
 // connect returns the API: a `bank serve` at BANK_URL, or the same handler
@@ -256,30 +270,25 @@ func connect(ctx context.Context) (*client.Client, func(), error) {
 	if remote := client.FromEnv(); remote != nil {
 		return remote, func() {}, nil
 	}
-	st, err := openStore(ctx)
+	a, err := openArchive(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	blobs, err := blob.New(filepath.Join(dataDir(), "blobs"))
-	if err != nil {
-		st.Close()
-		return nil, nil, err
-	}
-	srv := server.New(st.Store, blobs, dataDir(), sources.All)
+	srv := server.New(a.Store, a.Blobs, dataDir(), a.Kinds)
 	return client.InProcess(srv.LocalHandler()), func() {
 		if err := srv.Close(); err != nil {
 			fmt.Fprintln(os.Stderr, "bank:", err)
 		}
-		st.Close()
+		a.Close()
 	}, nil
 }
 
 // onTheBox refuses a command that works on the archive's own database, blob
 // store or token file when BANK_URL says this machine is a client: acting on
 // the wrong box is the split brain the API exists to prevent.
-func onTheBox(command, reason string) error {
+func onTheBox() error {
 	if client.FromEnv() != nil {
-		return fmt.Errorf("%s %s; run it on the server, not through BANK_URL", command, reason)
+		return errors.New("this command works on the server's own database, blob store or token file; run it on the server, not through BANK_URL")
 	}
 	return nil
 }
@@ -305,16 +314,8 @@ type syncCmd struct {
 	Full bool `help:"Re-fetch existing mail instead of history deltas."`
 }
 
-func (c *syncCmd) Run(ctx context.Context) error {
-	if err := onTheBox("sync", "reads the OAuth token beside the blob store and writes rows, blobs and raw mail together"); err != nil {
-		return err
-	}
-	d, closeStore, err := openLocal(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeStore()
-	res, err := gmail.Sync(ctx, *d, dataDir(), c.Full)
+func (c *syncCmd) Run(ctx context.Context, a *localArchive) error {
+	res, err := gmail.Sync(ctx, a.Target, dataDir(), c.Full)
 	printSyncResult(res)
 	return err
 }
@@ -357,16 +358,11 @@ type searchCmd struct {
 	JSON          bool        `help:"JSON output."`
 }
 
-func (c *searchCmd) Run(ctx context.Context) error {
+func (c *searchCmd) Run(ctx context.Context, api *client.Client) error {
 	query := strings.Join(c.Query, " ")
 	if query == "" && (c.Kind != "" || c.Account != "") {
 		return fmt.Errorf("kind/account require a search query; use bank library list to browse library records")
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	if query == "" {
 		if c.Offset > 0 {
 			return fmt.Errorf("browsing pages with --after, not --offset")
@@ -427,12 +423,7 @@ type threadCmd struct {
 	JSON   bool        `help:"JSON output, including has_before, has_after and attachments."`
 }
 
-func (c *threadCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *threadCmd) Run(ctx context.Context, api *client.Client) error {
 	thread, err := client.Call(ctx, api, server.GetThread, server.ThreadInput{ID: strings.Join(c.ID, " "), Source: c.Source,
 		Before: c.Before, After: c.After, Around: c.Around, Latest: c.Latest, PageSize: httpapi.PageSize{Limit: c.Limit}})
 	if err != nil {
@@ -510,12 +501,7 @@ type shown[T any] struct {
 	Record T `json:"record"`
 }
 
-func (c *showCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *showCmd) Run(ctx context.Context, api *client.Client) error {
 	if c.Text || c.Metadata {
 		cited, err := c.Ref.Content()
 		if err != nil {
@@ -635,7 +621,7 @@ func showLibrary[T any](ctx context.Context, api *client.Client, op httpapi.Op[s
 // showContentPart prints the text read from a content, or its embedded tags.
 func showContentPart(ctx context.Context, api *client.Client, cited ref.Content, text, asJSON bool) error {
 	if !text {
-		d, err := diskMetadata(ctx, api, cited)
+		d, err := client.Call(ctx, api, server.GetDiskContentMetadata, server.RefInput{Ref: cited})
 		switch {
 		case err != nil:
 			return err
@@ -644,7 +630,7 @@ func showContentPart(ctx context.Context, api *client.Client, cited ref.Content,
 		}
 		return printDiskMetadata(d)
 	}
-	d, err := diskText(ctx, api, cited)
+	d, err := client.Call(ctx, api, server.GetDiskContentText, server.TextInput{RefInput: server.RefInput{Ref: cited}, Length: extract.MaxChars})
 	switch {
 	case err != nil:
 		return err
@@ -726,17 +712,12 @@ type statsCmd struct {
 	JSON bool `help:"JSON output."`
 }
 
-func (c *statsCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *statsCmd) Run(ctx context.Context, api *client.Client) error {
 	stats, err := client.Call(ctx, api, server.GetStats, struct{}{})
 	if err != nil {
 		return err
 	}
-	disks, err := diskStats(ctx, api)
+	disks, err := client.Call(ctx, api, server.GetDiskStats, struct{}{})
 	if err != nil {
 		return err
 	}
@@ -805,13 +786,8 @@ type noteCmd struct {
 	Text   []string `arg:"" optional:"" help:"The note; omit it to clear."`
 }
 
-func (c *noteCmd) Run(ctx context.Context) error {
+func (c *noteCmd) Run(ctx context.Context, api *client.Client) error {
 	text := strings.Join(c.Text, " ")
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	if _, err := client.Call(ctx, api, server.SetSourceNote, server.NoteInput{Source: c.Source, Body: server.NoteInputBody{Text: text}}); err != nil {
 		return err
 	}
@@ -839,7 +815,7 @@ type queryCmd struct {
 	Schema bool   `help:"List tables and columns."`
 }
 
-func (c *queryCmd) Run(ctx context.Context) error {
+func (c *queryCmd) Run(ctx context.Context, api *client.Client) error {
 	query := c.SQL
 	switch {
 	case c.Schema:
@@ -856,11 +832,6 @@ func (c *queryCmd) Run(ctx context.Context) error {
 		}
 		query = string(b)
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	res, err := client.Call(ctx, api, server.RunQuery, server.QueryInput{Body: server.QueryInputBody{SQL: query, Limit: c.Limit}})
 	if err != nil {
 		return err
@@ -902,11 +873,7 @@ func queryCell(v any) string {
 			s = fmt.Sprint(x)
 		}
 	}
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 120 {
-		s = s[:117] + "..."
-	}
-	return s
+	return excerpt(s, 120)
 }
 
 type fetchCmd struct {
@@ -914,17 +881,12 @@ type fetchCmd struct {
 	Output string         `short:"o" help:"Destination path (default: the digest)."`
 }
 
-func (c *fetchCmd) Run(ctx context.Context) error {
+func (c *fetchCmd) Run(ctx context.Context, api *client.Client) error {
 	dest := c.Output
 	if dest == "" {
 		dest = c.BLAKE3.String()
 	}
 
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	src, err := client.Open(ctx, api, server.GetBlob, server.DigestInput{BLAKE3: c.BLAKE3})
 	if err != nil {
 		return err
@@ -950,17 +912,8 @@ type verifyCmd struct {
 	JSON bool `help:"JSON output."`
 }
 
-func (c *verifyCmd) Run(ctx context.Context) error {
-	if err := onTheBox("verify", "reads the blob store directly"); err != nil {
-		return err
-	}
-	d, closeStore, err := openLocal(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeStore()
-
-	rep, err := verify.Run(ctx, d.Store, d.Blobs)
+func (c *verifyCmd) Run(ctx context.Context, a *localArchive) error {
+	rep, err := verify.Run(ctx, a.Store, a.Blobs)
 	if err != nil {
 		return err
 	}
@@ -974,7 +927,7 @@ func (c *verifyCmd) Run(ctx context.Context) error {
 		fmt.Printf("%d contents checked: no damage found\n", rep.ContentsChecked)
 		return nil
 	}
-	fmt.Printf("%d contents checked: %s\n", rep.ContentsChecked, plural(rep.Damaged, "problem"))
+	fmt.Printf("%d contents checked: %s\n", rep.ContentsChecked, pluralCount(int64(rep.Damaged), "problem"))
 	if len(rep.Findings) < rep.Damaged {
 		fmt.Printf("(showing the first %d findings)\n", len(rep.Findings))
 	}
@@ -984,7 +937,7 @@ func (c *verifyCmd) Run(ctx context.Context) error {
 type migrateCmd struct{}
 
 func (migrateCmd) Run(ctx context.Context) error {
-	if err := onTheBox("migrate", "changes the database directly"); err != nil {
+	if err := onTheBox(); err != nil {
 		return err
 	}
 	if err := db.Migrate(ctx, databaseURL()); err != nil {
@@ -1003,34 +956,27 @@ func (c *serveCmd) Run(ctx context.Context) error {
 	if err := db.Migrate(ctx, databaseURL()); err != nil {
 		return err
 	}
-	st, err := openStore(ctx)
+	a, err := openArchive(ctx)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
-	blobs, err := blob.New(filepath.Join(dataDir(), "blobs"))
-	if err != nil {
-		return err
-	}
-	queue, err := worker.Serve(st.pool, workerDeps(st.Store, blobs, ""))
+	defer a.Close()
+	queue, err := worker.Serve(a.pool, a.workerDeps(""))
 	if err != nil {
 		return err
 	}
 	if listed, err := server.Tokens(dataDir()).List(); err == nil && len(listed) == 0 {
 		slog.Warn("no tokens yet; every /v1 request will 401 until 'bank token new <name>'")
 	}
-	srv := server.New(st.Store, blobs, dataDir(), sources.All)
+	srv := server.New(a.Store, a.Blobs, dataDir(), a.Kinds)
 	slog.Info("serving", "version", buildVersion(), "listen", c.Listen)
 	return worker.Run(ctx, queue, server.Drain, func(ctx context.Context) error {
 		return srv.ListenAndServe(ctx, c.Listen)
 	})
 }
 
-func workerDeps(st *store.Store, blobs *blob.Store, ocrLang string) worker.Deps {
-	return worker.Deps{
-		Target:  importer.Target{Store: st, Blobs: blobs, Kinds: sources.All},
-		DataDir: dataDir(), TempDir: stagingDir(), OCRLang: ocrLang,
-	}
+func (a *localArchive) workerDeps(ocrLang string) worker.Deps {
+	return worker.Deps{Target: a.Target, DataDir: dataDir(), TempDir: stagingDir(), OCRLang: ocrLang}
 }
 
 // workerCmd works a queue in another process: the ocr queue in the image that
@@ -1041,10 +987,7 @@ type workerCmd struct {
 	Lang    string `default:"eng" help:"OCR language, tesseract syntax (\"deu+eng\" for two)."`
 }
 
-func (c *workerCmd) Run(ctx context.Context) error {
-	if err := onTheBox("worker", "reads blobs and writes text on the server's own box"); err != nil {
-		return err
-	}
+func (c *workerCmd) Run(ctx context.Context, a *localArchive) error {
 	if c.Workers < 1 {
 		return fmt.Errorf("--workers must be at least 1")
 	}
@@ -1056,16 +999,7 @@ func (c *workerCmd) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	st, err := openStore(ctx)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	blobs, err := blob.New(filepath.Join(dataDir(), "blobs"))
-	if err != nil {
-		return err
-	}
-	queue, err := worker.Queue(st.pool, workerDeps(st.Store, blobs, c.Lang), c.Queue, c.Workers)
+	queue, err := worker.Queue(a.pool, a.workerDeps(c.Lang), c.Queue, c.Workers)
 	if err != nil {
 		return err
 	}
@@ -1141,13 +1075,11 @@ type tokenCmd struct {
 	Revoke tokenRevokeCmd `cmd:"" help:"Drop a token."`
 }
 
-// refuseRemoteToken guards every token command: the token file is only ever
-// read by the server, so writing one anywhere else produces a token that looks
-// valid and 401s on every request. Being told the path afterwards is the
-// diagnosis; refusing is the cure.
-func refuseRemoteToken() error {
-	return onTheBox("token", "writes the file the server checks on every request")
-}
+// Validate guards every token command: the token file is only ever read by the
+// server, so writing one anywhere else produces a token that looks valid and
+// 401s on every request. Being told the path afterwards is the diagnosis;
+// refusing is the cure.
+func (tokenCmd) Validate() error { return onTheBox() }
 
 type tokenNewCmd struct {
 	Name     string `arg:""`
@@ -1155,9 +1087,6 @@ type tokenNewCmd struct {
 }
 
 func (c *tokenNewCmd) Run() error {
-	if err := refuseRemoteToken(); err != nil {
-		return err
-	}
 	scope := tokens.Write
 	if c.ReadOnly {
 		scope = tokens.Read
@@ -1177,9 +1106,6 @@ func (c *tokenNewCmd) Run() error {
 type tokenListCmd struct{}
 
 func (tokenListCmd) Run() error {
-	if err := refuseRemoteToken(); err != nil {
-		return err
-	}
 	listed, err := server.Tokens(dataDir()).List()
 	if err != nil {
 		return err
@@ -1196,9 +1122,6 @@ type tokenRevokeCmd struct {
 }
 
 func (c *tokenRevokeCmd) Run() error {
-	if err := refuseRemoteToken(); err != nil {
-		return err
-	}
 	return server.Tokens(dataDir()).Revoke(c.Name)
 }
 
@@ -1206,13 +1129,6 @@ func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", word)
-	}
-	return fmt.Sprintf("%d %ss", n, word)
 }
 
 func excerpt(s string, n int) string {

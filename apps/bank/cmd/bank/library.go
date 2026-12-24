@@ -18,12 +18,7 @@ type reportsCmd struct {
 	JSON   bool  `help:"JSON output."`
 }
 
-func (c *reportsCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *reportsCmd) Run(ctx context.Context, api *client.Client) error {
 	inputs, err := client.Call(ctx, api, server.ListRawInputs, server.RawInputsInput{Before: c.Before, PageSize: httpapi.PageSize{Limit: c.Limit}})
 	if err != nil {
 		return err
@@ -53,12 +48,7 @@ type attachmentFindCmd struct {
 	JSON     bool   `help:"JSON output."`
 }
 
-func (c *attachmentFindCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *attachmentFindCmd) Run(ctx context.Context, api *client.Client) error {
 	files, err := client.Call(ctx, api, server.SearchAttachments, server.SearchAttachmentsInput{Q: c.Filename, Text: c.Text, Type: c.Type,
 		Person: c.Person, Since: c.Since, Until: c.Until, Page: pageOf(c.Limit, c.Offset)})
 	if err != nil {
@@ -79,12 +69,7 @@ type attachmentMessagesCmd struct {
 	Limit  int            `default:"${limit}" help:"Page size, 1-${max_limit}."`
 }
 
-func (c *attachmentMessagesCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *attachmentMessagesCmd) Run(ctx context.Context, api *client.Client) error {
 	messages, err := client.Call(ctx, api, server.ListAttachmentMessages, server.AttachmentMessagesInput{BLAKE3: c.BLAKE3, Page: pageOf(c.Limit, c.Offset)})
 	if err != nil {
 		return err

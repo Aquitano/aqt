@@ -11,7 +11,7 @@ Bank imports personal ChatGPT and Claude.ai exports. [Turnstash](../turnstash/) 
 
 [Quickstart](#quickstart) · [Library and search](LIBRARY.md) · [Files on disks](DISKS.md) · [Architecture](DESIGN.md)
 
-Every route is a typed Go handler in `internal/server/*_api.go`, on the operation and error types in `internal/httpapi`: parameters and bodies are declared on structs, so their parsing and bounds checks are generated, and uploads and downloads stream. `GET /openapi.json` is the one document that describes them all, and a failure is always JSON with a `_tag`, a `message` and, where the caller can act, a `recovery`. A rejected parameter or body answers 422, including a body that is too large or too slow, which Huma would otherwise answer with 400, 408 or 413. A failure is the server's, a 500 whose cause stays in the log, unless a typed or sentinel error says it is invalid input, missing or a conflict. `openapi.json` is the committed copy: regenerate it with `go run ./cmd/bank openapi > openapi.json`, because a test fails while it is stale.
+The API describes itself at `GET /openapi.json`. A failure is always JSON with a `_tag` and a `message`; a rejected parameter or body answers 422. `openapi.json` is the committed copy: regenerate it with `go run ./cmd/bank openapi > openapi.json`, because a test fails while it is stale. [DESIGN.md](DESIGN.md#cli) says how an operation is declared.
 
 See [MAIL.md](MAIL.md) for folder-preserving imports, mail filters, conversation grouping, and metadata recovery. See [IMAP.md](IMAP.md) for the Proton Bridge and Gmail collector.
 
@@ -91,7 +91,7 @@ echo '{"body":"note to self","thread":"ideas"}' | ./bank import json --source no
 
 ## Remote use
 
-When Postgres lives on a VPS, run the server there in a container (`COMPOSE_PROFILES=server docker compose up -d`, published on a Tailscale address — there is no TLS) and set two env vars on the laptop. Every command that reads or changes the archive calls the API: over HTTP to that server when `BANK_URL` is set, and otherwise through the same handler served in process from `DATABASE_URL` and `BANK_DATA_DIR`, with no socket, no token and no jobs. Validation, defaults, errors and output are therefore the same either way, and an import lands its rows, blobs and raw input on one box. `worker`, `migrate`, `token`, `sync`, `verify`, `retire`, `reimport` and `import inbox` work on the server's own database, blob store or token file, and refuse to run with `BANK_URL` set.
+When Postgres lives on a VPS, run the server there in a container (`COMPOSE_PROFILES=server docker compose up -d`, published on a Tailscale address, because there is no TLS) and set two env vars on the laptop. Every command that reads or changes the archive calls the API: over HTTP when `BANK_URL` is set, and otherwise in process, so an import lands its rows, blobs and raw input on one box. `worker`, `migrate`, `token`, `sync`, `verify`, `retire`, `reimport` and `import inbox` work on the server's own files and refuse to run with `BANK_URL` set.
 
 ```sh
 export BANK_URL=http://vps.tailnet.ts.net:8480
@@ -124,22 +124,13 @@ ChatGPT imports preserve referenced assets included in the full export ZIP or di
 
 Not every stored attachment is searchable inside. Audio, video, archives, and other binary files can be stored and downloaded without searchable contents. Supported document attachments are searchable inside. A text job reads PDFs, Office and OpenDocument files, HTML and plain text, keyed on the content so a document attached to forty messages, or already read by a disk scan, is read once.
 
-Background work runs as jobs in a [River](https://riverqueue.com) queue in the same database. Storing an attachment or a library file whose bytes have no text yet queues a text job in the same transaction, so the job exists exactly when the row does, and the content is queued once however many messages carry it. `bank serve` works the default queue, four jobs at a time, and schedules the Gmail sync every hour and the inbox sweep every 15 minutes. A tick that finds the previous run still going is skipped, and a failed run is retried by the next tick. A text job stores the text against the content, where search finds it for every message, library file and disk that holds those bytes. A text or OCR job that fails or panics is tried three times and then recorded as `failed`; `bank extract --status failed` reads those again by hand. Imports on a machine without a running `bank serve` queue their text jobs until one starts. `/healthz` reports how many jobs wait, run and have failed in each queue.
+Storing an attachment or a library file whose bytes have no text yet queues a text job, which `bank serve` works. A job that fails three times is recorded as `failed`; `bank extract --status failed` reads those again by hand. Imports on a machine without a running `bank serve` queue their text jobs until one starts. [DESIGN.md](DESIGN.md#jobs) lists the jobs and their schedule.
 
-Scanned pages and images hold no text layer, so they are recorded as `needs_ocr` rather than guessed at, which queues an OCR job on the `ocr` queue. Only `bank worker --queue ocr` works that queue, wherever tesseract is installed: on the deployed box that is the `bank-ocr` service, turned on by adding `ocr` to `COMPOSE_PROFILES`. `bank attachment text <blake3> --set` takes a transcription from anywhere else, including a model running on the client, and marks it `manual` so no job overwrites it. `--clear` drops the text and queues the content to be read again.
+Scanned pages and images hold no text layer, so they are recorded as `needs_ocr` and wait for `bank worker --queue ocr`, wherever tesseract is installed; [DEPLOY.md](DEPLOY.md#text-inside-attachments) turns it on for a server. `bank attachment text <blake3> --set` takes a transcription from anywhere else and marks it `manual`, so no job overwrites it. `--clear` drops the text and queues the content to be read again.
 
 Config via env (see `.env.example`): `DATABASE_URL`, `BANK_DATA_DIR` (blobs, which include raw inputs, and the inbox; default `~/.local/share/aqt-bank`).
 
-For automatic IMAP collection from Proton Bridge, Gmail or another provider,
-see [IMAP.md](IMAP.md) and [imap.example.json](imap.example.json). The collector
-runs beside Bridge or on another client machine and uploads to `BANK_URL`.
-It keeps local checkpoints, retries failures and preserves mailbox read flags.
-
-Schema migrations are embedded and run through Tern in `bank migrate` and when
-`bank serve` starts, followed by River's own migrations for its job tables.
-Every other command stops with an error when either the
-schema or the job tables are at another version than the binary's. See
-[DEPLOY.md](DEPLOY.md) before upgrading.
+`bank migrate` and `bank serve` apply schema migrations. Every other command stops with an error when the database is at another version than the binary. See [DEPLOY.md](DEPLOY.md#upgrading) before upgrading.
 
 Ad-hoc SQL requires `BANK_QUERY_DATABASE_URL`, a separate restricted login created
 with [deploy/query-role.sql](deploy/query-role.sql). It never falls back to the
@@ -167,9 +158,7 @@ happened. Other read commands work without this setting.
 
 ## Files on disks
 
-The catalogue of files on disks lives in the same database: volumes, entries, scans and what was read from each file. A file on a disk, a message attachment and a library file with the same bytes share one `contents` row and the text read from it. `bank search` ranks files on disks in the same list as messages and the library, `bank show content:<hex>` lists where a content lives, and `bank stats` counts them.
-
-`bank disk` holds the commands that run on the machine the disks attach to: `scan`, `search`, `entry`, `get`, `verify`, `enrich`, `analysis`, `volumes`, `scans`, `skips`, `dupes`, `redundancy`, `dedupe plan|apply`, `organize prepare|apply|undo` and `config`. They reach the catalogue only through the API, like every other command, so the Windows PC the disks attach to needs `BANK_URL` and a token and never a database connection. [DISKS.md](DISKS.md) has setup, use, configuration and the catalogue's design.
+The catalogue of files on disks shares the database, the search and the text read from each file with the archive. `bank disk` holds the commands that run on the machine the disks attach to. They reach the catalogue through the API, so the PC needs `BANK_URL` and a token and never a database connection. [DISKS.md](DISKS.md) has setup, use, configuration and the catalogue's design.
 
 ```powershell
 bank disk scan E:\
@@ -194,7 +183,7 @@ Run it on the server, because `retire` refuses to run through `BANK_URL`, and ba
 
 ## Agents over MCP
 
-`bank mcp` serves the Model Context Protocol on stdin and stdout. Its tools are the API operations marked as tools in `openapi.json` (`x-agent-tool`): search, resolving a ref, a message, a thread page, conversations without words, the timeline, stats, contacts, the library records, and the text, tags and places on disks of a file. Each tool's name is the operation's ID, and its description and argument schema are the operation's, with their defaults and bounds. Every tool only reads. A call goes through the same client as the CLI, so `bank mcp` works against `BANK_URL` with a read-only token, or in process from `DATABASE_URL` without one. A failure comes back as a tool error holding the API's tagged JSON, with `recovery` where there is one.
+`bank mcp` serves the Model Context Protocol on stdin and stdout. Its tools are the API operations marked as tools in `openapi.json` (`x-agent-tool`): search, resolving a ref, a message, a thread page, conversations without words, the timeline, stats, contacts, the library records, and the text, tags and places on disks of a file. Each tool's name is the operation's ID, and its description and argument schema are the operation's, with their defaults and bounds. Every tool only reads. A call goes through the same client as the CLI, so `bank mcp` works against `BANK_URL` with a read-only token, or in process from `DATABASE_URL` without one. A failure comes back as a tool error holding the API's tagged JSON.
 
 Register it with an MCP client, such as Claude Code's `.mcp.json`:
 

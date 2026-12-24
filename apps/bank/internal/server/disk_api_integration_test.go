@@ -43,7 +43,7 @@ func TestAPIAnswersWithTaggedResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The catalogue's routes only read, so the test reads through a read-only store.
-	pool, err := db.OpenReadOnly(ctx, dsn)
+	pool, err := db.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

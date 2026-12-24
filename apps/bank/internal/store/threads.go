@@ -3,12 +3,8 @@ package store
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/page"
@@ -36,9 +32,6 @@ type ThreadOpts struct {
 }
 
 func (o ThreadOpts) Validate() error {
-	if err := page.Check(page.Limit(o.Limit), 0); err != nil {
-		return err
-	}
 	positions := 0
 	for _, cursor := range []ref.Message{o.Before, o.After, o.Around} {
 		if !cursor.IsZero() {
@@ -54,25 +47,6 @@ func (o ThreadOpts) Validate() error {
 	return nil
 }
 
-type AmbiguousThreadError struct {
-	ThreadID string
-	Sources  []string
-}
-
-func (e *AmbiguousThreadError) Error() string {
-	return fmt.Sprintf("thread %q exists in %d sources (%s); pass --source to pick one", e.ThreadID, len(e.Sources), strings.Join(e.Sources, ", "))
-}
-
-func (s *Store) threadSources(ctx context.Context, threadID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `select distinct source from messages where thread_id = $1 order by source`, threadID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-// GetThread preserves the original oldest-first read for internal callers.
 func (s *Store) GetThread(ctx context.Context, source, threadID string, limit int) (Thread, error) {
 	return s.GetThreadPage(ctx, source, threadID, ThreadOpts{Limit: limit})
 }
@@ -85,51 +59,46 @@ func (s *Store) GetThreadPage(ctx context.Context, source, threadID string, o Th
 	if out.ThreadID == "" {
 		return out, fail.Invalidf("thread id must not be empty")
 	}
-	o.Limit = page.Limit(o.Limit)
 	if source == "" {
-		sources, err := s.threadSources(ctx, out.ThreadID)
+		sources, err := values[string](ctx, s.pool, `select distinct source from messages where thread_id = $1 order by source`, out.ThreadID)
 		if err != nil {
 			return out, err
 		}
-		switch len(sources) {
-		case 0:
+		if len(sources) == 0 {
 			return out, ErrNotFound
-		case 1:
-			out.Source = sources[0]
-		default:
-			return out, &AmbiguousThreadError{ThreadID: threadID, Sources: sources}
 		}
+		if len(sources) > 1 {
+			return out, fail.Invalidf("thread %q exists in %d sources (%s); pass --source to pick one", threadID, len(sources), strings.Join(sources, ", "))
+		}
+		out.Source = sources[0]
 	}
-	var anchor Message
+	var anchor int64
 	cursor := cmp.Or(o.Before, o.After, o.Around)
 	if !cursor.IsZero() {
-		err := anchor.scanFull(s.pool.QueryRow(ctx, `select `+messageColumns+` from messages m where m.ref = $1 and m.source = $2 and m.thread_id = $3`, cursor.String(), out.Source, out.ThreadID))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return out, ErrNotFound
-		}
-		if err != nil {
+		var err error
+		if anchor, err = value[int64](ctx, s.pool, `select id from messages where ref = $1 and source = $2 and thread_id = $3`,
+			cursor.String(), out.Source, out.ThreadID); err != nil {
 			return out, err
 		}
 	}
+	limit := page.Limit(o.Limit)
 	var err error
 	switch {
 	case !o.Around.IsZero():
-		older, e := s.threadRows(ctx, out, anchor, "<", true, o.Limit/2)
-		if e != nil {
-			return out, e
+		var newer []MessageDetail
+		if out.Messages, err = s.threadRows(ctx, out, anchor, "<", limit/2); err != nil {
+			return out, err
 		}
-		newer, e := s.threadRows(ctx, out, anchor, ">=", false, o.Limit-len(older))
-		if e != nil {
-			return out, e
-		}
-		out.Messages = append(out.Messages, older...)
+		newer, err = s.threadRows(ctx, out, anchor, ">=", limit-len(out.Messages))
 		out.Messages = append(out.Messages, newer...)
 	case !o.Before.IsZero():
-		out.Messages, err = s.threadRows(ctx, out, anchor, "<", true, o.Limit)
+		out.Messages, err = s.threadRows(ctx, out, anchor, "<", limit)
 	case !o.After.IsZero():
-		out.Messages, err = s.threadRows(ctx, out, anchor, ">", false, o.Limit)
+		out.Messages, err = s.threadRows(ctx, out, anchor, ">", limit)
+	case o.Latest:
+		out.Messages, err = s.threadRows(ctx, out, 0, "<", limit)
 	default:
-		out.Messages, err = s.threadRows(ctx, out, anchor, "", o.Latest, o.Limit)
+		out.Messages, err = s.threadRows(ctx, out, 0, ">", limit)
 	}
 	if err != nil {
 		return out, err
@@ -140,88 +109,32 @@ func (s *Store) GetThreadPage(ctx context.Context, source, threadID string, o Th
 		}
 		out.HasBefore, out.HasAfter = !o.After.IsZero(), !o.Before.IsZero()
 	} else {
-		first, last := out.Messages[0], out.Messages[len(out.Messages)-1]
+		first, last := out.Messages[0].ID, out.Messages[len(out.Messages)-1].ID
 		err = s.pool.QueryRow(ctx, `select
 			exists(select 1 from messages where source=$1 and thread_id=$2 and (sort_at,id)<((select sort_at from messages where id=$3),$3)),
 			exists(select 1 from messages where source=$1 and thread_id=$2 and (sort_at,id)>((select sort_at from messages where id=$4),$4))`,
-			out.Source, out.ThreadID, first.ID, last.ID).Scan(&out.HasBefore, &out.HasAfter)
-		if err != nil {
-			return out, err
-		}
-		if err := s.loadAttachments(ctx, out.Messages); err != nil {
-			return out, err
-		}
+			out.Source, out.ThreadID, first, last).Scan(&out.HasBefore, &out.HasAfter)
 	}
 	out.Truncated = out.HasBefore || out.HasAfter
-	return out, nil
+	return out, err
 }
 
-func (s *Store) threadRows(ctx context.Context, thread Thread, anchor Message, op string, descending bool, limit int) ([]MessageDetail, error) {
-	out := []MessageDetail{}
-	if limit == 0 {
-		return out, nil
-	}
-	query := `select ` + messageColumns + ` from messages m where m.source=$1 and m.thread_id=$2`
-	args := []any{thread.Source, thread.ThreadID, limit}
-	if op != "" {
-		query += ` and (m.sort_at,m.id) ` + op + ` ((select sort_at from messages where id=$4),$4)`
-		args = append(args, anchor.ID)
-	}
-	order := "asc"
-	if descending {
+// threadRows are the messages nearest to one side of the anchor, or to that
+// side of the whole thread without one, oldest first.
+func (s *Store) threadRows(ctx context.Context, thread Thread, anchor int64, side string, limit int) ([]MessageDetail, error) {
+	order, where := "asc", ""
+	if side == "<" {
 		order = "desc"
 	}
-	query += ` order by m.sort_at ` + order + `, m.id ` + order + ` limit $3`
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
+	a := args{thread.Source, thread.ThreadID, limit}
+	if anchor != 0 {
+		id := a.next(anchor)
+		where = ` and (m.sort_at,m.id) ` + side + ` ((select sort_at from messages where id=` + id + `),` + id + `)`
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var m MessageDetail
-		if err := m.scanFull(rows); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
+	messages, err := collect[MessageDetail](ctx, s.pool, `select `+detailColumns+` from messages m where m.source=$1 and m.thread_id=$2`+where+`
+		order by m.sort_at `+order+`, m.id `+order+` limit $3`, a...)
+	if side == "<" {
+		slices.Reverse(messages)
 	}
-	if descending {
-		slices.Reverse(out)
-	}
-	return out, rows.Err()
-}
-
-// Fetch attachments once per page, rather than once per message.
-func (s *Store) loadAttachments(ctx context.Context, messages []MessageDetail) error {
-	if len(messages) == 0 {
-		return nil
-	}
-	ids := make([]int64, len(messages))
-	byID := make(map[int64]int, len(messages))
-	for i, m := range messages {
-		ids[i], byID[m.ID] = m.ID, i
-	}
-	rows, err := s.pool.Query(ctx, `select a.position, a.message_id, a.filename, a.mime_type, c.size_bytes, c.blake3,
-		coalesce(t.status, 'pending'), coalesce(t.chars, 0)
-		from attachments a join contents c on c.id = a.content_id left join texts t on t.content_id = a.content_id
-		where a.message_id=any($1) order by a.message_id, a.position`, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var a Attachment
-		if err := rows.Scan(&a.Position, &a.MessageID, &a.Filename, &a.MimeType, &a.SizeBytes, &a.BLAKE3, &a.TextStatus, &a.TextChars); err != nil {
-			return err
-		}
-		i := byID[a.MessageID]
-		messages[i].Attachments = append(messages[i].Attachments, a)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	if err := s.loadMailboxes(ctx, messages); err != nil {
-		return err
-	}
-	return s.loadMailProvenance(ctx, messages)
+	return messages, err
 }

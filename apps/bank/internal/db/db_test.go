@@ -26,7 +26,7 @@ func TestOpenRefusesADatabaseAtAnotherVersion(t *testing.T) {
 	}{{"version - 1", db.ErrBehind}, {"version + 1", db.ErrAhead}} {
 		dsn := storetest.Migrated(t)
 		pgschematest.QueryInt(t, dsn, `with u as (update schema_version set version = `+tc.shift+` returning version) select version from u`)
-		if _, err := db.OpenReadOnly(t.Context(), dsn); !errors.Is(err, tc.want) {
+		if _, err := db.Open(t.Context(), dsn); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: %v, want %v", tc.shift, err, tc.want)
 		}
 	}

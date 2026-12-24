@@ -168,31 +168,13 @@ func Load(path string, explicit bool) (Config, error) {
 }
 
 func (c Config) Validate() error {
-	return errors.Join(c.ValidateScan(), c.AI.Validate())
-}
-
-func (c Config) ValidateScan() error {
 	if c.HashMaxBytes < 0 || c.Archives.Depth < 0 || c.Archives.UnpackMaxBytes < 0 || c.Text.MaxBytes < 0 || c.Metadata.MaxBytes < 0 {
 		return errors.New("hash_max_bytes, archives.depth, archives.unpack_max_bytes, text.max_bytes and metadata.max_bytes must not be negative")
 	}
-	return nil
-}
-
-func (a AI) Validate() error {
-	if a.MaxBytes < 0 || a.TimeoutSeconds <= 0 || a.MaxTokens <= 0 || a.OCRMaxPages <= 0 {
+	if a := c.AI; a.MaxBytes < 0 || a.TimeoutSeconds <= 0 || a.MaxTokens <= 0 || a.OCRMaxPages <= 0 {
 		return errors.New("ai limits must be positive; max_bytes may be zero")
 	}
 	return nil
-}
-
-func (c *Config) NormalizeTemp() error {
-	nonempty := func(s string) *string {
-		if s == "" {
-			return nil
-		}
-		return &s
-	}
-	return c.resolveTemp(nonempty(c.Temp), nonempty(c.Archives.Temp), nonempty(c.Metadata.Temp), nonempty(c.AI.Temp))
 }
 
 func (c *Config) resolveTemp(paths ...*string) error {

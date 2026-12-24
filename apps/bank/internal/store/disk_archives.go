@@ -66,7 +66,7 @@ func (sc *Scan) NextArchives(ctx context.Context, after PendingArchive, limit in
 		n := min(len(ranges), 64)
 		lowers, uppers, depths := archiveRangeArrays(ranges[:n])
 		ranges = ranges[n:]
-		rows, err := sc.store.pool.Query(ctx, `select candidate.*
+		rows, _ := sc.store.pool.Query(ctx, `select candidate.*
 			from (select * from unnest($5::text[], $6::text[], $7::int[]) as p(lower, upper, depth)
 				order by p.lower collate "C") policy
 			cross join lateral (
@@ -76,9 +76,6 @@ func (sc *Scan) NextArchives(ctx context.Context, after PendingArchive, limit in
 			) candidate order by policy.lower collate "C", candidate.path collate "C", candidate.id limit $12`,
 			sc.Volume.ID, unpack.Extensions, unpack.Compressed, upper, lowers, uppers, depths,
 			unpackMaxBytes, unpack.LaterVolumePattern, lower, after.ID, limit)
-		if err != nil {
-			return nil, err
-		}
 		page, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PendingArchive, error) {
 			var p PendingArchive
 			err := r.Scan(append([]any{&p.ID, &p.Path, &p.Size, &p.ContentID, &p.Depth}, p.Stamp.fields()...)...)
@@ -123,35 +120,37 @@ func (sc *Scan) StartListing(ctx context.Context, contentID int64, depth int, un
 	if err != nil {
 		return nil, err
 	}
-	if err := lockContentCache(ctx, tx, true); err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
+	l := &Listing{sc: sc, tx: tx, contentID: contentID, depth: depth, unpackMaxBytes: unpackMaxBytes}
+	if claimed, err := l.claim(ctx); err != nil || !claimed {
+		l.Abort(ctx)
 		return nil, err
 	}
-	tag, err := tx.Exec(ctx, `insert into archives (content_id, status, depth) values ($1, 'listing', $2)
-		on conflict (content_id) do nothing`, contentID, depth)
+	return l, nil
+}
+
+func (l *Listing) claim(ctx context.Context) (bool, error) {
+	if err := lockContentCache(ctx, l.tx, true); err != nil {
+		return false, err
+	}
+	tag, err := l.tx.Exec(ctx, `insert into archives (content_id, status, depth) values ($1, 'listing', $2)
+		on conflict (content_id) do nothing`, l.contentID, l.depth)
 	if err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
+		return false, err
 	}
-	replacing := tag.RowsAffected() == 0
-	if replacing {
-		if _, err := tx.Exec(ctx, `savepoint previous_listing`); err != nil {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-			return nil, err
+	if l.replacing = tag.RowsAffected() == 0; l.replacing {
+		if _, err := l.tx.Exec(ctx, `savepoint previous_listing`); err != nil {
+			return false, err
 		}
-		tag, err = tx.Exec(ctx, `update archives set status = 'listing', depth = $2
+		tag, err = l.tx.Exec(ctx, `update archives set status = 'listing', depth = $2
 			where content_id = $1 and depth < $2
-			and not exists (select 1 from archive_depth_failures where content_id = $1 and depth = $2 and unpack_max_bytes = $3)`, contentID, depth, unpackMaxBytes)
+			and not exists (select 1 from archive_depth_failures where content_id = $1 and depth = $2 and unpack_max_bytes = $3)`,
+			l.contentID, l.depth, l.unpackMaxBytes)
 		if err != nil || tag.RowsAffected() == 0 {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-			return nil, err
+			return false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from members where archive_id = $1`, contentID); err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
-	}
-	return &Listing{sc: sc, tx: tx, contentID: contentID, replacing: replacing, depth: depth, unpackMaxBytes: unpackMaxBytes}, nil
+	_, err = l.tx.Exec(ctx, `delete from members where archive_id = $1`, l.contentID)
+	return err == nil, err
 }
 
 func (l *Listing) Add(ctx context.Context, m unpack.Member) error {
@@ -160,7 +159,7 @@ func (l *Listing) Add(ctx context.Context, m unpack.Member) error {
 		v := int64(*m.CRC32)
 		crc = &v
 	}
-	modified := nullTime(m.Modified)
+	modified := timePtr(m.Modified)
 	// A tar header can claim any year; Postgres stops at 294276.
 	if y := m.Modified.Year(); y < 1 || y > 9999 {
 		modified = nil
@@ -191,39 +190,28 @@ func (l *Listing) flush(ctx context.Context) error {
 
 // Finish records how reading the archive went and commits its members.
 func (l *Listing) Finish(ctx context.Context, res unpack.Result) error {
+	defer l.Abort(ctx)
 	if l.replacing && (res.Status != unpack.Listed || res.Incomplete) {
 		if !res.CacheableFailure {
-			l.Abort(ctx)
 			return ctx.Err()
 		}
 		if _, err := l.tx.Exec(ctx, `rollback to savepoint previous_listing`); err != nil {
-			l.Abort(ctx)
 			return err
 		}
 		if _, err := l.tx.Exec(ctx, `insert into archive_depth_failures (content_id, depth, unpack_max_bytes) values ($1, $2, $3)
 			on conflict do nothing`, l.contentID, l.depth, l.unpackMaxBytes); err != nil {
-			l.Abort(ctx)
 			return err
 		}
-		if err := l.tx.Commit(ctx); err != nil {
-			l.Abort(ctx)
-			return err
-		}
-		l.tx = nil
-		l.sc.Counts.Members -= l.members
-		return nil
+		return l.tx.Commit(ctx)
 	}
 	if err := l.flush(ctx); err != nil {
-		l.Abort(ctx)
 		return err
 	}
 	if _, err := l.tx.Exec(ctx, `update archives set format = $2, status = $3, detail = $4, members = $5, listed_at = clock_timestamp()
 		where content_id = $1`, l.contentID, res.Format, res.Status, CleanText(res.Detail), l.members); err != nil {
-		l.Abort(ctx)
 		return err
 	}
 	if err := l.tx.Commit(ctx); err != nil {
-		l.Abort(ctx)
 		return err
 	}
 	l.tx = nil

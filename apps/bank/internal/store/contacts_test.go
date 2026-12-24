@@ -70,12 +70,12 @@ func TestContactResolvesOnePersonAcrossSources(t *testing.T) {
 		t.Errorf("sources = %v, want gmail, whatsapp and discord", seen)
 	}
 
-	counts, err := st.ContactSourceCounts(ctx, contactID(t, st, "bjoern"))
+	detail, err := st.GetContactDetail(ctx, "bjoern")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(counts) != 3 {
-		t.Fatalf("counts = %+v", counts)
+	if len(detail.Sources) != 3 {
+		t.Fatalf("counts = %+v", detail.Sources)
 	}
 
 	t.Run("matched as a recipient too", func(t *testing.T) {
@@ -407,13 +407,4 @@ func ids(msgs []store.MessageDetail) []string {
 		out[i] = m.Source + "/" + m.ExternalID
 	}
 	return out
-}
-
-func contactID(t *testing.T, st *store.Store, name string) int64 {
-	t.Helper()
-	c, err := st.GetContact(context.Background(), name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c.ID
 }
