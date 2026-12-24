@@ -78,9 +78,6 @@ func (t *Tracker) retitle(title string, at time.Time) []Event {
 // Idle ends the span at the last input, when attention stopped, not when the
 // agent noticed.
 func (t *Tracker) Idle(since time.Time) []Event {
-	if t.idle {
-		return nil
-	}
 	t.idle = true
 	return t.close(EndIdle, since)
 }
@@ -94,9 +91,6 @@ func (t *Tracker) Active(at time.Time) []Event {
 }
 
 func (t *Tracker) Pause(at time.Time) []Event {
-	if t.paused {
-		return nil
-	}
 	t.paused = true
 	return t.close(EndPaused, at)
 }

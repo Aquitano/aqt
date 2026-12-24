@@ -22,7 +22,7 @@ import (
 // the whole batch.
 func TestEventsWithNULInATitleAreStoredWithoutIt(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
-	h := New(st, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, auth.Off(), "").Handler()
+	h := New(st, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, &auth.Authenticator{}, "").Handler()
 
 	at := time.Now().UTC().Format(time.RFC3339)
 	body, _ := json.Marshal(map[string]any{"device_id": uuid.Must(uuid.NewV7()), "events": []map[string]any{

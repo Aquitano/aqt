@@ -13,23 +13,16 @@ import (
 
 const maxForgetBody = 8 << 10
 
-func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleForget(r *http.Request) (any, error) {
 	var body store.ForgetTarget
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxForgetBody)).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
+		return nil, badRequest("invalid JSON body: " + err.Error())
 	}
 	target, ok := forgetTarget(body)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, `body needs exactly one of "url", an http(s) url, and "host", a host that is not a public suffix`)
-		return
+		return nil, badRequest(`body needs exactly one of "url", an http(s) url, and "host", a host that is not a public suffix`)
 	}
-	forgotten, err := s.store.Forget(r.Context(), target)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, forgotten)
+	return s.store.Forget(r.Context(), target)
 }
 
 // forgetTarget normalises a URL the way ingest stores one and a host the way

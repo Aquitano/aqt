@@ -1,8 +1,5 @@
 import { type } from "arktype";
 
-const DEFAULT_DWELL_MS = 5000;
-const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
-
 export const Rule = type({
   extractor: "string",
   version: "number",
@@ -16,30 +13,7 @@ export const Rule = type({
 });
 export type Rule = typeof Rule.infer;
 
-// Go encodes nil slices as null and unset ints as 0, and a server can publish a
-// recapture mode this extension does not know; the wire form is normalised once, here.
-const WireRule = type({
-  extractor: "string",
-  version: "number",
-  hosts: "string[] | null",
-  path_regex: "string",
-  "exclude_path_regex?": "string",
-  query_keys: "string[] | null",
-  dwell_ms: "number",
-  recapture: "string",
-  max_bytes: "number",
-});
-
-export const RulesResponse = type({ rules: WireRule.array() }).pipe(({ rules }) =>
-  rules.map((rule): Rule => ({
-    ...rule,
-    hosts: rule.hosts ?? [],
-    query_keys: rule.query_keys ?? [],
-    dwell_ms: rule.dwell_ms > 0 ? rule.dwell_ms : DEFAULT_DWELL_MS,
-    max_bytes: rule.max_bytes > 0 ? rule.max_bytes : DEFAULT_MAX_BYTES,
-    recapture: rule.recapture === "after_change" ? "after_change" : "never",
-  })),
-);
+export const RulesResponse = type({ rules: Rule.array() }).pipe(({ rules }) => rules);
 
 export function hostMatches(pattern: string, hostname: string): boolean {
   const host = hostname.toLowerCase();

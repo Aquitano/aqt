@@ -1,41 +1,18 @@
 package article
 
 import (
-	"context"
-	"errors"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"golang.org/x/net/html"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	raw, err := os.ReadFile("testdata/" + fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := Extractor{}.Extract(context.Background(), raw, u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want article.Data", rec.Data)
-	}
-	return rec, data
-}
-
 func TestExtractPost(t *testing.T) {
-	rec, data := extract(t, "post.html",
+	rec, data := extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, "post.html"),
 		"https://notes.mercury.example/backpressure-is-a-product-decision?utm_source=rss")
 
 	if data.Title != "Backpressure is a product decision" {
@@ -85,6 +62,17 @@ func TestExtractPost(t *testing.T) {
 	}
 }
 
+func TestExtractComposesAccentsAndDropsSoftHyphens(t *testing.T) {
+	page := "<title>Die Renten\u00adreform im Cafe\u0301</title><article><p>" +
+		strings.Repeat("Die Bundes\u00adregierung tagt im Cafe\u0301. ", 20) + "</p></article>"
+	rec, _ := extractortest.Read[Data](t, Extractor, []byte(page), "https://news.example/rente")
+	for _, want := range []string{"Die Rentenreform im Café", "Die Bundesregierung tagt im Café."} {
+		if !strings.Contains(rec.SearchText, want) {
+			t.Errorf("search text misses %q: %q", want, firstLines(rec.SearchText, 2))
+		}
+	}
+}
+
 func TestCanonicalURLOnlyNamesAnArticleOnTheSameSite(t *testing.T) {
 	const page = "https://www.notes.mercury.example/backpressure-is-a-product-decision"
 	pageURL, err := url.Parse(page)
@@ -109,44 +97,7 @@ func TestCanonicalURLOnlyNamesAnArticleOnTheSameSite(t *testing.T) {
 }
 
 func TestExtractShellNoMatch(t *testing.T) {
-	raw, err := os.ReadFile("testdata/shell.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse("https://app.meridian.example/dashboard")
-	if _, err := (Extractor{}).Extract(context.Background(), raw, u); !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
-}
-
-func TestRuleIsTheFallback(t *testing.T) {
-	github := extractor.Rule{
-		Extractor: "github",
-		Version:   1,
-		Hosts:     []string{"github.com"},
-		PathRegex: `^/[^/]+/[^/]+/?$`,
-	}
-	article := Extractor{}.Rule().WithDefaults()
-	cases := map[string]string{
-		"https://notes.mercury.example/post":         Name,
-		"https://github.com/uptrace/bun":             "github",
-		"https://sub.domain.example.co.uk/a/b?c=d#e": Name,
-		// github.com belongs to the github rule; its other pages are app
-		// shell, not articles.
-		"https://github.com/uptrace/bun/issues/1": "",
-	}
-	for _, rules := range [][]extractor.Rule{{github, article}, {article, github}} {
-		for raw, want := range cases {
-			u, err := url.Parse(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r, ok := extractor.MatchRule(rules, u)
-			if got := r.Extractor; got != want || ok != (want != "") {
-				t.Errorf("MatchRule(%s) = %q, %v; want %q", raw, got, ok, want)
-			}
-		}
-	}
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "shell.html"), "https://app.meridian.example/dashboard", extractor.ErrNoMatch)
 }
 
 func firstLines(s string, n int) string {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -83,45 +84,36 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	ctx := context.Background()
-	var err error
-	switch os.Args[1] {
-	case "serve":
-		err = cmdServe(ctx, os.Args[2:])
-	case "migrate":
-		err = cmdMigrate(ctx)
-	case "reprocess":
-		err = cmdReprocess(ctx, os.Args[2:])
-	case "blob":
-		err = cmdBlob(ctx, os.Args[2:])
-	case "login":
-		err = cmdLogin(ctx)
-	case "logout":
-		err = cmdLogout()
-	case "stats":
-		err = cmdStats(ctx, os.Args[2:])
-	case "search":
-		err = cmdSearch(ctx, os.Args[2:])
-	case "show":
-		err = cmdShow(ctx, os.Args[2:])
-	case "visits":
-		err = cmdVisits(ctx, os.Args[2:])
-	case "time":
-		err = cmdTime(ctx, os.Args[2:])
-	case "forget":
-		err = cmdForget(ctx, os.Args[2:])
-	case "healthcheck":
-		err = cmdHealthcheck(ctx)
-	case "help", "--help", "-h":
+	name, args := os.Args[1], os.Args[2:]
+	if slices.Contains([]string{"help", "--help", "-h"}, name) {
 		fmt.Print(usage)
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
+		return
+	}
+	run, ok := commands[name]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", name, usage)
 		os.Exit(2)
 	}
-	if err != nil {
+	if err := run(context.Background(), args); err != nil {
 		fmt.Fprintln(os.Stderr, "tracker:", err)
 		os.Exit(1)
 	}
+}
+
+var commands = map[string]func(context.Context, []string) error{
+	"serve":       cmdServe,
+	"migrate":     cmdMigrate,
+	"reprocess":   cmdReprocess,
+	"blob":        cmdBlob,
+	"login":       cmdLogin,
+	"logout":      cmdLogout,
+	"stats":       cmdStats,
+	"search":      cmdSearch,
+	"show":        cmdShow,
+	"visits":      cmdVisits,
+	"time":        cmdTime,
+	"forget":      cmdForget,
+	"healthcheck": cmdHealthcheck,
 }
 
 func env(name, def string) string {
@@ -151,9 +143,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("TRACKER_WORKERS: %w", err)
 	}
 	workers := fs.Int("workers", defaultWorkers, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	if *workers < 1 {
 		return errors.New("workers must be at least 1")
 	}
@@ -209,7 +199,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	}()
 
 	log.Info("serving", "version", version, "listen", *listen, "workers", *workers,
-		"extractors", len(extractor.All()), "queued", queued, "auth", authenticator.Enabled())
+		"extractors", len(extractor.Rules()), "queued", queued, "auth", authenticator.Enabled())
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		stop()
 		<-workersDone
@@ -221,7 +211,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	return nil
 }
 
-func cmdMigrate(ctx context.Context) error {
+func cmdMigrate(ctx context.Context, _ []string) error {
 	st, err := store.Open(ctx, databaseURL())
 	if err != nil {
 		return err
@@ -235,9 +225,7 @@ func cmdReprocess(ctx context.Context, args []string) error {
 	name := fs.String("extractor", "", "")
 	failed := fs.Bool("failed", false, "")
 	all := fs.Bool("all", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	targets := extractorVersions(*name)
 	if len(targets) == 0 {
 		return fmt.Errorf("no registered extractor matches %q", *name)
@@ -304,8 +292,7 @@ func blobHash(ctx context.Context, st *store.Store, ref string) ([]byte, error) 
 // or only the one name picks.
 func extractorVersions(name string) []store.ExtractorVersion {
 	var targets []store.ExtractorVersion
-	for _, e := range extractor.All() {
-		r := e.Rule()
+	for _, r := range extractor.Rules() {
 		if name == "" || name == r.Extractor {
 			targets = append(targets, store.ExtractorVersion{Name: r.Extractor, Version: r.Version})
 		}
@@ -337,7 +324,7 @@ func newClient(ctx context.Context) (*client.Client, error) {
 	return client.New(ctx, cfg)
 }
 
-func cmdLogin(ctx context.Context) error {
+func cmdLogin(ctx context.Context, _ []string) error {
 	cfg, err := clientConfig()
 	if err != nil {
 		return err
@@ -345,7 +332,7 @@ func cmdLogin(ctx context.Context) error {
 	return client.Login(ctx, cfg, os.Stdout)
 }
 
-func cmdLogout() error {
+func cmdLogout(context.Context, []string) error {
 	cfg, err := clientConfig()
 	if err != nil {
 		return err
@@ -357,35 +344,44 @@ func cmdLogout() error {
 	return nil
 }
 
-func cmdStats(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("stats", flag.ExitOnError)
-	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+// read is one command that fetches a value over HTTP and shows it: as text for a
+// person, or as JSON with --json.
+func read[T any](ctx context.Context, asJSON bool, fetch func(*client.Client) (T, error), show func(T) error) error {
 	c, err := newClient(ctx)
 	if err != nil {
 		return err
 	}
-	stats, err := c.Stats(ctx)
+	v, err := fetch(c)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
-		return printJSON(stats)
+	if !asJSON {
+		return show(v)
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
-	fmt.Fprintf(w, "urls\t%d\npage views\t%d\nactivity spans\t%d\nactive time\t%s\n",
-		stats.URLs, stats.PageViews, stats.ActivitySpans, (time.Duration(stats.ActiveSeconds) * time.Second).Round(time.Minute))
-	fmt.Fprintf(w, "blobs\t%d\t(%s raw, %s stored)\ncaptures\t%d\n",
-		stats.Blobs, humanBytes(stats.BlobRawBytes), humanBytes(stats.BlobStoredBytes), stats.Captures)
-	for _, status := range []string{store.StatusPending, store.StatusRunning, store.StatusDone, store.StatusFailed} {
-		fmt.Fprintf(w, "derivations %s\t%d\n", status, stats.Derivations[status])
-	}
-	for name, n := range stats.Records {
-		fmt.Fprintf(w, "records %s\t%d\n", name, n)
-	}
-	return w.Flush()
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func cmdStats(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("stats", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "")
+	_ = fs.Parse(args)
+	fetch := func(c *client.Client) (store.Stats, error) { return c.Stats(ctx) }
+	return read(ctx, *asJSON, fetch, func(stats store.Stats) error {
+		w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
+		fmt.Fprintf(w, "urls\t%d\npage views\t%d\nactivity spans\t%d\nactive time\t%s\n",
+			stats.URLs, stats.PageViews, stats.ActivitySpans, (time.Duration(stats.ActiveSeconds) * time.Second).Round(time.Minute))
+		fmt.Fprintf(w, "blobs\t%d\t(%s raw, %s stored)\ncaptures\t%d\n",
+			stats.Blobs, humanBytes(stats.BlobRawBytes), humanBytes(stats.BlobStoredBytes), stats.Captures)
+		for _, status := range []string{store.StatusPending, store.StatusRunning, store.StatusDone, store.StatusFailed} {
+			fmt.Fprintf(w, "derivations %s\t%d\n", status, stats.Derivations[status])
+		}
+		for name, n := range stats.Records {
+			fmt.Fprintf(w, "records %s\t%d\n", name, n)
+		}
+		return w.Flush()
+	})
 }
 
 func cmdSearch(ctx context.Context, args []string) error {
@@ -393,83 +389,53 @@ func cmdSearch(ctx context.Context, args []string) error {
 	name := fs.String("extractor", "", "")
 	limit := fs.Int("limit", 20, "")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if query == "" {
+	_ = fs.Parse(args)
+	o := store.SearchOpts{Query: strings.TrimSpace(strings.Join(fs.Args(), " ")), Extractor: *name, Limit: *limit}
+	if o.Query == "" {
 		return errors.New("usage: tracker search [--extractor name] [--limit n] [--json] <query>")
 	}
-	c, err := newClient(ctx)
-	if err != nil {
-		return err
-	}
-	hits, err := c.Search(ctx, store.SearchOpts{Query: query, Extractor: *name, Limit: *limit})
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return printJSON(hits)
-	}
-	for _, h := range hits {
-		fmt.Printf("%d  [%s]  %s\n    %s\n    %s\n", h.ID, h.Extractor, h.Title, h.CanonicalURL, describeVisits(h.Visits))
-		if h.Snippet != "" {
-			fmt.Printf("    %s\n", h.Snippet)
+	fetch := func(c *client.Client) ([]store.Hit, error) { return c.Search(ctx, o) }
+	return read(ctx, *asJSON, fetch, func(hits []store.Hit) error {
+		for _, h := range hits {
+			fmt.Printf("%d  [%s]  %s\n    %s\n    %s\n", h.ID, h.Extractor, h.Title, h.CanonicalURL, describeVisits(h.Visits))
+			if h.Snippet != "" {
+				fmt.Printf("    %s\n", h.Snippet)
+			}
 		}
-	}
-	if len(hits) == 0 {
-		fmt.Println("no results")
-	}
-	return nil
+		if len(hits) == 0 {
+			fmt.Println("no results")
+		}
+		return nil
+	})
 }
 
 func cmdShow(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("show", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
 	if fs.NArg() != 1 || err != nil {
 		return errors.New("usage: tracker show [--json] <record-id>")
 	}
-	c, err := newClient(ctx)
-	if err != nil {
-		return err
-	}
-	rec, err := c.Record(ctx, id)
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return printJSON(rec)
-	}
-	fmt.Printf("%s\n%s\n[%s]  %s\n\n%s\n", rec.Title, rec.CanonicalURL, rec.Extractor, describeVisits(rec.Visits), rec.SearchText)
-	return nil
+	fetch := func(c *client.Client) (store.RecordDetail, error) { return c.Record(ctx, id) }
+	return read(ctx, *asJSON, fetch, func(rec store.RecordDetail) error {
+		fmt.Printf("%s\n%s\n[%s]  %s\n\n%s\n", rec.Title, rec.CanonicalURL, rec.Extractor, describeVisits(rec.Visits), rec.SearchText)
+		return nil
+	})
 }
 
 func cmdVisits(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("visits", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("usage: tracker visits [--json] <url>")
 	}
-	c, err := newClient(ctx)
-	if err != nil {
-		return err
-	}
-	page, err := c.Visits(ctx, fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return printJSON(page)
-	}
-	fmt.Printf("%s\n%s\n", page.URL, describeVisits(page.Visits))
-	return nil
+	fetch := func(c *client.Client) (client.PageVisits, error) { return c.Visits(ctx, fs.Arg(0)) }
+	return read(ctx, *asJSON, fetch, func(page client.PageVisits) error {
+		fmt.Printf("%s\n%s\n", page.URL, describeVisits(page.Visits))
+		return nil
+	})
 }
 
 func cmdTime(ctx context.Context, args []string) error {
@@ -478,9 +444,7 @@ func cmdTime(ctx context.Context, args []string) error {
 	until := fs.String("until", "0s", "")
 	by := fs.String("by", "host", "")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		return errors.New("usage: tracker time [--since 24h] [--until when] [--by host|app|category] [--json]")
 	}
@@ -493,33 +457,25 @@ func cmdTime(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	c, err := newClient(ctx)
-	if err != nil {
-		return err
+	fetch := func(c *client.Client) ([]store.TimeRow, error) {
+		return c.Time(ctx, store.TimeOpts{From: from, To: to, By: *by})
 	}
-	rows, err := c.Time(ctx, store.TimeOpts{From: from, To: to, By: *by})
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return printJSON(rows)
-	}
-	if len(rows) == 0 {
-		fmt.Println("no active time")
-	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
-	for _, r := range rows {
-		fmt.Fprintf(w, "%s\t%s\n", r.Key, activeTime(r.ActiveSeconds))
-	}
-	return w.Flush()
+	return read(ctx, *asJSON, fetch, func(rows []store.TimeRow) error {
+		if len(rows) == 0 {
+			fmt.Println("no active time")
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
+		for _, r := range rows {
+			fmt.Fprintf(w, "%s\t%s\n", r.Key, activeTime(r.ActiveSeconds))
+		}
+		return w.Flush()
+	})
 }
 
 func cmdForget(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("forget", flag.ExitOnError)
 	host := fs.String("host", "", "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	target := store.ForgetTarget{Host: *host}
 	switch {
 	case *host == "" && fs.NArg() == 1:
@@ -542,7 +498,7 @@ func cmdForget(ctx context.Context, args []string) error {
 
 // cmdHealthcheck is the container's healthcheck: the image has no shell or
 // HTTP client to run one with.
-func cmdHealthcheck(ctx context.Context) error {
+func cmdHealthcheck(ctx context.Context, _ []string) error {
 	return client.Healthy(ctx, env("TRACKER_SERVER_URL", "http://127.0.0.1:8490"))
 }
 
@@ -579,12 +535,6 @@ func activeTime(seconds int64) string {
 	default:
 		return fmt.Sprintf("%d h %d min", minutes/60, minutes%60)
 	}
-}
-
-func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
 }
 
 func humanBytes(n int64) string {

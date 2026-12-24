@@ -2,7 +2,9 @@
 package dom
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
@@ -27,6 +29,21 @@ func Attr(n *html.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+// UTC reads a timestamp in layout as RFC 3339, empty when it does not parse.
+func UTC(layout, stamp string) string {
+	t, err := time.Parse(layout, stamp)
+	if err != nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// Int is 0 for text that is no number, such as a hidden score.
+func Int(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 var blockTags = map[string]bool{

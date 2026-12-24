@@ -66,16 +66,9 @@ apps/tracker/
   README.md, DESIGN.md
 ```
 
-## Ports and env
+## Environment
 
-| What          | Value                                          |
-| ------------- | ---------------------------------------------- |
-| Postgres      | `127.0.0.1:5435`, db `tracker`, user `tracker` |
-| tracker serve | `127.0.0.1:8490`                               |
-| Prometheus    | `127.0.0.1:9091`                               |
-| Grafana       | `127.0.0.1:3090`                               |
-
-Env: `TRACKER_DATABASE_URL` (default `postgres://tracker:tracker@127.0.0.1:5435/tracker?sslmode=disable`), `TRACKER_LISTEN` (default `127.0.0.1:8490`), `TRACKER_WORKERS` (default 3), `TRACKER_LOG_LEVEL`. For authentication and the CLI: `TRACKER_SERVER_URL`, `TRACKER_OIDC_ISSUER`, `TRACKER_OIDC_AUDIENCE`, `TRACKER_OIDC_CLIENT_ID`, `TRACKER_TOKEN_PATH`.
+`TRACKER_DATABASE_URL` (default `postgres://tracker:tracker@127.0.0.1:5435/tracker?sslmode=disable`), `TRACKER_LISTEN` (default `127.0.0.1:8490`), `TRACKER_WORKERS` (default 3), `TRACKER_LOG_LEVEL`. For authentication and the CLI: `TRACKER_SERVER_URL`, `TRACKER_OIDC_ISSUER`, `TRACKER_OIDC_AUDIENCE`, `TRACKER_OIDC_CLIENT_ID`, `TRACKER_TOKEN_PATH`.
 
 ## Schema
 
@@ -177,7 +170,7 @@ derivations (
   claimed_at        timestamptz,
   retry_at          timestamptz,                -- a failed attempt's backoff: not claimed again before it
   last_error        text,
-  error_class       text,                       -- panic | parse | no_match | stale | timeout | too_large | unregistered | store | abandoned
+  error_class       text,                       -- panic | parse | no_match | stale | timeout | unregistered | store | abandoned
   record_id         bigint references records,
   processing_ms     integer,
   created_at        timestamptz not null default now(),
@@ -254,13 +247,13 @@ type Record struct {
     Data         any    // extractor-specific struct, marshalled canonically (sorted keys) for the hash
 }
 
-type Extractor interface {
-    Rule() Rule
-    Extract(ctx context.Context, html []byte, pageURL *url.URL) (Record, error)
+type Extractor struct {
+    Rule    Rule
+    Extract func(doc *html.Node, pageURL *url.URL) (Record, error)
 }
 ```
 
-Registry: `extractor.All()` returns every registered extractor; both the rules endpoint and the worker read it. `*.example.com` in `Hosts` matches subdomains only; list the apex separately when it is wanted. `"*"` matches any host: `MatchRule` tries host-specific rules before wildcard ones and `Rules()` publishes wildcards last, so a site extractor always beats the `article` fallback regardless of order, and a host any site rule names never reaches the fallback at all. `ErrNoMatch` marks a page the rule matched but the extractor could not read (login wall, empty shell, under 200 characters of prose for `article`) and is classified `no_match`, not retried. `ErrStale` marks embedded page state that belongs to another URL, which is what a single-page app leaves behind after navigating in place; classified `stale`, not retried.
+Registry: `internal/extractor/all` registers the extractors in one list; the rules endpoint reads them through `extractor.Rules()`, the worker through `extractor.Lookup()`. `*.example.com` in `Hosts` matches subdomains only; list the apex separately when it is wanted. `"*"` matches any host: the list keeps `article`, the only wildcard rule, last, so a site extractor always beats it, and a host any site rule names never reaches the fallback at all. `ErrNoMatch` marks a page the rule matched but the extractor could not read (login wall, empty shell, under 200 characters of prose for `article`) and is classified `no_match`, not retried. `ErrStale` marks embedded page state that belongs to another URL, which is what a single-page app leaves behind after navigating in place; classified `stale`, not retried.
 
 `article` runs the readeck fork of go-readability over the page and records title, byline, site name, excerpt, published date, language, the cleaned text and a word count; `github`, `hackernews`, `reddit`, `stackexchange` and `x` recapture `after_change`, `youtube` and `article` never.
 
@@ -352,34 +345,6 @@ A visit is a page view, and `visits` always has one shape: `{"count":3,"first_at
 - **Search page**: `search.html?q=…`, an extension page that calls `GET /v1/search?q=…&limit=20` and lists each hit's title linking to its canonical URL, host, extractor, visits ("read 3 times, last 2 days ago, 14 min in total") and snippet.
 - **Popup**: a search box that opens the search page, pause/resume, make the host private, forget the page or host, connected/unreachable, pending events, pending captures, last sync, last error, capture-now button, last 100 diagnostic lines.
 
-## CLI
-
-```
-tracker serve [--listen 127.0.0.1:8490] [--workers 3]
-tracker migrate
-tracker reprocess [--extractor name] [--failed] [--all]
-tracker blob <hash-or-url>
-tracker login
-tracker logout
-tracker stats [--json]
-tracker search [--extractor name] [--limit n] [--json] <query>
-tracker show [--json] <record-id>
-tracker visits [--json] <url>
-tracker time [--since 24h] [--until when] [--by host|app|category] [--json]
-tracker forget <url> | --host <host>
-tracker healthcheck
-```
-
-`serve` runs migrations on startup, like bank. `blob` writes a stored capture's decompressed HTML to stdout: 64 hex characters name a blob; anything else is a URL, normalised as ingest does, and the most recent capture whose page view is at that URL is written. `stats`, `search`, `show`, `visits`, `time`, `forget` and `healthcheck` go over HTTP so they work against a server whose database is not reachable; `healthcheck` reads only the open `/healthz` and is what the container's healthcheck runs. `search` prints each hit's visits, `show` one record with its full search text, `visits` the page views of any URL. `time`'s `--since` and `--until` take a duration back from now (`90m`, `24h`, `7d`) or a local date, which means its midnight. `login` is the RFC 8628 device code flow, and the token it stores refreshes itself.
-
 ## Metrics
 
 Counters: `tracker_http_requests_total{route,status}`, `tracker_events_ingested_total{type}`, `tracker_events_dropped_total{type}`, `tracker_captures_ingested_total{extractor,dedup}`, `tracker_capture_raw_bytes_total`, `tracker_capture_stored_bytes_total`, `tracker_derivations_total{extractor,result}`, `tracker_records_total{extractor,dedup}`. Histograms: `tracker_http_request_duration_seconds{route}`, `tracker_extract_duration_seconds{extractor}`. Gauges: `tracker_derivations_pending`, `tracker_derivations_oldest_age_seconds`, `tracker_table_bytes{table}`. Labels stay bounded: never a URL or host.
-
-## Milestones
-
-1. Schema, store, ingest server, worker, CLI, compose. Fake extractor for tests.
-2. Extension: page views, spans, rules, capture, outbox, popup.
-3. Extractors: github, x, youtube, article, each with fixture HTML tests.
-4. Grafana dashboard: attention per host per day, captures and dedup, queue depth.
-5. Recapture of pages that change while open; desktop agent, categories, work blocks and context-switch panels.

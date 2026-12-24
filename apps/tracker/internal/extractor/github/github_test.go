@@ -2,16 +2,13 @@ package github
 
 import (
 	"bytes"
-	"context"
-	"errors"
-	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
 // The fixtures are logged-out pages rendered by headless Chromium and dumped
@@ -19,34 +16,13 @@ import (
 // blocks and of every script but the react-app embeddedData one, which a
 // discussion page does not have.
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
+func read(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/" + fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return extractRaw(t, raw, pageURL)
-}
-
-func extractRaw(t *testing.T, raw []byte, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := Extractor{}.Extract(context.Background(), raw, u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want github.Data", rec.Data)
-	}
-	return rec, data
+	return extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, fixture), pageURL)
 }
 
 func TestExtractIssue(t *testing.T) {
-	rec, data := extract(t, "issue-51419.html", "https://github.com/golang/go/issues/51419")
+	rec, data := read(t, "issue-51419.html", "https://github.com/golang/go/issues/51419")
 
 	want := Data{
 		Kind: KindIssue, Owner: "golang", Repo: "go", Number: 51419,
@@ -76,11 +52,8 @@ func TestExtractIssue(t *testing.T) {
 }
 
 func TestExtractIssueWithoutEmbeddedJSON(t *testing.T) {
-	raw, err := os.ReadFile("testdata/issue-51419.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, data := extractRaw(t, withoutEmbeddedJSON(t, raw), "https://github.com/golang/go/issues/51419")
+	raw := extractortest.Fixture(t, "issue-51419.html")
+	_, data := extractortest.Read[Data](t, Extractor, withoutEmbeddedJSON(t, raw), "https://github.com/golang/go/issues/51419")
 
 	if data.Title != "fmt: padding flag is not accepted with minus flag" {
 		t.Errorf("title = %q", data.Title)
@@ -97,7 +70,7 @@ func TestExtractIssueWithoutEmbeddedJSON(t *testing.T) {
 }
 
 func TestExtractPull(t *testing.T) {
-	rec, data := extract(t, "pull-11513.html", "https://github.com/cli/cli/pull/11513")
+	rec, data := read(t, "pull-11513.html", "https://github.com/cli/cli/pull/11513")
 
 	want := Data{
 		Kind: KindPull, Owner: "cli", Repo: "cli", Number: 11513,
@@ -146,7 +119,7 @@ func TestExtractComments(t *testing.T) {
 		}},
 	}
 	for _, c := range cases {
-		rec, data := extract(t, c.fixture, c.pageURL)
+		rec, data := read(t, c.fixture, c.pageURL)
 		if len(data.Comments) != len(c.want) {
 			t.Errorf("%s: %d comments, want %d: %+v", c.fixture, len(data.Comments), len(c.want), data.Comments)
 			continue
@@ -164,7 +137,7 @@ func TestExtractComments(t *testing.T) {
 }
 
 func TestExtractDiscussion(t *testing.T) {
-	rec, data := extract(t, "discussion-3659.html", "https://github.com/cli/cli/discussions/3659")
+	rec, data := read(t, "discussion-3659.html", "https://github.com/cli/cli/discussions/3659")
 
 	want := Data{
 		Kind: KindDiscussion, Owner: "cli", Repo: "cli", Number: 3659,
@@ -193,7 +166,7 @@ func TestExtractDiscussion(t *testing.T) {
 }
 
 func TestExtractDiscussionCommentsAndReplies(t *testing.T) {
-	rec, data := extract(t, "discussion-3659.html", "https://github.com/cli/cli/discussions/3659")
+	rec, data := read(t, "discussion-3659.html", "https://github.com/cli/cli/discussions/3659")
 
 	want := []Comment{ // Body is a prefix
 		{Author: "vilmibm", Body: "Hi!\nTo clarify, when you ran gh auth login", CreatedAt: "2021-05-18T23:25:24Z", Score: 1, Replies: []Comment{
@@ -231,7 +204,7 @@ func TestExtractDiscussionCommentsAndReplies(t *testing.T) {
 }
 
 func TestExtractRepo(t *testing.T) {
-	rec, data := extract(t, "repo.html", "https://github.com/uptrace/bun")
+	rec, data := read(t, "repo.html", "https://github.com/uptrace/bun")
 
 	if data.Kind != KindRepo || data.Owner != "uptrace" || data.Repo != "bun" || data.Number != 0 {
 		t.Errorf("got %+v", data)
@@ -250,35 +223,21 @@ func TestExtractRepo(t *testing.T) {
 	}
 }
 
-func TestExtractStaleWhenThePageStateIsAnotherPage(t *testing.T) {
+func TestUnreadablePages(t *testing.T) {
 	for fixture, pageURL := range map[string]string{
 		"pull-11513.html":      "https://github.com/cli/cli/pull/11514",
 		"repo.html":            "https://github.com/uptrace/bun-debug",
 		"discussion-3659.html": "https://github.com/cli/cli/discussions/3660",
 	} {
-		raw, err := os.ReadFile("testdata/" + fixture)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u, _ := url.Parse(pageURL)
-		if _, err := (Extractor{}).Extract(context.Background(), raw, u); !errors.Is(err, extractor.ErrStale) {
-			t.Errorf("%s at %s: err = %v, want ErrStale", fixture, pageURL, err)
-		}
+		extractortest.Fails(t, Extractor, extractortest.Fixture(t, fixture), pageURL, extractor.ErrStale)
 	}
-}
-
-func TestExtractNoMatchOnLoginWall(t *testing.T) {
-	shell := []byte(`<!doctype html><html><head><title>Sign in to GitHub</title></head>
+	loginWall := []byte(`<!doctype html><html><head><title>Sign in to GitHub</title></head>
 		<body><div class="auth-form"><h1>Sign in</h1></div></body></html>`)
-	u, _ := url.Parse("https://github.com/uptrace/bun/issues/1")
-	if _, err := (Extractor{}).Extract(context.Background(), shell, u); !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
+	extractortest.Fails(t, Extractor, loginWall, "https://github.com/uptrace/bun/issues/1", extractor.ErrNoMatch)
 }
 
 func TestMatchRule(t *testing.T) {
-	rules := []extractor.Rule{Extractor{}.Rule().WithDefaults()}
-	cases := map[string]bool{
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
 		"https://github.com/uptrace/bun":                            true,
 		"https://github.com/uptrace/bun/":                           true,
 		"https://github.com/uptrace/bun/issues/1":                   true,
@@ -300,16 +259,7 @@ func TestMatchRule(t *testing.T) {
 		"https://github.com/uptrace/bun/discussions":                false,
 		"https://github.com/uptrace/bun/discussions/categories/q-a": false,
 		"https://github.com/orgs/community/discussions/1":           false,
-	}
-	for raw, want := range cases {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != want {
-			t.Errorf("MatchRule(%s) = %v, want %v", raw, ok, want)
-		}
-	}
+	})
 }
 
 func withoutEmbeddedJSON(t *testing.T, raw []byte) []byte {

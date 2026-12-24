@@ -3,9 +3,7 @@
 package github
 
 import (
-	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -20,8 +18,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "github"
 
 const (
 	KindRepo       = "repo"
@@ -57,59 +53,47 @@ type Comment struct {
 	Replies   []Comment `json:"replies,omitempty"`
 }
 
-type Extractor struct{}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "github",
+	Version:   5,
+	Hosts:     []string{"github.com"},
+	PathRegex: `^/[^/]+/[^/]+(/(issues|pull|discussions)/\d+)?/?$`,
+	// GitHub's own two-segment pages look like owner/repo. Some are
+	// secret: /settings/tokens shows a new token in the page.
+	ExcludePathRegex: `^/(settings|login|logout|sessions|session|signup|join|password_reset|account|auth|notifications|issues|pulls|orgs|organizations|new|marketplace|sponsors|apps|codespaces|copilot|github-copilot|dashboard|explore|topics|trending|collections|search|stars|users|enterprises|features|security)(/|$)`,
+	Recapture:        extractor.RecaptureAfterChange,
+}}
 
-func init() { extractor.Register(Extractor{}) }
-
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   5,
-		Hosts:     []string{"github.com"},
-		PathRegex: `^/[^/]+/[^/]+(/(issues|pull|discussions)/\d+)?/?$`,
-		// GitHub's own two-segment pages look like owner/repo. Some are
-		// secret: /settings/tokens shows a new token in the page.
-		ExcludePathRegex: `^/(settings|login|logout|sessions|session|signup|join|password_reset|account|auth|notifications|issues|pulls|orgs|organizations|new|marketplace|sponsors|apps|codespaces|copilot|github-copilot|dashboard|explore|topics|trending|collections|search|stars|users|enterprises|features|security)(/|$)`,
-		Recapture:        extractor.RecaptureAfterChange,
-	}
-}
-
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	target, ok := parsePath(pageURL.Path)
 	if !ok {
 		return extractor.Record{}, extractor.ErrNoMatch
 	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
-	}
-	emb := embeddedData(doc)
-
-	var data Data
-	switch target.kind {
+	data := target
+	switch target.Kind {
 	case KindIssue:
-		data, ok = issueData(target, emb, doc)
+		readIssue(&data, embeddedData(doc), doc)
 	case KindPull:
-		data, ok = pullData(target, emb, doc)
+		readPull(&data, embeddedData(doc), doc)
 	case KindDiscussion:
-		data, ok = discussionData(target, doc)
+		readDiscussion(&data, doc)
 	default:
-		data, ok = repoData(target, emb, doc)
+		readRepo(&data, embeddedData(doc), doc)
 	}
-	if !ok {
+	if data.Title == "" && (data.Kind != KindRepo || data.Body == "") {
 		return extractor.Record{}, extractor.ErrNoMatch
 	}
 	// GitHub navigates in place and leaves the previous page's embedded data
 	// in the DOM, so the data has to describe the page the URL names.
-	if !strings.EqualFold(data.Owner, target.owner) || !strings.EqualFold(data.Repo, target.repo) || data.Number != target.number {
+	if !strings.EqualFold(data.Owner, target.Owner) || !strings.EqualFold(data.Repo, target.Repo) || data.Number != target.Number {
 		return extractor.Record{}, extractor.ErrStale
 	}
 
 	title := data.Owner + "/" + data.Repo
-	path := "/" + data.Owner + "/" + data.Repo
+	path := "/" + title
 	if data.Kind != KindRepo {
 		title = fmt.Sprintf("%s#%d %s", title, data.Number, data.Title)
-		path = fmt.Sprintf("%s/%s/%d", path, pathSegment(data.Kind), data.Number)
+		path = fmt.Sprintf("%s/%s/%d", path, pathSegments[data.Kind], data.Number)
 	}
 	canonical := &url.URL{Scheme: pageURL.Scheme, Host: pageURL.Host, Path: path}
 	search := []string{data.Title, data.Body, strings.Join(data.Labels, " "), data.Category}
@@ -127,47 +111,28 @@ func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extra
 	}, nil
 }
 
-func pathSegment(kind string) string {
-	switch kind {
-	case KindPull:
-		return "pull"
-	case KindDiscussion:
-		return "discussions"
-	}
-	return "issues"
-}
-
 var pathRe = regexp.MustCompile(`^/([^/]+)/([^/]+)(?:/(issues|pull|discussions)/(\d+))?/?$`)
 
-type target struct {
-	kind   string
-	owner  string
-	repo   string
-	number int
-}
+var pathSegments = map[string]string{KindIssue: "issues", KindPull: "pull", KindDiscussion: "discussions"}
 
-func parsePath(p string) (target, bool) {
+// parsePath is what the URL alone says about the page.
+func parsePath(p string) (Data, bool) {
 	m := pathRe.FindStringSubmatch(strings.TrimSuffix(p, "/"))
 	if m == nil {
-		return target{}, false
+		return Data{}, false
 	}
-	t := target{kind: KindRepo, owner: m[1], repo: m[2]}
-	switch m[3] {
-	case "issues":
-		t.kind = KindIssue
-	case "pull":
-		t.kind = KindPull
-	case "discussions":
-		t.kind = KindDiscussion
-	}
-	if m[4] != "" {
-		n, err := strconv.Atoi(m[4])
-		if err != nil {
-			return target{}, false
+	d := Data{Kind: KindRepo, Owner: m[1], Repo: m[2], Labels: []string{}, Comments: []Comment{}}
+	for kind, segment := range pathSegments {
+		if segment == m[3] {
+			d.Kind = kind
 		}
-		t.number = n
 	}
-	return t, true
+	if m[4] == "" {
+		return d, true
+	}
+	n, err := strconv.Atoi(m[4])
+	d.Number = n
+	return d, err == nil
 }
 
 // embedded is the slice of GitHub's react-app.embeddedData payload this
@@ -185,7 +150,7 @@ type embedded struct {
 			} `json:"result"`
 		} `json:"preloadedQueries"`
 		PullRequestsLayoutRoute struct {
-			PullRequest *pullNode `json:"pullRequest"`
+			PullRequest pullNode `json:"pullRequest"`
 			Repository  struct {
 				Name       string `json:"name"`
 				OwnerLogin string `json:"ownerLogin"`
@@ -248,95 +213,65 @@ var (
 	markdown       = cascadia.MustCompile(".markdown-body")
 )
 
-func embeddedData(doc *html.Node) *embedded {
-	script := embeddedScript.MatchFirst(doc)
-	if script == nil || script.FirstChild == nil {
-		return nil
-	}
+// embeddedData is empty on a page without the payload or with one of another
+// shape; the readers then fall back to the rendered page.
+func embeddedData(doc *html.Node) embedded {
 	var e embedded
-	if err := json.Unmarshal([]byte(script.FirstChild.Data), &e); err != nil {
-		return nil
+	script := embeddedScript.MatchFirst(doc)
+	if script == nil || script.FirstChild == nil || json.Unmarshal([]byte(script.FirstChild.Data), &e) != nil {
+		return embedded{}
 	}
-	return &e
+	return e
 }
 
-func (e *embedded) issue() *issueNode {
-	if e == nil {
-		return nil
-	}
+func (e embedded) issue() issueNode {
 	for _, q := range e.Payload.PreloadedQueries {
 		if issue := q.Result.Data.Repository.Issue; issue != nil {
-			return issue
+			return *issue
 		}
 	}
-	return nil
+	return issueNode{}
 }
 
-func issueData(t target, emb *embedded, doc *html.Node) (Data, bool) {
-	d := Data{Kind: KindIssue, Owner: t.owner, Repo: t.repo, Number: t.number, Labels: []string{}, Comments: comments(doc)}
-	if issue := emb.issue(); issue != nil {
-		if issue.Repository.Owner.Login != "" {
-			d.Owner, d.Repo = issue.Repository.Owner.Login, issue.Repository.Name
-		}
-		if issue.Number != 0 {
-			d.Number = issue.Number
-		}
-		d.Title, d.Body = issue.Title, issue.Body
-		d.State, d.Author, d.CreatedAt = normalizeState(issue.State), issue.Author.Login, issue.CreatedAt
-		for _, edge := range issue.Labels.Edges {
-			d.Labels = append(d.Labels, edge.Node.Name)
-		}
+// identify names the repository and number the page's own state is about.
+func (d *Data) identify(owner, repo string, number int) {
+	if owner != "" {
+		d.Owner, d.Repo = owner, repo
 	}
-	if d.Title == "" {
-		d.Title = dom.Text(issueTitle.MatchFirst(doc))
-	}
-	if d.Body == "" {
-		d.Body = markdownBody(doc)
-	}
-	if d.State == "" {
-		d.State = normalizeState(dom.Text(stateLabel.MatchFirst(doc)))
-	}
-	if d.Author == "" {
-		d.Author = dom.Text(issueAuthor.MatchFirst(doc))
-	}
-	return d, d.Title != ""
+	d.Number = cmp.Or(number, d.Number)
 }
 
-func pullData(t target, emb *embedded, doc *html.Node) (Data, bool) {
-	d := Data{Kind: KindPull, Owner: t.owner, Repo: t.repo, Number: t.number, Labels: []string{}, Comments: comments(doc)}
-	if emb != nil {
-		route := emb.Payload.PullRequestsLayoutRoute
-		if route.Repository.OwnerLogin != "" {
-			d.Owner, d.Repo = route.Repository.OwnerLogin, route.Repository.Name
-		}
-		if pr := route.PullRequest; pr != nil {
-			if pr.Number != 0 {
-				d.Number = pr.Number
-			}
-			d.Title, d.State = pr.Title, normalizeState(pr.State)
-			d.Author, d.CreatedAt = pr.Author.Login, pr.CreatedTime
-		}
+func readIssue(d *Data, emb embedded, doc *html.Node) {
+	issue := emb.issue()
+	d.identify(issue.Repository.Owner.Login, issue.Repository.Name, issue.Number)
+	d.Title = cmp.Or(issue.Title, dom.Text(issueTitle.MatchFirst(doc)))
+	d.Body = cmp.Or(issue.Body, markdownBody(doc))
+	d.State = cmp.Or(normalizeState(issue.State), renderedState(doc))
+	d.Author = cmp.Or(issue.Author.Login, dom.Text(issueAuthor.MatchFirst(doc)))
+	d.CreatedAt = issue.CreatedAt
+	for _, edge := range issue.Labels.Edges {
+		d.Labels = append(d.Labels, edge.Node.Name)
 	}
-	if d.Title == "" {
-		d.Title = dom.Text(cmp.Or(jsIssueTitle.MatchFirst(doc), markdownTitle.MatchFirst(doc)))
-	}
-	if d.State == "" {
-		d.State = normalizeState(dom.Text(stateLabel.MatchFirst(doc)))
-	}
-	if d.Author == "" {
-		d.Author = dom.Text(author.MatchFirst(doc))
-	}
-	// The pull request payload carries no body; the description is server
-	// rendered as the first comment on the page.
+	d.Comments = comments(doc)
+}
+
+// readPull takes the description from the page, where it is server rendered as
+// the first comment: the pull request payload carries no body.
+func readPull(d *Data, emb embedded, doc *html.Node) {
+	route := emb.Payload.PullRequestsLayoutRoute
+	pr := route.PullRequest
+	d.identify(route.Repository.OwnerLogin, route.Repository.Name, pr.Number)
+	d.Title = cmp.Or(pr.Title, dom.Text(cmp.Or(jsIssueTitle.MatchFirst(doc), markdownTitle.MatchFirst(doc))))
 	d.Body = markdownBody(doc)
-	return d, d.Title != ""
+	d.State = cmp.Or(normalizeState(pr.State), renderedState(doc))
+	d.Author = cmp.Or(pr.Author.Login, dom.Text(author.MatchFirst(doc)))
+	d.CreatedAt = pr.CreatedTime
+	d.Comments = comments(doc)
 }
 
-func repoData(t target, emb *embedded, doc *html.Node) (Data, bool) {
-	d := Data{Kind: KindRepo, Owner: t.owner, Repo: t.repo, Labels: []string{}, Comments: []Comment{}}
+func readRepo(d *Data, emb embedded, doc *html.Node) {
 	var about string
-	if emb != nil && emb.Payload.SidebarAbout != nil {
-		sidebar := emb.Payload.SidebarAbout
+	if sidebar := emb.Payload.SidebarAbout; sidebar != nil {
 		about = sidebar.Description
 		if sidebar.RepoName != "" {
 			d.Owner, d.Repo = sidebar.OwnerLogin, sidebar.RepoName
@@ -346,13 +281,13 @@ func repoData(t target, emb *embedded, doc *html.Node) (Data, bool) {
 		}
 	} else if name := dom.Text(itemName.MatchFirst(doc)); name != "" {
 		d.Repo = name
-		if owner := dom.Text(itemAuthor.MatchFirst(doc)); owner != "" {
-			d.Owner = owner
-		}
+		d.Owner = cmp.Or(dom.Text(itemAuthor.MatchFirst(doc)), d.Owner)
 	}
-	readme := dom.Text(readmeArticle.MatchFirst(doc))
-	d.Body = strings.TrimSpace(about + "\n\n" + readme)
-	return d, d.Body != ""
+	d.Body = strings.TrimSpace(about + "\n\n" + dom.Text(readmeArticle.MatchFirst(doc)))
+}
+
+func renderedState(doc *html.Node) string {
+	return normalizeState(dom.Text(stateLabel.MatchFirst(doc)))
 }
 
 func markdownBody(doc *html.Node) string {
@@ -385,9 +320,7 @@ func comments(doc *html.Node) []Comment {
 		case timelineAuthor.Match(n):
 			c.Author = dom.Text(n)
 		case relativeTime.Match(n):
-			if t, err := time.Parse(time.RFC3339, dom.Attr(n, "datetime")); err == nil {
-				c.CreatedAt = t.UTC().Format(time.RFC3339)
-			}
+			c.CreatedAt = cmp.Or(dom.UTC(time.RFC3339, dom.Attr(n, "datetime")), c.CreatedAt)
 		}
 		for child := n.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)
@@ -417,15 +350,13 @@ var (
 	span           = cascadia.MustCompile("span")
 )
 
-func discussionData(t target, doc *html.Node) (Data, bool) {
-	d := Data{Kind: KindDiscussion, Owner: t.owner, Repo: t.repo, Number: t.number, Labels: []string{}}
+func readDiscussion(d *Data, doc *html.Node) {
 	opening := openingPost.MatchFirst(doc)
 	if opening == nil {
-		return d, false
+		return
 	}
 	m := discussionBody.FindStringSubmatch(dom.Attr(opening, "data-url"))
-	d.Owner, d.Repo = m[1], m[2]
-	d.Number, _ = strconv.Atoi(m[3])
+	d.identify(m[1], m[2], dom.Int(m[3]))
 	post := discussionComment(opening)
 	d.Author, d.Body, d.CreatedAt, d.Score = post.Author, post.Body, post.CreatedAt, post.Score
 	d.Title = dom.Text(jsIssueTitle.MatchFirst(doc))
@@ -435,7 +366,6 @@ func discussionData(t target, doc *html.Node) (Data, bool) {
 		d.State = "closed"
 	}
 	d.Comments = discussionComments(doc)
-	return d, d.Title != ""
 }
 
 // discussionComments reads the comments after the opening post in order,
@@ -458,18 +388,14 @@ func discussionComments(doc *html.Node) []Comment {
 func discussionComment(n *html.Node) Comment {
 	own := ownComment.MatchFirst(n)
 	header := dom.First(own, commentHeader)
-	c := Comment{
-		Author: dom.Text(dom.First(header, link)),
-		Body:   dom.Text(dom.First(own, commentBody)),
-		Answer: dom.First(own, chosenAnswer) != nil,
-	}
-	stamp := dom.First(header, relativeTime)
-	if t, err := time.Parse(time.RFC3339, dom.Attr(stamp, "datetime")); err == nil {
-		c.CreatedAt = t.UTC().Format(time.RFC3339)
-	}
 	upvotes := dom.First(dom.First(own, upvoteButton), span)
-	c.Score, _ = strconv.Atoi(dom.Text(upvotes))
-	return c
+	return Comment{
+		Author:    dom.Text(dom.First(header, link)),
+		Body:      dom.Text(dom.First(own, commentBody)),
+		CreatedAt: dom.UTC(time.RFC3339, dom.Attr(dom.First(header, relativeTime), "datetime")),
+		Score:     dom.Int(dom.Text(upvotes)),
+		Answer:    dom.First(own, chosenAnswer) != nil,
+	}
 }
 
 func normalizeState(s string) string {

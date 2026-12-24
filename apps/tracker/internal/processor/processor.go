@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +38,6 @@ const (
 	ClassStale        = "stale"
 	ClassStore        = "store"
 	ClassTimeout      = "timeout"
-	ClassTooLarge     = "too_large"
 	ClassUnregistered = "unregistered"
 	ResultDone        = "done"
 )
@@ -125,7 +125,7 @@ func (p *Processor) RunOnce(ctx context.Context) (busy bool, err error) {
 		return true, errors.Join(err, p.store.FailDerivation(writeCtx, d.Key(), store.Failure{Error: err.Error(), Class: ClassStore, Retry: retry}))
 	}
 	p.metrics.Derivations.WithLabelValues(d.Extractor, ResultDone).Inc()
-	p.metrics.Records.WithLabelValues(d.Extractor, fmt.Sprint(res.Deduplicated)).Inc()
+	p.metrics.Records.WithLabelValues(d.Extractor, strconv.FormatBool(res.Deduplicated)).Inc()
 	log.Info("derivation done", "record_id", res.ID, "dedup", res.Deduplicated)
 	return true, nil
 }
@@ -138,7 +138,7 @@ type failure struct {
 
 func (p *Processor) derive(ctx context.Context, d store.Derivation) (store.RecordInput, *failure) {
 	e, ok := extractor.Lookup(d.Extractor)
-	if !ok || e.Rule().Version != d.ExtractorVersion {
+	if !ok || e.Rule.Version != d.ExtractorVersion {
 		return store.RecordInput{}, &failure{
 			err:   fmt.Errorf("%s v%d is not registered in this binary", d.Extractor, d.ExtractorVersion),
 			class: ClassUnregistered, permanent: true}
@@ -150,9 +150,6 @@ func (p *Processor) derive(ctx context.Context, d store.Derivation) (store.Recor
 	html, err := blob.Decompress(b.Payload)
 	if err != nil {
 		return store.RecordInput{}, &failure{err: err, class: ClassParse}
-	}
-	if max := e.Rule().WithDefaults().MaxBytes; len(html) > max {
-		return store.RecordInput{}, &failure{err: fmt.Errorf("%d bytes exceeds max_bytes %d", len(html), max), class: ClassTooLarge, permanent: true}
 	}
 	summary, err := p.store.SummarizeCaptures(ctx, d.RawHash)
 	if err != nil {
@@ -193,9 +190,11 @@ func canonicalURL(raw, pageURL string) string {
 	return pageURL
 }
 
-// canonicalData is the record's data as hashed and stored. An extractor that
-// reads JSON embedded in a page can return NUL, which jsonb rejects as \u0000,
-// so it is dropped from every string and key first.
+// canonicalData is the record's data as hashed and stored: keys sorted at every
+// level and numbers verbatim, so the same data hashes the same whatever its
+// struct's field order. An extractor that reads JSON embedded in a page can
+// return NUL, which jsonb rejects as \u0000, so it is dropped from every string
+// and key first.
 func canonicalData(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -207,7 +206,7 @@ func canonicalData(v any) ([]byte, error) {
 	if err := dec.Decode(&generic); err != nil {
 		return nil, err
 	}
-	return extractor.CanonicalJSON(withoutNUL(generic))
+	return json.Marshal(withoutNUL(generic))
 }
 
 func withoutNUL(v any) any {
@@ -247,7 +246,7 @@ func extract(ctx context.Context, e extractor.Extractor, html []byte, pageURL *u
 				done <- result{err: panicError{r}}
 			}
 		}()
-		rec, err := e.Extract(ctx, html, pageURL)
+		rec, err := e.Read(html, pageURL)
 		done <- result{rec, err}
 	}()
 	select {

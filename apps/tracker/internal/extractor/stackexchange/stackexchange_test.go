@@ -1,14 +1,11 @@
 package stackexchange
 
 import (
-	"context"
-	"errors"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
 // The fixtures are logged-out pages rendered by headless Chromium 151 on
@@ -24,30 +21,9 @@ const (
 	auURL = "https://askubuntu.com/questions/141928/what-is-the-difference-between-bin-sh-and-bin-bash"
 )
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, error) {
+func read(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/" + fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Extractor{}.Extract(context.Background(), raw, u)
-}
-
-func extractData(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	rec, err := extract(t, fixture, pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want stackexchange.Data", rec.Data)
-	}
-	return rec, data
+	return extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, fixture), pageURL)
 }
 
 type answerWant struct {
@@ -93,7 +69,7 @@ func TestExtractQuestionAndAnswers(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		rec, data := extractData(t, c.fixture, c.pageURL)
+		rec, data := read(t, c.fixture, c.pageURL)
 		q := data.Post
 		if q.ID != c.question.ID || q.Author != c.question.Author || q.Score != c.question.Score || q.CreatedAt != c.question.CreatedAt || !strings.HasPrefix(q.Body, c.question.Body) {
 			t.Errorf("%s: question = %+v, want %+v", c.fixture, q, c.question)
@@ -122,7 +98,7 @@ func TestExtractQuestionAndAnswers(t *testing.T) {
 }
 
 func TestExtractComments(t *testing.T) {
-	rec, data := extractData(t, "askubuntu.html", auURL)
+	rec, data := read(t, "askubuntu.html", auURL)
 
 	if len(data.Comments) != 1 || data.Comments[0] != (Comment{"Franck Dernoncourt", "Same question on SO: Difference between sh and Bash", 0, "2025-10-27T00:36:37Z"}) {
 		t.Errorf("question comments = %+v", data.Comments)
@@ -142,23 +118,13 @@ func TestExtractComments(t *testing.T) {
 	}
 }
 
-func TestChallengePageHasNoMatch(t *testing.T) {
-	_, err := extract(t, "challenge.html", soURL)
-	if !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
-}
-
-func TestExtractStaleWhenThePageIsAnotherQuestion(t *testing.T) {
-	_, err := extract(t, "askubuntu.html", "https://askubuntu.com/questions/141929")
-	if !errors.Is(err, extractor.ErrStale) {
-		t.Fatalf("err = %v, want ErrStale", err)
-	}
+func TestUnreadablePages(t *testing.T) {
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "challenge.html"), soURL, extractor.ErrNoMatch)
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "askubuntu.html"), "https://askubuntu.com/questions/141929", extractor.ErrStale)
 }
 
 func TestMatchRule(t *testing.T) {
-	rules := []extractor.Rule{Extractor{}.Rule().WithDefaults()}
-	cases := map[string]bool{
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
 		soURL: true,
 		auURL: true,
 		"https://stackoverflow.com/questions/34031801":                        true,
@@ -173,14 +139,5 @@ func TestMatchRule(t *testing.T) {
 		"https://stackoverflow.com/users/1/jeff-atwood":                       false,
 		"https://stackexchange.com/questions/1":                               false,
 		"https://example.com/questions/1":                                     false,
-	}
-	for raw, want := range cases {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != want {
-			t.Errorf("MatchRule(%s) = %v, want %v", raw, ok, want)
-		}
-	}
+	})
 }

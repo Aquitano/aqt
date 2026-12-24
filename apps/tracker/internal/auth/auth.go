@@ -27,6 +27,7 @@ type Config struct {
 
 func (c Config) Enabled() bool { return c.Issuer != "" }
 
+// Authenticator accepts every request in its zero value.
 type Authenticator struct {
 	verifier *oidc.IDTokenVerifier
 }
@@ -49,9 +50,6 @@ func New(ctx context.Context, c Config) (*Authenticator, error) {
 	}
 	return &Authenticator{verifier: provider.Verifier(&oidc.Config{ClientID: c.Audience})}, nil
 }
-
-// Off accepts every request, for loopback and for tests.
-func Off() *Authenticator { return &Authenticator{} }
 
 func (a *Authenticator) Enabled() bool { return a.verifier != nil }
 
