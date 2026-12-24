@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -47,28 +48,24 @@ var (
 		"idle": true, "paused": true, "navigation": true, "tab_closed": true, "unknown": true}
 )
 
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleEvents(r *http.Request) (any, error) {
 	var batch struct {
 		DeviceID uuid.UUID   `json:"device_id"`
 		Events   []wireEvent `json:"events"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxEventBody)).Decode(&batch); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
+		return nil, badRequest("invalid JSON body: " + err.Error())
 	}
 	if batch.DeviceID == uuid.Nil {
-		writeErr(w, http.StatusBadRequest, "missing device_id")
-		return
+		return nil, badRequest("missing device_id")
 	}
 	if len(batch.Events) > maxEventsPerPost {
-		writeErr(w, http.StatusBadRequest, "too many events in one batch")
-		return
+		return nil, badRequest("too many events in one batch")
 	}
 	events, dropped := parseEvents(batch.Events)
 	res, err := s.store.ApplyEvents(r.Context(), batch.DeviceID, events)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return nil, err
 	}
 	accepted := 0
 	for typ, n := range res.Accepted {
@@ -83,7 +80,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		total += n
 		s.metrics.EventsDropped.WithLabelValues(typ).Add(float64(n))
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"accepted": accepted, "dropped": total})
+	return map[string]int{"accepted": accepted, "dropped": total}, nil
 }
 
 func parseEvents(wire []wireEvent) (store.Events, map[string]int) {
@@ -93,38 +90,38 @@ func parseEvents(wire []wireEvent) (store.Events, map[string]int) {
 		ok := false
 		switch e.Type {
 		case store.EventPageView:
-			if pv, valid := parsePageView(e); valid {
-				ev.PageViews = append(ev.PageViews, pv)
-				ok = true
-			}
+			ok = keep(&ev.PageViews, e, parsePageView)
 		case store.EventSpanStart:
-			if sp, valid := parseSpanStart(e); valid {
-				ev.SpanStarts = append(ev.SpanStarts, sp)
-				ok = true
-			}
+			ok = keep(&ev.SpanStarts, e, parseSpanStart)
 		case store.EventSpanHeartbeat:
-			id, at := parseUUID(e.ID), parseTime(e.At)
-			if ok = id != uuid.Nil && !at.IsZero(); ok {
-				ev.Heartbeats = append(ev.Heartbeats, store.SpanHeartbeatEvent{ID: id, At: at})
-			}
+			ok = keep(&ev.Heartbeats, e, func(e wireEvent) (store.SpanHeartbeatEvent, bool) {
+				hb := store.SpanHeartbeatEvent{ID: parseUUID(e.ID), At: parseTime(e.At)}
+				return hb, hb.ID != uuid.Nil && !hb.At.IsZero()
+			})
 		case store.EventSpanEnd:
-			id, at := parseUUID(e.ID), parseTime(e.EndedAt)
-			if ok = id != uuid.Nil && !at.IsZero(); ok {
-				reason := e.Reason
-				if !endReasons[reason] {
-					reason = "unknown"
+			ok = keep(&ev.SpanEnds, e, func(e wireEvent) (store.SpanEndEvent, bool) {
+				if !endReasons[e.Reason] {
+					e.Reason = "unknown"
 				}
-				ev.SpanEnds = append(ev.SpanEnds, store.SpanEndEvent{ID: id, EndedAt: at, Reason: reason})
-			}
+				end := store.SpanEndEvent{ID: parseUUID(e.ID), EndedAt: parseTime(e.EndedAt), Reason: e.Reason}
+				return end, end.ID != uuid.Nil && !end.EndedAt.IsZero()
+			})
 		default:
-			dropped["unknown"]++
-			continue
+			e.Type = "unknown"
 		}
 		if !ok {
 			dropped[e.Type]++
 		}
 	}
 	return ev, dropped
+}
+
+func keep[T any](into *[]T, e wireEvent, parse func(wireEvent) (T, bool)) bool {
+	parsed, ok := parse(e)
+	if ok {
+		*into = append(*into, parsed)
+	}
+	return ok
 }
 
 // parseSpanStart takes a browser span (page_view_id) or a desktop one
@@ -135,24 +132,18 @@ func parseSpanStart(e wireEvent) (store.SpanStartEvent, bool) {
 	if id == uuid.Nil || at.IsZero() || (pv == uuid.Nil) == (app == "") {
 		return store.SpanStartEvent{}, false
 	}
-	sp := store.SpanStartEvent{ID: id, PageViewID: pv, StartedAt: at}
-	if app != "" {
-		sp.AppName = app
-		sp.BundleID = truncate(e.BundleID, maxAppChars)
-		sp.WindowTitle = truncate(e.WindowTitle, maxTitleChars)
+	if app == "" {
+		return store.SpanStartEvent{ID: id, PageViewID: pv, StartedAt: at}, true
 	}
-	return sp, true
+	return store.SpanStartEvent{ID: id, StartedAt: at, AppName: app,
+		BundleID: truncate(e.BundleID, maxAppChars), WindowTitle: truncate(e.WindowTitle, maxTitleChars)}, true
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	return string(runes[:max])
+	return string([]rune(s)[:max])
 }
 
 func parsePageView(e wireEvent) (store.PageViewEvent, bool) {
@@ -189,9 +180,6 @@ func parseUUID(s string) uuid.UUID {
 }
 
 func parseTime(s string) time.Time {
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return time.Time{}
-	}
+	t, _ := time.Parse(time.RFC3339Nano, s)
 	return t
 }

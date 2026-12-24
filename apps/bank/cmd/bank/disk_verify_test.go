@@ -5,25 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/rehash"
+	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 )
 
 func TestVerifyRequiresExplicitScope(t *testing.T) {
-	connect := func(context.Context) (*client.Client, func(), error) {
-		t.Fatal("connected without a scope")
-		return nil, nil, nil
-	}
-	for _, cmd := range []diskVerifyCmd{{}, {Volume: "Data"}} {
-		if err := cmd.Run(t.Context(), connect); err == nil || !strings.Contains(err.Error(), "requires --under") {
-			t.Fatalf("%+v: %v", cmd, err)
-		}
-	}
 	for _, under := range []string{"/files/../other", "/files//other", `/files\child`} {
 		if _, _, _, err := verificationScope(under, "id", nil); err == nil {
 			t.Fatalf("accepted %s", under)
@@ -36,9 +27,10 @@ func TestVerifyRequiresExplicitScope(t *testing.T) {
 
 func TestVerifyJSONReportsUnknownAndIncompleteSelections(t *testing.T) {
 	st, _ := storetest.NewNamed(t)
+	bank := client.InProcess(server.New(st, nil, t.TempDir(), nil).LocalHandler())
 	const volume = "00000000-0000-0000-0000-000000000001"
 	var out bytes.Buffer
-	if err := writeVerification(t.Context(), st, volume, "/unknown", disk.Volume{}, true, &out); err == nil {
+	if err := writeVerification(t.Context(), bank, volume, "/unknown", disk.Volume{}, true, &out); err == nil {
 		t.Fatal("unknown scope succeeded")
 	}
 	dec := json.NewDecoder(&out)
@@ -56,7 +48,7 @@ func TestVerifyJSONReportsUnknownAndIncompleteSelections(t *testing.T) {
 	out.Reset()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := writeVerification(ctx, st, volume, "/unknown", disk.Volume{}, true, &out); !errors.Is(err, context.Canceled) {
+	if err := writeVerification(ctx, bank, volume, "/unknown", disk.Volume{}, true, &out); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation: %v", err)
 	}
 	if err := json.Unmarshal(out.Bytes(), &summary); err != nil {

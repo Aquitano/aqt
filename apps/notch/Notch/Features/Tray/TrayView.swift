@@ -3,9 +3,7 @@ import NotchCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A keyboard-capable temporary workspace. Selection changes are intentionally
-/// instant: arrows, Command-click, Space, and Command-V are frequent actions and
-/// should never wait for decorative motion.
+/// Selection changes are instant on purpose: arrows and Space are too frequent to wait for motion.
 struct TrayView: View {
     @Environment(TrayManager.self) private var tray
     @Environment(AppEnvironment.self) private var env
@@ -39,9 +37,7 @@ struct TrayView: View {
         .padding(.vertical, 12)
         .focusable()
         .focused($hasKeyboardFocus)
-        // The container takes keyboard focus for Space/arrows/Command-V, but the
-        // system focus halo reads as a bright debug rectangle around the Shelf.
-        // Selection tiles already provide the visible keyboard-focus affordance.
+        // The system focus ring reads as a debug rectangle here; the selected tiles already show focus.
         .focusEffectDisabled()
         .onKeyPress(.space) {
             previewSelection()
@@ -64,7 +60,7 @@ struct TrayView: View {
             return .handled
         }
         .onAppear {
-            env.windowController?.beginTrayInteraction()
+            env.windowController?.beginKeyInteraction(.tray)
             Task { @MainActor in
                 await Task.yield()
                 hasKeyboardFocus = true
@@ -72,7 +68,7 @@ struct TrayView: View {
         }
         .onDisappear {
             tray.quickLook.close()
-            env.windowController?.endTrayInteraction()
+            env.windowController?.endKeyInteraction(.tray)
         }
         .onChange(of: tray.activeItems.map(\.id)) { _, ids in
             selection.formIntersection(ids)
@@ -435,10 +431,10 @@ struct TrayView: View {
 
     private func preview(_ items: [TrayItem]) {
         guard !items.isEmpty else { return }
-        env.windowController?.beginPreviewing()
+        env.windowController?.beginKeyInteraction(.preview)
         let controller = env.windowController
         tray.quickLook.present(items: items, storageRoot: tray.storageRoot) { [weak controller] in
-            controller?.endPreviewing()
+            controller?.endKeyInteraction(.preview)
         }
     }
 

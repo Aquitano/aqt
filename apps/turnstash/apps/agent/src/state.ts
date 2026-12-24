@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 
 import {
+  batchLimits,
   encodedJsonBytes,
   IngestBatchMetadata,
-  IsoTimestamp,
   WireRecord,
   type ProviderId,
   type RecordKey,
@@ -11,7 +11,8 @@ import {
 } from "@aqt/turnstash-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
-import { type ExtractionLimits, extractionLimits, type SkippedRecord } from "./extract/limits.ts";
+import type { JsonlCheckpoint } from "./extract/jsonl.ts";
+import type { ExtractionLimits, SkippedRecord } from "./extract/limits.ts";
 import { outboxRecord } from "./payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "./sqlite.ts";
 
@@ -110,22 +111,7 @@ const RejectedRecord = Schema.Struct({
 const columns = `id, provider, stream_id AS streamId, record_key AS recordKey,
   content_hash AS contentHash, payload, observed_at AS observedAt, redactions`;
 
-export const StreamCheckpoint = Schema.Struct({
-  byteOffset: Schema.Natural,
-  prefixHash: Schema.optional(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
-});
-export type StreamCheckpointRow = typeof StreamCheckpoint.Type;
-
-export class InvalidScan extends Schema.TaggedError<InvalidScan>()("InvalidScan", {
-  message: Schema.String,
-}) {}
-
-export class BatchEnvelopeTooLarge extends Schema.TaggedError<BatchEnvelopeTooLarge>()(
-  "BatchEnvelopeTooLarge",
-  {
-    maxBytes: Schema.Natural,
-  },
-) {}
+const unrejected = "id NOT IN (SELECT outbox_id FROM outbox_rejections)";
 
 const columnsOf = (db: Database, table: string) =>
   db
@@ -203,90 +189,65 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       Effect.logWarning("Could not compact the agent state; retrying on the next run", error),
     ),
   );
-  const rowsForBatch = (batchId: string): ReadonlyArray<WireRecord> => {
-    const rows = db
-      .query<SqliteRow, [string]>(`SELECT ${columns} FROM outbox WHERE batch_id = ? ORDER BY id`)
-      .all(batchId);
-    return decodeBatchRecords(rows).map(outboxRecord);
+  const operation =
+    <Args extends ReadonlyArray<unknown>, A>(name: string, body: (...args: Args) => A) =>
+    (...args: Args) =>
+      sqliteOperation(name, path, () => body(...args)).pipe(Effect.withSpan(`AgentState.${name}`));
+
+  const forgetBatch = (batchId: string) => {
+    db.query("UPDATE outbox SET batch_id = NULL WHERE batch_id = ?").run(batchId);
+    db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);
   };
+
   return {
-    streamCheckpoint: Effect.fn("AgentState.streamCheckpoint")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-    ) {
-      return yield* sqliteOperation("streamCheckpoint", path, () => {
-        const row = db
-          .query<{ byte_offset: number; prefix_hash: string | null }, [string, string]>(
-            "SELECT byte_offset, prefix_hash FROM streams WHERE provider = ? AND stream_id = ?",
-          )
-          .get(provider, streamId);
-        return row === null
-          ? null
-          : {
-              byteOffset: row.byte_offset,
-              ...(row.prefix_hash === null ? {} : { prefixHash: row.prefix_hash }),
-            };
-      });
+    streamState: operation("streamState", (provider: ProviderId, streamId: StreamId) => {
+      const row = db
+        .query<
+          { byteOffset: number; prefixHash: string | null; fingerprint: string | null },
+          [string, string]
+        >(
+          `SELECT byte_offset AS byteOffset, prefix_hash AS prefixHash, fingerprint
+           FROM streams WHERE provider = ? AND stream_id = ?`,
+        )
+        .get(provider, streamId);
+      const checkpoint: JsonlCheckpoint = {
+        byteOffset: row?.byteOffset ?? 0,
+        prefixHash: row?.prefixHash ?? undefined,
+      };
+      return { checkpoint, fingerprint: row?.fingerprint ?? null };
     }),
-    streamFingerprint: Effect.fn("AgentState.streamFingerprint")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-    ) {
-      return yield* sqliteOperation("streamFingerprint", path, () => {
-        const row = db
-          .query<{ fingerprint: string | null }, [string, string]>(
-            "SELECT fingerprint FROM streams WHERE provider = ? AND stream_id = ?",
-          )
-          .get(provider, streamId);
-        return row?.fingerprint ?? null;
-      });
-    }),
-    markScanned: Effect.fn("AgentState.markScanned")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-      fingerprint: string,
-      scannedAt: string,
-    ) {
-      return yield* sqliteOperation("markScanned", path, () => {
+    markScanned: operation(
+      "markScanned",
+      (provider: ProviderId, streamId: StreamId, fingerprint: string, scannedAt: string) => {
         db.query(
           `INSERT INTO streams (provider, stream_id, last_scanned_at, fingerprint) VALUES (?, ?, ?, ?)
            ON CONFLICT(provider, stream_id) DO UPDATE SET fingerprint = excluded.fingerprint`,
         ).run(provider, streamId, scannedAt, fingerprint);
-      });
-    }),
-    knownHashes: Effect.fn("AgentState.knownHashes")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-      recordKeys: ReadonlyArray<RecordKey>,
-    ) {
-      return yield* sqliteOperation("knownHashes", path, () => {
+      },
+    ),
+    knownHashes: operation(
+      "knownHashes",
+      (provider: ProviderId, streamId: StreamId, recordKeys: ReadonlyArray<RecordKey>) => {
         const rows = db
-          .query<{ record_key: string; content_hash: string }, [string, string, string]>(
-            `SELECT record_key, lower(hex(content_hash)) AS content_hash FROM record_hashes
+          .query<{ recordKey: string; contentHash: string }, [string, string, string]>(
+            `SELECT record_key AS recordKey, lower(hex(content_hash)) AS contentHash FROM record_hashes
              WHERE stream = (SELECT id FROM streams WHERE provider = ? AND stream_id = ?)
              AND record_key IN (SELECT value FROM json_each(?))`,
           )
           .all(provider, streamId, JSON.stringify(recordKeys));
-        return new Map(rows.map((row) => [row.record_key, row.content_hash]));
-      });
-    }),
-    commitScan: Effect.fn("AgentState.commitScan")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-      checkpoint: StreamCheckpointRow,
-      changed: ReadonlyArray<WireRecord>,
-      scannedAt: string,
-      skipped: ReadonlyArray<SkippedRecord> = [],
-    ) {
-      yield* Schema.decodeUnknownEffect(StreamCheckpoint)(checkpoint);
-      yield* Schema.decodeUnknownEffect(Schema.Array(WireRecord))(changed);
-      yield* Schema.decodeUnknownEffect(IsoTimestamp)(scannedAt);
-      if (changed.some((record) => record.provider !== provider || record.streamId !== streamId)) {
-        return yield* Effect.fail(
-          new InvalidScan({ message: "Records must belong to the scanned provider and stream" }),
-        );
-      }
-      return yield* sqliteOperation("commitScan", path, () => {
+        return new Map(rows.map((row) => [row.recordKey, row.contentHash]));
+      },
+    ),
+    commitScan: operation(
+      "commitScan",
+      (
+        provider: ProviderId,
+        streamId: StreamId,
+        checkpoint: JsonlCheckpoint,
+        changed: ReadonlyArray<WireRecord>,
+        scannedAt: string,
+        skipped: ReadonlyArray<SkippedRecord> = [],
+      ) => {
         const upsertStream = db.query<
           { id: number },
           [string, string, number, string, string | null]
@@ -303,7 +264,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
         // older version queued behind a newer one could otherwise reach the server last.
         const supersede = db.query(
           `DELETE FROM outbox WHERE provider = ? AND stream_id = ? AND record_key = ? AND batch_id IS NULL
-           AND id NOT IN (SELECT outbox_id FROM outbox_rejections)`,
+           AND ${unrejected}`,
         );
         const enqueue = db.query(
           `INSERT INTO outbox (provider, stream_id, record_key, content_hash, payload, observed_at, redactions)
@@ -324,58 +285,45 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             checkpoint.prefixHash ?? null,
           );
           if (stream === null) throw new Error("stream upsert returned no row");
-          for (const record of skipped)
-            skip.run(provider, streamId, record.recordKey, record.bytes);
-          for (const record of changed) {
-            upsertRecord.run(stream.id, record.recordKey, Buffer.from(record.contentHash, "hex"));
-            unskip.run(provider, streamId, record.recordKey);
-            supersede.run(provider, streamId, record.recordKey);
+          for (const { recordKey, bytes } of skipped)
+            skip.run(provider, streamId, recordKey, bytes);
+          for (const { recordKey, contentHash, payload, observedAt, redactions } of changed) {
+            upsertRecord.run(stream.id, recordKey, Buffer.from(contentHash, "hex"));
+            unskip.run(provider, streamId, recordKey);
+            supersede.run(provider, streamId, recordKey);
             enqueue.run(
               provider,
               streamId,
-              record.recordKey,
-              record.contentHash,
-              record.payload,
-              record.observedAt,
-              record.redactions,
+              recordKey,
+              contentHash,
+              payload,
+              observedAt,
+              redactions,
             );
           }
         })();
-      });
-    }),
-    pendingCount: Effect.fn("AgentState.pendingCount")(function* () {
-      return yield* sqliteOperation("pendingCount", path, () => {
-        const row = db
-          .query<{ n: number }, []>(
-            "SELECT count(*) AS n FROM outbox WHERE id NOT IN (SELECT outbox_id FROM outbox_rejections)",
-          )
-          .get();
-        return row?.n ?? 0;
-      });
-    }),
-    pendingBytes: Effect.fn("AgentState.pendingBytes")(function* () {
-      return yield* sqliteOperation("pendingBytes", path, () => {
-        const row = db
+      },
+    ),
+    pendingCount: operation(
+      "pendingCount",
+      () =>
+        db.query<{ n: number }, []>(`SELECT count(*) AS n FROM outbox WHERE ${unrejected}`).get()
+          ?.n ?? 0,
+    ),
+    pendingBytes: operation(
+      "pendingBytes",
+      () =>
+        db
           .query<{ n: number | null }, []>(
-            "SELECT sum(length(CAST(payload AS BLOB))) AS n FROM outbox WHERE id NOT IN (SELECT outbox_id FROM outbox_rejections)",
+            `SELECT sum(length(CAST(payload AS BLOB))) AS n FROM outbox WHERE ${unrejected}`,
           )
-          .get();
-        return row?.n ?? 0;
-      });
-    }),
-    claimBatch: Effect.fn("AgentState.claimBatch")(function* (
-      input: IngestBatchMetadata,
-      options: Partial<ExtractionLimits> = {},
-    ) {
-      const metadata = yield* Schema.decodeUnknownEffect(IngestBatchMetadata)(input);
-      const { maxRecords, maxBytes } = yield* extractionLimits(options);
-      const envelope = encodedJsonBytes({ ...metadata, records: [] });
-      if (envelope > maxBytes) {
-        return yield* Effect.fail(new BatchEnvelopeTooLarge({ maxBytes }));
-      }
-      // Immediate, because a deferred transaction that reads before writing fails at once with
-      // SQLITE_BUSY_SNAPSHOT when another sync commits in between, without waiting on busy_timeout.
-      return yield* sqliteOperation("claimBatch", path, () => {
+          .get()?.n ?? 0,
+    ),
+    claimBatch: operation(
+      "claimBatch",
+      (metadata: IngestBatchMetadata, options: Partial<ExtractionLimits> = {}) => {
+        const { maxRecords, maxBytes } = { ...batchLimits, ...options };
+        const envelope = encodedJsonBytes({ ...metadata, records: [] });
         const claim = db.transaction(() => {
           let bytes = envelope;
           const claimed: Array<number> = [];
@@ -384,8 +332,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
           // claim, silently skipping the row that did not fit, so the candidates are read eagerly.
           const pending = db
             .query<SqliteRow, [number]>(
-              `SELECT ${columns} FROM outbox WHERE batch_id IS NULL
-           AND id NOT IN (SELECT outbox_id FROM outbox_rejections) ORDER BY id LIMIT ?`,
+              `SELECT ${columns} FROM outbox WHERE batch_id IS NULL AND ${unrejected} ORDER BY id LIMIT ?`,
             )
             .all(maxRecords);
           const reject = db.query(
@@ -395,9 +342,8 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             const { id, ...queued } = decodeOutboxRow(row);
             const record = outboxRecord(queued);
             const recordBytes = encodedJsonBytes(record);
-            const singleBatchBytes = envelope + recordBytes;
-            if (singleBatchBytes > maxBytes) {
-              reject.run(id, singleBatchBytes);
+            if (envelope + recordBytes > maxBytes) {
+              reject.run(id, envelope + recordBytes);
               continue;
             }
             const addedBytes = recordBytes + (claimed.length > 0 ? 1 : 0);
@@ -405,7 +351,6 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             claimed.push(id);
             records.push(record);
             bytes += addedBytes;
-            if (claimed.length === maxRecords) break;
           }
           const mark = db.query("UPDATE outbox SET batch_id = ? WHERE id = ?");
           for (const id of claimed) mark.run(metadata.batchId, id);
@@ -416,20 +361,24 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
           }
           return { ...metadata, records };
         });
+        // Immediate, because a deferred transaction that reads before writing fails at once with
+        // SQLITE_BUSY_SNAPSHOT when another sync commits in between, without waiting on busy_timeout.
         return claim.immediate();
-      });
-    }),
+      },
+    ),
     // A batch left claimed by an interrupted run, or still in flight in a concurrent one. Unlike
     // claimBatch it never claims new records: once the other run delivers the batch, its id is spent,
     // and the server would acknowledge new records under it without storing them.
-    resumeBatch: Effect.fn("AgentState.resumeBatch")(function* (
-      batchId: string,
-      identity: Omit<IngestBatchMetadata, "batchId">,
-    ) {
-      return yield* sqliteOperation("resumeBatch", path, () =>
+    resumeBatch: operation(
+      "resumeBatch",
+      (batchId: string, identity: Omit<IngestBatchMetadata, "batchId">) =>
         db.transaction(() => {
-          const records = rowsForBatch(batchId);
-          if (records.length === 0) return null;
+          const rows = db
+            .query<SqliteRow, [string]>(
+              `SELECT ${columns} FROM outbox WHERE batch_id = ? ORDER BY id`,
+            )
+            .all(batchId);
+          if (rows.length === 0) return null;
           const saved = db
             .query<{ batchId: string; machineId: string; agentVersion: string }, [string]>(
               "SELECT batch_id AS batchId, machine_id AS machineId, agent_version AS agentVersion FROM outbox_batches WHERE batch_id = ?",
@@ -437,35 +386,25 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             .get(batchId);
           return {
             ...Schema.decodeUnknownSync(IngestBatchMetadata)(saved ?? { batchId, ...identity }),
-            records,
+            records: decodeBatchRecords(rows).map(outboxRecord),
           };
         })(),
-      );
-    }),
-    pendingBatchId: Effect.fn("AgentState.pendingBatchId")(function* () {
-      return yield* sqliteOperation("pendingBatchId", path, () => {
-        const row = db
-          .query<{ batch_id: string }, []>(
-            "SELECT batch_id FROM outbox WHERE batch_id IS NOT NULL ORDER BY id LIMIT 1",
+    ),
+    pendingBatchId: operation(
+      "pendingBatchId",
+      () =>
+        db
+          .query<{ batchId: string }, []>(
+            "SELECT batch_id AS batchId FROM outbox WHERE batch_id IS NOT NULL ORDER BY id LIMIT 1",
           )
-          .get();
-        return row?.batch_id ?? null;
-      });
-    }),
-    releaseBatch: Effect.fn("AgentState.releaseBatch")(function* (batchId: string) {
-      return yield* sqliteOperation("releaseBatch", path, () => {
-        db.transaction(() => {
-          db.query("UPDATE outbox SET batch_id = NULL WHERE batch_id = ?").run(batchId);
-          db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);
-        })();
-      });
-    }),
-    rejectBatch: Effect.fn("AgentState.rejectBatch")(function* (
-      batchId: string,
-      agentVersion: string,
-    ) {
-      return yield* sqliteOperation("rejectBatch", path, () => {
-        db.transaction(() => {
+          .get()?.batchId ?? null,
+    ),
+    releaseBatch: operation("releaseBatch", (batchId: string) =>
+      db.transaction(forgetBatch)(batchId),
+    ),
+    rejectBatch: operation("rejectBatch", (batchId: string, agentVersion: string) =>
+      db
+        .transaction(() => {
           const reject = db.query(
             "INSERT OR REPLACE INTO outbox_rejections (outbox_id, encoded_bytes, reason, agent_version) VALUES (?, ?, 'refused', ?)",
           );
@@ -476,61 +415,49 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             const { id, ...queued } = decodeOutboxRow(row);
             reject.run(id, encodedJsonBytes(outboxRecord(queued)), agentVersion);
           }
-          db.query("UPDATE outbox SET batch_id = NULL WHERE batch_id = ?").run(batchId);
-          db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);
-        }).immediate();
-      });
-    }),
+          forgetBatch(batchId);
+        })
+        .immediate(),
+    ),
     // Puts refused records back in the outbox, or only those an agent other than `keepRefusedBy`
     // refused. A refused record whose newer version is already queued is dropped instead, so only the
     // newest version is ever sent. Size rejections stay: they fail the same way every time.
-    retryRefused: Effect.fn("AgentState.retryRefused")(function* (keepRefusedBy?: string) {
-      return yield* sqliteOperation("retryRefused", path, () => {
-        const refused =
-          keepRefusedBy === undefined
-            ? "SELECT outbox_id FROM outbox_rejections WHERE reason = 'refused'"
-            : "SELECT outbox_id FROM outbox_rejections WHERE reason = 'refused' AND agent_version IS NOT ?1";
-        const bindings = keepRefusedBy === undefined ? [] : [keepRefusedBy];
-        return db.transaction(() => {
-          db.query(
-            `DELETE FROM outbox WHERE id IN (${refused}) AND EXISTS (
-               SELECT 1 FROM outbox AS newer WHERE newer.provider = outbox.provider
-                 AND newer.stream_id = outbox.stream_id AND newer.record_key = outbox.record_key
-                 AND newer.id > outbox.id)`,
-          ).run(...bindings);
-          return db
-            .query(`DELETE FROM outbox_rejections WHERE outbox_id IN (${refused})`)
-            .run(...bindings).changes;
-        })();
-      });
+    retryRefused: operation("retryRefused", (keepRefusedBy?: string) => {
+      const refused = `SELECT outbox_id FROM outbox_rejections WHERE reason = 'refused'
+        AND (?1 IS NULL OR agent_version IS NOT ?1)`;
+      return db.transaction((keep: string | null) => {
+        db.query(
+          `DELETE FROM outbox WHERE id IN (${refused}) AND EXISTS (
+             SELECT 1 FROM outbox AS newer WHERE newer.provider = outbox.provider
+               AND newer.stream_id = outbox.stream_id AND newer.record_key = outbox.record_key
+               AND newer.id > outbox.id)`,
+        ).run(keep);
+        return db.query(`DELETE FROM outbox_rejections WHERE outbox_id IN (${refused})`).run(keep)
+          .changes;
+      })(keepRefusedBy ?? null);
     }),
-    rejectedRecords: Effect.fn("AgentState.rejectedRecords")(function* () {
-      return yield* sqliteOperation("rejectedRecords", path, () => {
-        const rows = db
-          .query<SqliteRow, []>(
-            `SELECT o.provider, o.stream_id AS streamId, o.record_key AS recordKey,
-               r.encoded_bytes AS bytes, r.reason FROM outbox o JOIN outbox_rejections r ON r.outbox_id = o.id
-             UNION ALL
-             SELECT provider, stream_id AS streamId, record_key AS recordKey, bytes, 'read-limit' AS reason
-               FROM skipped_records`,
-          )
-          .all();
-        return Schema.decodeUnknownSync(Schema.Array(RejectedRecord))(rows);
-      });
+    rejectedRecords: operation("rejectedRecords", () => {
+      const rows = db
+        .query<SqliteRow, []>(
+          `SELECT o.provider, o.stream_id AS streamId, o.record_key AS recordKey,
+             r.encoded_bytes AS bytes, r.reason FROM outbox o JOIN outbox_rejections r ON r.outbox_id = o.id
+           UNION ALL
+           SELECT provider, stream_id AS streamId, record_key AS recordKey, bytes, 'read-limit' AS reason
+             FROM skipped_records`,
+        )
+        .all();
+      return Schema.decodeUnknownSync(Schema.Array(RejectedRecord))(rows);
     }),
-    markDelivered: Effect.fn("AgentState.markDelivered")(function* (batchId: string) {
-      return yield* sqliteOperation("markDelivered", path, () => {
-        db.transaction(() => {
-          db.query("DELETE FROM outbox WHERE batch_id = ?").run(batchId);
-          db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);
-        })();
-        db.exec("PRAGMA incremental_vacuum");
-      });
+    markDelivered: operation("markDelivered", (batchId: string) => {
+      db.transaction(() => {
+        db.query("DELETE FROM outbox WHERE batch_id = ?").run(batchId);
+        db.query("DELETE FROM outbox_batches WHERE batch_id = ?").run(batchId);
+      })();
+      db.exec("PRAGMA incremental_vacuum");
     }),
-    addTombstones: Effect.fn("AgentState.addTombstones")(function* (
-      rows: ReadonlyArray<{ provider: ProviderId; conversationKey: string }>,
-    ) {
-      return yield* sqliteOperation("addTombstones", path, () => {
+    addTombstones: operation(
+      "addTombstones",
+      (rows: ReadonlyArray<{ provider: ProviderId; conversationKey: string }>) => {
         const insert = db.query(
           "INSERT OR IGNORE INTO tombstones (provider, conversation_key) VALUES (?, ?)",
         );
@@ -539,55 +466,48 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
           for (const row of rows) added += insert.run(row.provider, row.conversationKey).changes;
           return added;
         })();
-      });
+      },
+    ),
+    tombstonedKeys: operation("tombstonedKeys", (provider: ProviderId) => {
+      const rows = db
+        .query<{ key: string }, [string]>(
+          "SELECT conversation_key AS key FROM tombstones WHERE provider = ?",
+        )
+        .all(provider);
+      return new Set(rows.map((row) => row.key));
     }),
-    tombstonedKeys: Effect.fn("AgentState.tombstonedKeys")(function* (provider: ProviderId) {
-      return yield* sqliteOperation("tombstonedKeys", path, () => {
-        const rows = db
-          .query<{ conversation_key: string }, [string]>(
-            "SELECT conversation_key FROM tombstones WHERE provider = ?",
-          )
-          .all(provider);
-        return new Set(rows.map((row) => row.conversation_key));
-      });
+    commitFingerprints: operation("commitFingerprints", (repo: string) => {
+      const rows = db
+        .query<{ sha: string; fingerprint: string }, [string]>(
+          "SELECT sha, fingerprint FROM commits WHERE repo = ?",
+        )
+        .all(repo);
+      return new Map(rows.map((row) => [row.sha, row.fingerprint]));
     }),
-    commitFingerprints: Effect.fn("AgentState.commitFingerprints")(function* (repo: string) {
-      return yield* sqliteOperation("commitFingerprints", path, () => {
-        const rows = db
-          .query<{ sha: string; fingerprint: string }, [string]>(
-            "SELECT sha, fingerprint FROM commits WHERE repo = ?",
-          )
-          .all(repo);
-        return new Map(rows.map((row) => [row.sha, row.fingerprint]));
-      });
-    }),
-    rememberCommits: Effect.fn("AgentState.rememberCommits")(function* (
-      repo: string,
-      rows: ReadonlyArray<{ readonly sha: string; readonly fingerprint: string }>,
-    ) {
-      return yield* sqliteOperation("rememberCommits", path, () => {
+    rememberCommits: operation(
+      "rememberCommits",
+      (
+        repo: string,
+        rows: ReadonlyArray<{ readonly sha: string; readonly fingerprint: string }>,
+      ) => {
         const upsert = db.query(
           "INSERT INTO commits (repo, sha, fingerprint) VALUES (?, ?, ?) ON CONFLICT(repo, sha) DO UPDATE SET fingerprint = excluded.fingerprint",
         );
         db.transaction(() => {
           for (const row of rows) upsert.run(repo, row.sha, row.fingerprint);
         })();
-      });
-    }),
-    getMeta: Effect.fn("AgentState.getMeta")(function* (key: string) {
-      return yield* sqliteOperation("getMeta", path, () => {
-        const row = db
-          .query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?")
-          .get(key);
-        return row?.value ?? null;
-      });
-    }),
-    setMeta: Effect.fn("AgentState.setMeta")(function* (key: string, value: string) {
-      return yield* sqliteOperation("setMeta", path, () => {
-        db.query(
-          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        ).run(key, value);
-      });
+      },
+    ),
+    getMeta: operation(
+      "getMeta",
+      (key: string) =>
+        db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key)
+          ?.value ?? null,
+    ),
+    setMeta: operation("setMeta", (key: string, value: string) => {
+      db.query(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(key, value);
     }),
   };
 });

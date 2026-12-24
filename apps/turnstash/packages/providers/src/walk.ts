@@ -1,30 +1,40 @@
 import { isExcludedPath, type SourceRoot } from "@aqt/turnstash-core";
-import { Effect, FileSystem, Option, Order, Path, Schema } from "effect";
+import { Effect, FileSystem, Option, Order, Path } from "effect";
+
+interface WalkOptions {
+  readonly maxDepth?: number;
+  readonly within?: ReadonlyArray<string>;
+}
 
 export interface WalkedFile {
   readonly relativePath: string;
   readonly absolutePath: string;
 }
 
+/** The names in a directory in a stable order, none when it does not exist. */
+export const listDirectory = Effect.fn("Sources.listDirectory")(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const entries = yield* fs
+    .readDirectory(path)
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+  return entries.toSorted(Order.String);
+});
+
 const skippedDirectories = new Set(["node_modules", ".git"]);
 
 export const walkFiles = Effect.fn("Sources.walkFiles")(function* (
   root: SourceRoot,
   accept: (relativePath: string) => boolean,
-  options: { readonly maxDepth?: number; readonly within?: ReadonlyArray<string> } = {},
+  { maxDepth = 12, within = [""] }: WalkOptions = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const maxDepth = yield* Schema.decodeUnknownEffect(Schema.Natural)(options.maxDepth ?? 12);
   const files: Array<WalkedFile> = [];
-  const directories = (options.within ?? [""]).map((relativePath) => ({ relativePath, depth: 0 }));
+  const directories = within.map((relativePath) => ({ relativePath, depth: 0 }));
   while (directories.length > 0) {
     const directory = directories.pop();
     if (directory === undefined || directory.depth >= maxDepth) continue;
-    const entries = yield* fs
-      .readDirectory(path.join(root.path, directory.relativePath))
-      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
-    for (const entry of entries.toSorted(Order.String)) {
+    for (const entry of yield* listDirectory(path.join(root.path, directory.relativePath))) {
       if (skippedDirectories.has(entry) || isExcludedPath(entry)) continue;
       const relativePath =
         directory.relativePath === "" ? entry : `${directory.relativePath}/${entry}`;

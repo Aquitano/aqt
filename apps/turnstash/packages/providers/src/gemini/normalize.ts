@@ -5,7 +5,6 @@ import {
   jsonString as stringOf,
   parseJsonObject,
   streamPartsOf as partsOfStream,
-  textOfParts,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
@@ -14,9 +13,10 @@ import {
   type Normalizer,
   type SourceRecordRow,
   type StreamId,
-  type ToolStatus,
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
+
+import { defined, messageOf, toolLog, toolStatusOf, uniqueBy, usageOf } from "../build.ts";
 
 export const firstJsonObject = (text: string): Schema.JsonObject | undefined => {
   const whole = parseJsonObject(text);
@@ -72,13 +72,6 @@ const toolNames: ReadonlyMap<string, string> = new Map(
   }),
 );
 
-const toolStatusOf = (value: Schema.Json | undefined): ToolStatus => {
-  const status = stringOf(value)?.toLowerCase();
-  if (status === "success" || status === "completed" || status === "ok") return "ok";
-  if (status === "error" || status === "failed") return "error";
-  return "unknown";
-};
-
 // streamIdOf encodes `<root hash>/<kind>/<relative path>`; dropping the root
 // hash is what lets two machines with different home directories agree on a key.
 const streamPartsOf = (streamId: StreamId) => {
@@ -111,7 +104,7 @@ const mergeHeader = (header: HeaderState, value: Schema.JsonObject): void => {
 
 interface Candidate {
   readonly source: SourceRecordRow;
-  readonly message: Omit<NormalizedMessage, "seq">;
+  readonly message: NormalizedMessage;
   readonly tools: ReadonlyArray<NormalizedToolExecution>;
   readonly request: NormalizedRequest | null;
   readonly timestamped: boolean;
@@ -126,7 +119,7 @@ const partsOf = (
   readonly tools: ReadonlyArray<NormalizedToolExecution>;
 } => {
   const parts: Array<MessagePart> = [];
-  const tools: Array<NormalizedToolExecution> = [];
+  const tools = toolLog();
   const content = stringOf(raw["content"]);
   if (content !== undefined) parts.push({ type: "text", text: content });
   else {
@@ -161,15 +154,14 @@ const partsOf = (
     const toolKey = stringOf(call["id"]) ?? `${messageKey}:tool-${position}`;
     const input = call["args"] ?? null;
     parts.push({ type: "tool_call", toolKey, name, input });
-    tools.push({
-      toolKey,
-      messageKey,
-      name,
-      input,
-      output: null,
-      status: toolStatusOf(call["status"]),
-      startedAt: createdAt,
-    });
+    if (tools.get(toolKey) === undefined)
+      tools.record(toolKey, {
+        messageKey,
+        name,
+        input,
+        status: toolStatusOf(call["status"]),
+        startedAt: createdAt,
+      });
   });
   const tokens = raw["tokens"];
   // The API counts tool prompt tokens on their own; nobody has confirmed
@@ -177,7 +169,7 @@ const partsOf = (
   const toolTokens = isJsonObject(tokens) ? countOf(tokens["tool"]) : 0;
   if (toolTokens > 0)
     parts.push({ type: "opaque", kind: "gemini_tool_prompt_tokens", data: toolTokens });
-  return { parts, tools };
+  return { parts, tools: tools.all() };
 };
 
 const requestOf = (
@@ -204,16 +196,14 @@ const requestOf = (
     messageKey,
     modelRaw: model,
     requestedAt,
-    usage: {
+    usage: usageOf({
       // Google reports the cached slice inside promptTokenCount, and bills
       // thoughts at the output rate outside candidatesTokenCount.
       inputTokens: Math.max(0, input - cached),
       cacheReadTokens: cached,
-      cacheWriteTokens: 0,
-      cacheWrite1hTokens: 0,
       outputTokens: output + thoughts,
       reasoningTokens: thoughts,
-    },
+    }),
     usageBasis: "reported",
     sourceRecordKey: recordKey,
   };
@@ -234,7 +224,7 @@ const candidateOf = (
   const { parts, tools } = partsOf(raw, messageKey, createdAt);
   return {
     source: record,
-    message: { messageKey, role, createdAt, parts, text: textOfParts(parts) },
+    message: messageOf({ messageKey, seq: 0, role, createdAt, parts }),
     tools,
     request: role === "assistant" ? requestOf(raw, messageKey, header, record.recordKey) : null,
     timestamped: timestamp !== undefined,
@@ -256,17 +246,11 @@ const isLaterCandidate = (seen: Candidate, candidate: Candidate): boolean => {
 
 const streamsOf = (
   records: ReadonlyArray<SourceRecordRow>,
-): ReadonlyArray<ReadonlyArray<SourceRecordRow>> => {
-  const byStream = new Map<string, Array<SourceRecordRow>>();
-  for (const record of records) {
-    const stream = byStream.get(record.streamId);
-    if (stream === undefined) byStream.set(record.streamId, [record]);
-    else stream.push(record);
-  }
-  return [...byStream.entries()]
+): ReadonlyArray<ReadonlyArray<SourceRecordRow>> =>
+  [...Map.groupBy(records, (record) => record.streamId)]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, stream]) =>
-      [...stream].sort((a, b) => {
+      stream.toSorted((a, b) => {
         const left = Number(a.recordKey);
         const right = Number(b.recordKey);
         return Number.isFinite(left) && Number.isFinite(right)
@@ -274,7 +258,6 @@ const streamsOf = (
           : a.recordKey.localeCompare(b.recordKey);
       }),
     );
-};
 
 const collectStream = (
   stream: ReadonlyArray<SourceRecordRow>,
@@ -344,11 +327,10 @@ const normalize = (
     ...candidate.message,
     seq,
   }));
-  const toolExecutions = new Map<string, NormalizedToolExecution>();
-  for (const candidate of collected) {
-    for (const tool of candidate.tools)
-      if (!toolExecutions.has(tool.toolKey)) toolExecutions.set(tool.toolKey, tool);
-  }
+  const toolExecutions = uniqueBy(
+    collected.flatMap((candidate) => candidate.tools),
+    (tool) => tool.toolKey,
+  );
   const requests = collected.flatMap((candidate) =>
     candidate.request === null ? [] : [candidate.request],
   );
@@ -361,21 +343,20 @@ const normalize = (
     (latest, message) => laterIso(latest, message.createdAt),
     startedAt,
   );
-  const title = titleOf(messages);
   const project =
     header.projectHash ??
     (oldest === undefined ? undefined : streamPartsOf(oldest.streamId)?.relativePath.split("/")[0]);
 
-  return {
+  return defined({
     conversationKey,
-    ...(title === undefined ? {} : { title }),
-    ...(project === undefined || project === "" ? {} : { projectPath: project }),
+    title: titleOf(messages),
+    projectPath: project || undefined,
     startedAt,
     endedAt: laterIso(endedAt, isoOf(header.lastUpdated)),
     messages,
-    toolExecutions: [...toolExecutions.values()],
+    toolExecutions,
     requests,
-  };
+  });
 };
 
 export const geminiNormalizer: Normalizer = {

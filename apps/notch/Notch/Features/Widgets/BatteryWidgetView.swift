@@ -1,9 +1,6 @@
 import NotchCore
 import SwiftUI
 
-/// Battery status tile: a drawn level indicator, a one-tap Low Power Mode leaf,
-/// the percentage, and a status line (charging / time remaining). Static by
-/// design, so it adds no animation cost while the panel is open.
 struct BatteryWidgetView: View {
     @Environment(BatteryManager.self) var battery
     @Environment(PowerModeController.self) var powerMode
@@ -38,9 +35,7 @@ struct BatteryWidgetView: View {
         .accessibilityLabel("Battery \(battery.percent) percent\(battery.isCharging ? ", charging" : "")")
     }
 
-    /// Sits inline where the old passive leaf badge lived, at the same 12pt
-    /// glyph size so the status row keeps its height; padding supplies the tap
-    /// target without inflating the layout.
+    /// The padding widens the tap target without changing the row height.
     private var lowPowerButton: some View {
         Button {
             Haptics.tap(.levelChange)
@@ -61,8 +56,6 @@ struct BatteryWidgetView: View {
         .help(battery.lowPowerMode ? "Turn off Low Power Mode" : "Turn on Low Power Mode")
         .accessibilityLabel(battery.lowPowerMode ? "Turn off Low Power Mode" : "Turn on Low Power Mode")
     }
-
-    // MARK: - Derived content
 
     private var indicatorTint: Color {
         if battery.isCharging || battery.isFullyCharged {

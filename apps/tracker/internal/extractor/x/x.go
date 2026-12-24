@@ -5,8 +5,6 @@
 package x
 
 import (
-	"bytes"
-	"context"
 	"net/url"
 	"slices"
 	"strings"
@@ -18,12 +16,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "x"
-
-func init() { extractor.Register(Extractor{}) }
-
-type Extractor struct{}
 
 type Image struct {
 	URL     string `json:"url"`
@@ -52,17 +44,15 @@ type Data struct {
 
 const titleRunes = 80
 
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   4,
-		// Every subdomain, so X Pro's columns of notifications and messages
-		// never fall through to the article fallback.
-		Hosts:     []string{"x.com", "*.x.com", "twitter.com", "*.twitter.com"},
-		PathRegex: `^/[^/]+/status/\d+`,
-		Recapture: extractor.RecaptureAfterChange,
-	}
-}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "x",
+	Version:   4,
+	// Every subdomain, so X Pro's columns of notifications and messages
+	// never fall through to the article fallback.
+	Hosts:     []string{"x.com", "*.x.com", "twitter.com", "*.twitter.com"},
+	PathRegex: `^/[^/]+/status/\d+`,
+	Recapture: extractor.RecaptureAfterChange,
+}}
 
 var (
 	tweet       = cascadia.MustCompile("[data-testid=tweet]:not([data-testid=tweet] *)")
@@ -82,14 +72,10 @@ var (
 	datedTime   = cascadia.MustCompile(`time[datetime]:not([datetime=""])`)
 )
 
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	_, statusID := linkStatus(pageURL.Path)
 	if statusID == "" {
 		return extractor.Record{}, extractor.ErrNoMatch
-	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
 	}
 
 	articles := tweet.MatchAll(doc)

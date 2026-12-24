@@ -13,7 +13,6 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
 
@@ -47,7 +46,7 @@ func requireExifTool(t *testing.T) string {
 
 func TestMetadataScanDeduplicatesAndSearches(t *testing.T) {
 	binary := requireExifTool(t)
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	pngFile(t, root, "foto über.png")
 	data, err := os.ReadFile(filepath.Join(root, "foto über.png"))
@@ -56,7 +55,7 @@ func TestMetadataScanDeduplicatesAndSearches(t *testing.T) {
 	}
 	write(t, root, "two.png", string(data))
 	write(t, root, "private.png", string(data))
-	cfg := config.Config{Metadata: config.Metadata{Enabled: true, ExifTool: binary, Temp: t.TempDir(), MaxBytes: 1 << 20}, NameOnly: []string{"private.png"}}
+	cfg := config.Config{Temp: t.TempDir(), Metadata: config.Metadata{Enabled: true, ExifTool: binary, MaxBytes: 1 << 20}, NameOnly: []string{"private.png"}}
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config = cfg })
 	if first.Counts.Metadata != 1 || first.Phases.Metadata == 0 {
 		t.Fatalf("first metadata scan: %+v", first)
@@ -103,10 +102,10 @@ func TestMetadataScanDeduplicatesAndSearches(t *testing.T) {
 
 func TestMetadataSizeCapRetriesAndMissingToolKeepsQueue(t *testing.T) {
 	binary := requireExifTool(t)
-	st, _ := storetest.NewNamed(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	pngFile(t, root, "image.png")
-	cfg := config.Config{Metadata: config.Metadata{Enabled: true, ExifTool: "nonexistent-bank-exiftool", Temp: t.TempDir(), MaxBytes: 1}}
+	cfg := config.Config{Temp: t.TempDir(), Metadata: config.Metadata{Enabled: true, ExifTool: "nonexistent-bank-exiftool", MaxBytes: 1}}
 	missing := scanAt(t, st, root, testVolume, func(o *Options) { o.Config = cfg })
 	if missing.Counts.Metadata != 0 || missing.Counts.Skipped != 1 {
 		t.Fatalf("missing tool: %+v", missing.Counts)

@@ -23,10 +23,10 @@
     "countries-and-timezones": "^3.13.0",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "catalog:",
+    "jose": "^6.2.19",
     "openid-client": "^6.9.1"
   },
   "devDependencies": {
-    "@aqt/config": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-kit": "1.0.0-rc.6",
     "typescript": "catalog:"

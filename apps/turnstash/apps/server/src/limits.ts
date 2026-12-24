@@ -1,8 +1,7 @@
-import { type BuiltLimitWindow, collapseLimitHits, limitWindowsOf } from "@aqt/turnstash-analysis";
+import { type BuiltLimitWindow, collapseLimitHits } from "@aqt/turnstash-analysis";
 import type {
   LimitDrain,
   LimitDrainQuery,
-  LimitHitMarker,
   LimitWindow,
   LimitsQuery,
   LimitsReport,
@@ -11,9 +10,10 @@ import type {
   ProviderLimits,
 } from "@aqt/turnstash-api";
 import { limitResetToleranceMs, type LimitBatch, type ProviderId } from "@aqt/turnstash-core";
-import { and, asc, count, desc, eq, gte, lte, or, sql } from "drizzle-orm";
-import { Array as Arr, Clock, Effect } from "effect";
+import { and, type AnyColumn, asc, count, desc, eq, gte, lte, max, or, sql } from "drizzle-orm";
+import { Clock, Effect, Number as Num } from "effect";
 
+import { iso, limitWindowView, windowsOfSamples } from "./current-limits.ts";
 import { Db } from "./db/client.ts";
 import {
   conversations,
@@ -47,10 +47,8 @@ export const applyLimitBatch = Effect.fn("Limits.applyBatch")(function* (batch: 
     .insert(limitSamples)
     .values(
       batch.readings.map((reading) => ({
-        provider: reading.provider,
-        windowMinutes: reading.windowMinutes,
+        ...reading,
         observedAt: new Date(reading.observedAt),
-        usedPercent: reading.usedPercent,
         resetsAt: new Date(reading.resetsAt),
         plan: scrubOptional(reading.plan),
       })),
@@ -66,30 +64,24 @@ interface LocatedWindow {
   readonly built: BuiltLimitWindow;
 }
 
-const iso = (ms: number) => new Date(ms).toISOString();
-
 const windowCosts = Effect.fn("Limits.windowCosts")(function* (
   windows: ReadonlyArray<LocatedWindow>,
 ) {
   const db = yield* Db;
-  const costs = new Map<
-    number,
-    { readonly costUsd: number; readonly deltaCostUsd: number; readonly requests: number }
-  >();
-  if (windows.length === 0) return costs;
+  if (windows.length === 0) return new Map<number, never>();
   const spans = windows.map(
     ({ provider, built }, index) =>
       sql`(${index}::int, ${provider}::text, ${iso(built.firstObservedAtMs)}::timestamptz, ${iso(built.lastObservedAtMs)}::timestamptz)`,
   );
   const rows = yield* db.execute<{
     index: number;
-    cost_usd: string;
-    delta_cost_usd: string;
+    costUsd: string;
+    deltaCostUsd: string;
     requests: number;
   }>(
     sql`
-    SELECT span.index, ${activeCost}::text AS cost_usd,
-      coalesce(sum(${valuations.costUsd}) FILTER (WHERE ${modelRequests.requestedAt} > span.first_at), 0)::text AS delta_cost_usd,
+    SELECT span.index, ${activeCost}::text AS "costUsd",
+      coalesce(sum(${valuations.costUsd}) FILTER (WHERE ${modelRequests.requestedAt} > span.first_at), 0)::text AS "deltaCostUsd",
       count(${modelRequests.id})::int AS requests
     FROM (VALUES ${sql.join(spans, sql`, `)}) AS span(index, provider, first_at, last_at)
     JOIN ${modelRequests} ON ${modelRequests.provider} = span.provider
@@ -99,13 +91,16 @@ const windowCosts = Effect.fn("Limits.windowCosts")(function* (
     GROUP BY span.index`,
     "objects",
   );
-  for (const row of rows)
-    costs.set(row.index, {
-      costUsd: number(row.cost_usd),
-      deltaCostUsd: number(row.delta_cost_usd),
-      requests: number(row.requests),
-    });
-  return costs;
+  return new Map(
+    rows.map(({ index, ...row }) => [
+      index,
+      {
+        costUsd: number(row.costUsd),
+        deltaCostUsd: number(row.deltaCostUsd),
+        requests: row.requests,
+      },
+    ]),
+  );
 });
 
 interface ChargeableSpan {
@@ -193,57 +188,34 @@ const limitHistory = Effect.fn("Limits.history")(function* (query: LimitsQuery) 
   const until =
     span.to === null ? undefined : new Date(spanToMs + contextMs + limitResetToleranceMs);
 
+  // The selected span with its context, and the recent history that every report keeps.
+  const inHistory = (time: AnyColumn<{ data: Date }>) =>
+    or(and(gte(time, since), until && lte(time, until)), gte(time, recentSince));
+
   const samples = yield* db
-    .select({
-      provider: limitSamples.provider,
-      windowMinutes: limitSamples.windowMinutes,
-      observedAt: limitSamples.observedAt,
-      usedPercent: limitSamples.usedPercent,
-      resetsAt: limitSamples.resetsAt,
-      plan: limitSamples.plan,
-    })
+    .select()
     .from(limitSamples)
-    .where(
-      or(
-        and(
-          gte(limitSamples.observedAt, since),
-          until === undefined ? undefined : lte(limitSamples.observedAt, until),
-        ),
-        and(
-          gte(limitSamples.resetsAt, since),
-          until === undefined ? undefined : lte(limitSamples.resetsAt, until),
-        ),
-        gte(limitSamples.observedAt, recentSince),
-        gte(limitSamples.resetsAt, recentSince),
-      ),
-    )
+    .where(or(inHistory(limitSamples.observedAt), inHistory(limitSamples.resetsAt)))
     .orderBy(asc(limitSamples.observedAt));
   const plans = yield* db.select().from(subscriptionPlans);
 
   const providers = [...new Set(samples.map((row) => row.provider))].toSorted();
   const located = providers.flatMap((provider) => {
     const own = samples.filter((sample) => sample.provider === provider);
-    return [...new Set(own.map((sample) => sample.windowMinutes))].flatMap((windowMinutes) =>
-      limitWindowsOf(
-        windowMinutes,
-        own
-          .filter((sample) => sample.windowMinutes === windowMinutes)
-          .map((sample) => ({
-            observedAtMs: sample.observedAt.getTime(),
-            usedPercent: sample.usedPercent,
-            resetsAtMs: sample.resetsAt.getTime(),
-          })),
-        nowMs,
-      ).map((built): LocatedWindow => ({ provider, windowMinutes, built })),
+    return [...Map.groupBy(own, (sample) => sample.windowMinutes)].flatMap(
+      ([windowMinutes, group]) =>
+        windowsOfSamples(windowMinutes, group, nowMs).map((built): LocatedWindow => ({
+          provider,
+          windowMinutes,
+          built,
+        })),
     );
   });
   return {
     nowMs,
     spanFromMs,
     spanToMs,
-    since,
-    until,
-    recentSince,
+    inHistory,
     samples,
     providers,
     located,
@@ -276,25 +248,9 @@ const expiredValuesOf = (
 
 export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQuery) {
   const db = yield* Db;
-  const { nowMs, spanFromMs, spanToMs, since, until, recentSince, samples, located, plans } =
+  const { nowMs, spanFromMs, spanToMs, inHistory, samples, located, plans } =
     yield* limitHistory(query);
-  const hits = yield* db
-    .select({
-      provider: limitHits.provider,
-      occurredAt: limitHits.occurredAt,
-      windowMinutes: limitHits.windowMinutes,
-      message: limitHits.message,
-    })
-    .from(limitHits)
-    .where(
-      or(
-        and(
-          gte(limitHits.occurredAt, since),
-          until === undefined ? undefined : lte(limitHits.occurredAt, until),
-        ),
-        gte(limitHits.occurredAt, recentSince),
-      ),
-    );
+  const hits = yield* db.select().from(limitHits).where(inHistory(limitHits.occurredAt));
   const providers = [...new Set([...samples, ...hits].map((row) => row.provider))].toSorted();
   const expired = expiredValuesOf(located, plans);
   const costs = yield* windowCosts(located);
@@ -304,47 +260,36 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
     const rose = built.usedPercent - built.firstUsedPercent;
     const inSpan = built.endedAtMs >= spanFromMs && built.startsAtMs < spanToMs;
     const view: LimitWindow = {
-      windowMinutes,
-      startsAt: iso(built.startsAtMs),
-      resetsAt: iso(built.resetsAtMs),
-      endedAt: iso(built.endedAtMs),
-      outcome: built.outcome,
-      firstObservedAt: iso(built.firstObservedAtMs),
-      lastObservedAt: iso(built.lastObservedAtMs),
-      firstUsedPercent: built.firstUsedPercent,
-      usedPercent: built.usedPercent,
+      ...limitWindowView(
+        windowMinutes,
+        built,
+        inSpan || built.outcome === "open" ? built.points : [],
+      ),
       costUsd: cost.costUsd,
       requests: cost.requests,
       costPerPercentUsd:
         rose >= minimumPercentForRate && cost.deltaCostUsd > 0 ? cost.deltaCostUsd / rose : null,
       expiredValue: expired.get(window) ?? [],
-      points:
-        inSpan || built.outcome === "open"
-          ? built.points.map((point) => ({ at: iso(point.atMs), usedPercent: point.usedPercent }))
-          : [],
     };
-    return { provider, windowMinutes, view };
+    return { provider, view };
   });
 
   const report: LimitsReport = {
     generatedAt: iso(nowMs),
     providers: providers.map((provider): ProviderLimits => {
-      const own = views.filter((entry) => entry.provider === provider);
-      const minutes = [...new Set(own.map((entry) => entry.windowMinutes))].toSorted(
-        (a, b) => b - a,
+      const series = Map.groupBy(
+        views.flatMap((entry) => (entry.provider === provider ? [entry.view] : [])),
+        (view) => view.windowMinutes,
       );
       const latestPlan = samples.findLast(
         (sample) => sample.provider === provider && sample.plan !== null,
       )?.plan;
       return {
         provider,
-        plan: latestPlan === undefined || latestPlan === null ? null : planLabel(latestPlan),
-        series: minutes.map((windowMinutes) => ({
-          windowMinutes,
-          windows: own
-            .filter((entry) => entry.windowMinutes === windowMinutes)
-            .map((entry) => entry.view),
-        })),
+        plan: latestPlan == null ? null : planLabel(latestPlan),
+        series: [...series]
+          .toSorted(([a], [b]) => b - a)
+          .map(([windowMinutes, windows]) => ({ windowMinutes, windows })),
         hits: collapseLimitHits(
           hits
             .filter((hit) => hit.provider === provider)
@@ -353,12 +298,7 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
               windowMinutes: hit.windowMinutes,
               message: hit.message,
             })),
-        ).map((hit): LimitHitMarker => ({
-          at: iso(hit.atMs),
-          windowMinutes: hit.windowMinutes,
-          message: hit.message,
-          count: hit.count,
-        })),
+        ).map(({ atMs, ...hit }) => ({ at: iso(atMs), ...hit })),
       };
     }),
   };
@@ -405,54 +345,39 @@ const conversationLimit = 12;
 export const limitDrain = Effect.fn("Limits.drain")(function* (query: LimitDrainQuery) {
   const db = yield* Db;
   const where = requestConditions(query);
-  const cost = sql<string>`${activeCost}`;
-  const requests = count(modelRequests.id);
-  const conversationRows = yield* db
+  const spend = { requests: count(), costUsd: activeCost };
+  const drained = yield* db
     .select({
       id: conversations.id,
       title: conversations.title,
       projectKey: conversations.projectKey,
-      requests,
-      costUsd: cost,
+      ...spend,
     })
     .from(modelRequests)
     .innerJoin(conversations, eq(conversations.id, modelRequests.conversationId))
     .leftJoin(valuations, activeValuation)
     .where(where)
     .groupBy(conversations.id)
-    .orderBy(desc(cost))
+    .orderBy(desc(activeCost))
     .limit(conversationLimit);
   const projectKey =
     sql<string>`coalesce(${conversations.projectKey}, ${unknownProject})`.inlineParams();
-  const projectRows = yield* db
+  const projects = yield* db
     .select({
       projectKey,
-      projectPath: sql<string | null>`max(${conversations.projectPath})`,
-      requests,
-      costUsd: cost,
+      projectPath: max(conversations.projectPath),
+      ...spend,
     })
     .from(modelRequests)
     .innerJoin(conversations, eq(conversations.id, modelRequests.conversationId))
     .leftJoin(valuations, activeValuation)
     .where(where)
     .groupBy(projectKey)
-    .orderBy(desc(cost));
-  const drain: LimitDrain = {
-    costUsd: Arr.reduce(projectRows, 0, (total, row) => total + number(row.costUsd)),
-    requests: Arr.reduce(projectRows, 0, (total, row) => total + row.requests),
-    conversations: conversationRows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      projectKey: row.projectKey,
-      requests: row.requests,
-      costUsd: number(row.costUsd),
-    })),
-    projects: projectRows.map((row) => ({
-      projectKey: row.projectKey,
-      projectPath: row.projectPath,
-      requests: row.requests,
-      costUsd: number(row.costUsd),
-    })),
-  };
-  return drain;
+    .orderBy(desc(activeCost));
+  return {
+    costUsd: Num.sumAll(projects.map((row) => row.costUsd)),
+    requests: Num.sumAll(projects.map((row) => row.requests)),
+    conversations: drained,
+    projects,
+  } satisfies LimitDrain;
 });

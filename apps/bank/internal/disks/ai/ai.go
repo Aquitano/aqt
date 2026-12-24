@@ -57,9 +57,6 @@ func New(ctx context.Context, cfg config.AI, task string) (Provider, error) {
 	if task != OCR && task != Describe {
 		return nil, errors.New("task must be ocr or describe")
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
 	if cfg.Provider == "" {
 		if task == OCR {
 			cfg.Provider = "tesseract"

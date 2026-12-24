@@ -2,15 +2,15 @@ import AppKit
 import CoreGraphics
 import NotchCore
 
-/// Converts the current AppKit display topology into stable, value-only
-/// descriptors. Recreate on every screen-parameter notification; never retain
-/// `NSScreen` identity across topology changes.
+/// Recreate on every screen-parameter notification; never keep an `NSScreen` across topology changes.
 enum DisplayInventory {
+    /// Never empty: with no usable screen it holds one stand-in.
     static func current() -> [DisplayDescriptor] {
-        NSScreen.screens.compactMap(descriptor(for:))
+        let displays = NSScreen.screens.compactMap(descriptor(for:))
+        return displays.isEmpty ? [fallback()] : displays
     }
 
-    static func fallback() -> DisplayDescriptor {
+    private static func fallback() -> DisplayDescriptor {
         let screen = NSScreen.main ?? NSScreen.screens.first ?? NSScreen()
         return descriptor(for: screen) ?? DisplayDescriptor(
             key: "fallback-main",
@@ -23,10 +23,6 @@ enum DisplayInventory {
             isBuiltIn: false,
             isMain: true
         )
-    }
-
-    static func displayKey(containing point: CGPoint) -> String? {
-        displayKey(containing: point, in: current())
     }
 
     static func displayKey(

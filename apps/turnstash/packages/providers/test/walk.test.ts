@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as BunServices from "@effect/platform-bun/BunServices";
@@ -8,94 +6,81 @@ import { Effect, FileSystem, Result } from "effect";
 import { systemError } from "effect/PlatformError";
 
 import { walkFiles } from "../src/walk.ts";
+import { withFiles } from "./support.ts";
 
-test("walking prunes excluded directories and depth before reading them", async () => {
-  const root = await mkdtemp(join(tmpdir(), "turnstash-walk-"));
-  try {
-    for (const name of ["node_modules", ".git", "deep", "deep/child"])
-      await mkdir(join(root, name));
-    for (const name of [
-      "session.jsonl",
-      "auth.json",
-      "node_modules/skip.jsonl",
-      ".git/skip.jsonl",
-      "deep/child/skip.jsonl",
-    ]) {
-      await Bun.write(join(root, name), "{}");
-    }
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const visited: Array<string> = [];
-        const files = yield* walkFiles({ path: root, label: "test" }, () => true, {
-          maxDepth: 1,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: (path, options) => {
-              visited.push(path);
-              return fs.readDirectory(path, options);
-            },
-          }),
-        );
-        expect(files.map((file) => file.relativePath)).toEqual(["session.jsonl"]);
-        expect(visited).toEqual([root]);
-        expect(
-          yield* walkFiles({ path: join(root, "missing"), label: "missing" }, () => true),
-        ).toEqual([]);
-      }).pipe(Effect.provide(BunServices.layer)),
+/** Walks with some file system calls replaced, given the real ones. */
+const walkWith = (
+  replace: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
+  ...[root, accept, options]: Parameters<typeof walkFiles>
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const files = yield* walkFiles(root, accept, options).pipe(
+      Effect.provideService(FileSystem.FileSystem, { ...fs, ...replace(fs) }),
     );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
+    return files.map((file) => file.relativePath);
+  }).pipe(Effect.provide(BunServices.layer));
+
+const everything = () => true;
+
+test("walking prunes excluded directories and depth before reading them", () =>
+  withFiles(
+    Object.fromEntries(
+      [
+        "session.jsonl",
+        "auth.json",
+        "node_modules/skip.jsonl",
+        ".git/skip.jsonl",
+        "deep/child/skip.jsonl",
+      ].map((name) => [name, "{}"]),
+    ),
+    async (path) => {
+      const visited: Array<string> = [];
+      const recording = (fs: FileSystem.FileSystem) => ({
+        readDirectory: (directory: string) => {
+          visited.push(directory);
+          return fs.readDirectory(directory);
+        },
+      });
+      const walk = walkWith(recording, { path, label: "test" }, everything, { maxDepth: 1 });
+      expect(await Effect.runPromise(walk)).toEqual(["session.jsonl"]);
+      expect(visited).toEqual([path]);
+    },
+  ));
 
 const statError = (tag: "NotFound" | "PermissionDenied", path: string) =>
   systemError({ _tag: tag, module: "FileSystem", method: "stat", pathOrDescriptor: path });
 
 test("walking skips vanished files but preserves permission errors", async () => {
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const discover = (tag: "NotFound" | "PermissionDenied") =>
-        walkFiles({ path: "/root", label: "test" }, () => true).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            readDirectory: () => Effect.succeed(["session"]),
-            stat: () => Effect.fail(statError(tag, "/root/session")),
-          }),
-        );
-      expect(yield* discover("NotFound")).toEqual([]);
-      const result = yield* discover("PermissionDenied").pipe(Effect.result);
-      expect(Result.isFailure(result) && result.failure._tag).toBe("PlatformError");
-    }).pipe(Effect.provide(BunServices.layer)),
-  );
+  const discover = (tag: "NotFound" | "PermissionDenied") =>
+    walkWith(
+      () => ({
+        readDirectory: () => Effect.succeed(["session"]),
+        stat: () => Effect.fail(statError(tag, "/root/session")),
+      }),
+      { path: "/root", label: "test" },
+      everything,
+    );
+  expect(await Effect.runPromise(discover("NotFound"))).toEqual([]);
+  const denied = await Effect.runPromise(discover("PermissionDenied").pipe(Effect.result));
+  expect(Result.isFailure(denied) && denied.failure._tag).toBe("PlatformError");
 });
 
-test("walking within subdirectories never stats the rest of the root", async () => {
-  const root = await mkdtemp(join(tmpdir(), "turnstash-walk-"));
-  try {
-    for (const name of ["sessions", "daemon"]) await mkdir(join(root, name));
-    for (const name of ["sessions/a.jsonl", "daemon/updater.sock", "history.jsonl"])
-      await Bun.write(join(root, name), "{}");
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const files = yield* walkFiles({ path: root, label: "test" }, () => true, {
-          within: ["sessions", "archived_sessions"],
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            stat: (path) =>
-              path.startsWith(join(root, "sessions"))
-                ? fs.stat(path)
-                : Effect.fail(statError("PermissionDenied", path)),
-          }),
-        );
-        expect(files.map((file) => file.relativePath)).toEqual(["sessions/a.jsonl"]);
-      }).pipe(Effect.provide(BunServices.layer)),
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
+test("walking within subdirectories never stats the rest of the root", () =>
+  withFiles(
+    { "sessions/a.jsonl": "{}", "daemon/updater.sock": "{}", "history.jsonl": "{}" },
+    async (path) => {
+      const walk = walkWith(
+        (fs) => ({
+          stat: (file) =>
+            file.startsWith(join(path, "sessions"))
+              ? fs.stat(file)
+              : Effect.fail(statError("PermissionDenied", file)),
+        }),
+        { path, label: "test" },
+        everything,
+        { within: ["sessions", "archived_sessions"] },
+      );
+      expect(await Effect.runPromise(walk)).toEqual(["sessions/a.jsonl"]);
+    },
+  ));

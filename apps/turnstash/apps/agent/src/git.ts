@@ -9,9 +9,9 @@ import {
   type RepositoryPath,
   type RepositoryTask,
 } from "@aqt/turnstash-core";
-import { Array as Arr, Effect, FileSystem, Path, Result, Schema, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Array as Arr, Effect, FileSystem, Path, Result, Schema } from "effect";
 
+import { runCommand } from "./command.ts";
 import type { ApiClient } from "./push.ts";
 import { AgentState } from "./state.ts";
 
@@ -21,31 +21,20 @@ export class GitCommandFailed extends Schema.TaggedError<GitCommandFailed>()("Gi
   stderr: Schema.String,
 }) {}
 
-const git = Effect.fn("Git.run")(
-  function* (cwd: string, args: ReadonlyArray<string>) {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const handle = yield* spawner.spawn(
-      ChildProcess.make("git", args, { cwd, env: { GIT_TERMINAL_PROMPT: "0" }, extendEnv: true }),
-    );
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [
-        Stream.mkString(Stream.decodeText(handle.stdout)),
-        Stream.mkString(Stream.decodeText(handle.stderr)),
-        handle.exitCode,
-      ],
-      { concurrency: 3 },
-    );
-    if (exitCode !== 0)
-      return yield* new GitCommandFailed({
-        args: [...args],
-        exitCode,
-        stderr: stderr.trim().slice(0, 500),
-      });
-    return stdout.trimEnd();
-  },
-  Effect.scoped,
-  Effect.timeout("60 seconds"),
-);
+const git = Effect.fn("Git.run")(function* (cwd: string, args: ReadonlyArray<string>) {
+  const { stdout, stderr, exitCode } = yield* runCommand("git", args, {
+    cwd,
+    env: { GIT_TERMINAL_PROMPT: "0" },
+    extendEnv: true,
+  });
+  if (exitCode !== 0)
+    return yield* new GitCommandFailed({
+      args: [...args],
+      exitCode,
+      stderr: stderr.trim().slice(0, 500),
+    });
+  return stdout.trimEnd();
+}, Effect.timeout("60 seconds"));
 
 const gitOrNull = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.catchTag("GitCommandFailed", () => Effect.succeed(null)));

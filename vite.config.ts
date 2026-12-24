@@ -94,7 +94,7 @@ const tailwindFunctions = ["cn", "cva", "clsx"];
 
 const tailwindStylesheets = {
   "apps/bank/**": "apps/bank/internal/webui/app/src/index.css",
-  "apps/gallery/**": "apps/gallery/packages/ui/src/styles/globals.css",
+  "apps/gallery/**": "apps/gallery/apps/web/src/index.css",
   "apps/img/**": "apps/img/src/styles.css",
   "apps/turnstash/**": "apps/turnstash/apps/web/src/app.css",
   "packages/ts/ui/**": "packages/ts/ui/src/styles/globals.css",
@@ -265,6 +265,7 @@ export default defineConfig({
     projects: [
       "apps/bank/internal/webui/app/vite.config.ts",
       "apps/gallery/vite.config.ts",
+      "apps/img/vitest.config.ts",
       "apps/tracker/extension/vite.config.ts",
       "apps/turnstash/vite.config.ts",
     ],

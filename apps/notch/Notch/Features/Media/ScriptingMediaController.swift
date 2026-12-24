@@ -1,14 +1,10 @@
 import AppKit
 import NotchCore
 
-/// Per-app Now Playing via AppleScript for Music and Spotify. Push-driven by
-/// each app's DistributedNotification (no polling). Scripts run on a background
-/// queue; results are delivered on the main actor.
 @MainActor
 final class ScriptingMediaController: MediaControlling {
     var onUpdate: ((NowPlayingTrack) -> Void)?
     var onArtwork: ((Data?) -> Void)?
-    let capabilities: MediaCapabilities = .full
 
     private let dnc = DistributedNotificationCenter.default()
     private var observers: [NSObjectProtocol] = []
@@ -50,8 +46,6 @@ final class ScriptingMediaController: MediaControlling {
         }
     }
 
-    // MARK: - Refresh
-
     private func refresh(preferred: MediaApp?) {
         let order: [MediaApp] = preferred.map { pref in [pref] + MediaApp.allCases.filter { $0 != pref } } ?? MediaApp
             .allCases
@@ -78,11 +72,10 @@ final class ScriptingMediaController: MediaControlling {
         }
     }
 
-    /// Reads one app off-main and returns its current non-stopped track.
     private nonisolated static func readTrack(app: MediaApp) -> NowPlayingTrack? {
         guard app.isRunning, let descriptor = AppleScript.run(app.readScript) else { return nil }
         let raw = descriptor.stringValue ?? ""
-        return MediaApp.parse(raw, app: app)
+        return MediaApp.parse(raw)
     }
 
     private func deliver(_ track: NowPlayingTrack, from app: MediaApp) {
@@ -91,8 +84,6 @@ final class ScriptingMediaController: MediaControlling {
         onUpdate?(track)
         fetchArtwork(for: track, app: app)
     }
-
-    // MARK: - Artwork
 
     private func fetchArtwork(for track: NowPlayingTrack, app: MediaApp) {
         let identity = track.identity
@@ -138,8 +129,6 @@ final class ScriptingMediaController: MediaControlling {
         onArtwork?(data)
     }
 }
-
-// MARK: - App-specific scripting
 
 enum MediaApp: CaseIterable {
     case music, spotify
@@ -204,7 +193,7 @@ enum MediaApp: CaseIterable {
         """
     }
 
-    static func parse(_ raw: String, app: MediaApp) -> NowPlayingTrack? {
+    static func parse(_ raw: String) -> NowPlayingTrack? {
         if raw == "stopped" || raw.isEmpty {
             return nil
         }
@@ -217,9 +206,7 @@ enum MediaApp: CaseIterable {
             album: parts[3],
             duration: TimeInterval(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0,
             elapsed: TimeInterval(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 0,
-            isPlaying: state == "playing",
-            bundleIdentifier: app.bundleID,
-            appName: app == .music ? "Music" : "Spotify"
+            isPlaying: state == "playing"
         )
     }
 }
@@ -237,10 +224,7 @@ private extension MediaCommand {
             body = app == .music ? "set shuffle enabled to not (shuffle enabled)" : "set shuffling to not shuffling"
         case .toggleRepeat:
             if app == .music {
-                // Music's `song repeat` is off/one/all, not a boolean. Unconditionally
-                // setting it to `one` meant the key could never turn repeat off again
-                // or reach `all`; cycle it so it behaves like a toggle (matching how
-                // Spotify's boolean repeat already toggles).
+                // Music's `song repeat` is off/one/all, not a boolean, so cycle it.
                 return """
                 tell application "Music"
                     if song repeat is off then
@@ -259,7 +243,6 @@ private extension MediaCommand {
     }
 }
 
-/// Thin wrapper so script execution lives off the main thread.
 enum AppleScript {
     static func run(_ source: String) -> NSAppleEventDescriptor? {
         var error: NSDictionary?

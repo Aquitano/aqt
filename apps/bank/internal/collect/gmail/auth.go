@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -19,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -44,26 +42,11 @@ func loadOAuthConfig(dataDir string) (*oauth2.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no OAuth client credentials: %w\n(create a Desktop-app OAuth client in Google Cloud Console and save its JSON there)", err)
 	}
-	var f struct {
-		Installed *struct{ ClientID, ClientSecret string } `json:"installed"`
-		Web       *struct{ ClientID, ClientSecret string } `json:"web"`
-	}
-	if err := json.Unmarshal(raw, &f); err != nil {
+	cfg, err := google.ConfigFromJSON(raw, scope)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", secretPath(dataDir), err)
 	}
-	c := f.Installed
-	if c == nil {
-		c = f.Web
-	}
-	if c == nil || c.ClientID == "" {
-		return nil, fmt.Errorf("%s: expected an \"installed\" OAuth client", secretPath(dataDir))
-	}
-	return &oauth2.Config{
-		ClientID:     c.ClientID,
-		ClientSecret: c.ClientSecret,
-		Endpoint:     google.Endpoint,
-		Scopes:       []string{scope},
-	}, nil
+	return cfg, nil
 }
 
 // Authorize runs the loopback OAuth flow and saves the refresh token.
@@ -95,9 +78,7 @@ func Authorize(ctx context.Context, dataDir, bind string, port int) error {
 	}
 	cfg.RedirectURL = "http://127.0.0.1:" + boundPort + "/"
 
-	stateBytes := make([]byte, 16)
-	rand.Read(stateBytes)
-	state := hex.EncodeToString(stateBytes)
+	state := rand.Text()
 	verifier := oauth2.GenerateVerifier()
 
 	url := cfg.AuthCodeURL(state, oauth2.AccessTypeOffline,
@@ -164,13 +145,12 @@ func saveToken(dataDir string, tok *oauth2.Token) error {
 	return atomicfile.Write(tokenPath(dataDir), bytes.NewReader(raw))
 }
 
-// persistingSource re-saves the token whenever Google rotates it.
+// persistingSource re-saves the token whenever Google rotates it. The client's
+// ReuseTokenSource serializes the calls.
 type persistingSource struct {
 	dataDir string
 	src     oauth2.TokenSource
-
-	mu   sync.Mutex
-	last string
+	last    string
 }
 
 func (p *persistingSource) Token() (*oauth2.Token, error) {
@@ -178,8 +158,6 @@ func (p *persistingSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if tok.AccessToken != p.last {
 		if err := saveToken(p.dataDir, tok); err != nil {
 			return nil, err

@@ -16,12 +16,7 @@ type mailCmd struct {
 
 type mailMailboxesCmd struct{}
 
-func (mailMailboxesCmd) Run(ctx context.Context, mail *mailCmd) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (mailMailboxesCmd) Run(ctx context.Context, api *client.Client, mail *mailCmd) error {
 	mailboxes, err := client.Call(ctx, api, server.ListMailboxes, server.MailboxesInput{Source: mail.Source})
 	if err != nil {
 		return err

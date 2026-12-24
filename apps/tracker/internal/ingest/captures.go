@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,66 +35,58 @@ type captureMeta struct {
 	RawCharCount int       `json:"raw_char_count"`
 }
 
-func (s *Server) handleCapture(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, MaxCaptureBytes)
-	meta, html, status, msg := readCapture(r)
-	if status != 0 {
-		writeErr(w, status, msg)
-		return
+func (s *Server) handleCapture(r *http.Request) (any, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, MaxCaptureBytes)
+	meta, html, err := readCapture(r)
+	if err != nil {
+		return nil, err
 	}
 	key, ok := urlKey(meta.URL)
 	if meta.CaptureID == uuid.Nil || meta.PageViewID == uuid.Nil || meta.DeviceID == uuid.Nil ||
 		meta.CapturedAt.IsZero() || !ok || !captureReasons[meta.Reason] {
-		writeErr(w, http.StatusBadRequest, "meta needs capture_id, page_view_id, device_id, captured_at, an http(s) url and a reason of initial|recapture|manual")
-		return
+		return nil, badRequest("meta needs capture_id, page_view_id, device_id, captured_at, an http(s) url and a reason of initial|recapture|manual")
 	}
 	ext, ok := extractor.Lookup(meta.Extractor)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "unknown extractor")
-		return
+		return nil, badRequest("unknown extractor")
 	}
-	rule := ext.Rule().WithDefaults()
-	if len(html) > rule.MaxBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "html exceeds the rule's max_bytes")
-		return
+	if len(html) > ext.Rule.MaxBytes {
+		return nil, refusal{http.StatusRequestEntityTooLarge, "html exceeds the rule's max_bytes"}
 	}
 	hash := blob.Hash(html)
 	payload := blob.Compress(html)
-	res, err := s.store.InsertCapture(r.Context(), store.CaptureInput{
+	deduplicated, err := s.store.InsertCapture(r.Context(), store.CaptureInput{
 		Capture: store.Capture{ID: meta.CaptureID, PageViewID: meta.PageViewID, DeviceID: meta.DeviceID,
 			RawHash: hash[:], Extractor: meta.Extractor, CapturedAt: meta.CapturedAt, Reason: meta.Reason,
 			URL: meta.URL, BrowserTitle: meta.Title, RawCharCount: meta.RawCharCount},
 		URL:     key,
 		Blob:    store.RawHTMLBlob{Hash: hash[:], Codec: blob.CodecZstd, RawBytes: len(html), StoredBytes: len(payload), Payload: payload},
-		Version: rule.Version,
+		Version: ext.Rule.Version,
 	})
 	if errors.Is(err, store.ErrUnknownPageView) {
 		s.log.Warn("capture for an unknown page view", "capture_id", meta.CaptureID, "page_view_id", meta.PageViewID)
-		writeErr(w, http.StatusUnprocessableEntity, "page_view_id is unknown: send its page_view event before the capture")
-		return
+		return nil, refusal{http.StatusUnprocessableEntity, "page_view_id is unknown: send its page_view event before the capture"}
 	}
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return nil, err
 	}
-	s.metrics.CapturesIngested.WithLabelValues(meta.Extractor, boolLabel(res.Deduplicated)).Inc()
+	s.metrics.CapturesIngested.WithLabelValues(meta.Extractor, strconv.FormatBool(deduplicated)).Inc()
 	s.metrics.CaptureRawBytes.Add(float64(len(html)))
-	if !res.Deduplicated {
+	if !deduplicated {
 		s.metrics.CaptureStoredBytes.Add(float64(len(payload)))
 		s.wake()
 	}
-	s.log.Info("capture", "capture_id", res.CaptureID, "page_view_id", meta.PageViewID, "host", key.Host,
-		"extractor", meta.Extractor, "reason", meta.Reason, "raw_bytes", len(html), "dedup", res.Deduplicated)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"capture_id": res.CaptureID, "raw_hash": hex.EncodeToString(res.RawHash), "deduplicated": res.Deduplicated})
+	s.log.Info("capture", "capture_id", meta.CaptureID, "page_view_id", meta.PageViewID, "host", key.Host,
+		"extractor", meta.Extractor, "reason", meta.Reason, "raw_bytes", len(html), "dedup", deduplicated)
+	return map[string]any{
+		"capture_id": meta.CaptureID, "raw_hash": hex.EncodeToString(hash[:]), "deduplicated": deduplicated}, nil
 }
 
-// readCapture pulls the two multipart parts. status is 0 on success,
-// otherwise the HTTP status to answer with.
-func readCapture(r *http.Request) (meta captureMeta, html []byte, status int, msg string) {
+// readCapture pulls the two multipart parts.
+func readCapture(r *http.Request) (meta captureMeta, html []byte, err error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return meta, nil, http.StatusBadRequest, "expected multipart/form-data"
+		return meta, nil, badRequest("expected multipart/form-data")
 	}
 	for {
 		part, err := mr.NextPart()
@@ -101,36 +94,29 @@ func readCapture(r *http.Request) (meta captureMeta, html []byte, status int, ms
 			break
 		}
 		if err != nil {
-			return meta, nil, tooLargeOr(err, http.StatusBadRequest), err.Error()
+			return meta, nil, unreadable(err)
 		}
 		switch part.FormName() {
 		case "meta":
 			if err := json.NewDecoder(io.LimitReader(part, maxMetaBytes)).Decode(&meta); err != nil {
-				return meta, nil, http.StatusBadRequest, "invalid meta: " + err.Error()
+				return meta, nil, badRequest("invalid meta: " + err.Error())
 			}
 		case "html":
 			if html, err = io.ReadAll(part); err != nil {
-				return meta, nil, tooLargeOr(err, http.StatusBadRequest), err.Error()
+				return meta, nil, unreadable(err)
 			}
 		}
 	}
 	if len(html) == 0 {
-		return meta, nil, http.StatusBadRequest, "missing html part"
+		return meta, nil, badRequest("missing html part")
 	}
-	return meta, html, 0, ""
+	return meta, html, nil
 }
 
-func tooLargeOr(err error, fallback int) int {
+func unreadable(err error) error {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return http.StatusRequestEntityTooLarge
+		return refusal{http.StatusRequestEntityTooLarge, err.Error()}
 	}
-	return fallback
-}
-
-func boolLabel(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
+	return badRequest(err.Error())
 }

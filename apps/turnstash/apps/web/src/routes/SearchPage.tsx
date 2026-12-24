@@ -2,14 +2,6 @@ import { SearchQuery } from "@aqt/turnstash-api";
 import { Button } from "@aqt/ui/components/button";
 import { Checkbox } from "@aqt/ui/components/checkbox";
 import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@aqt/ui/components/empty";
-import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -22,6 +14,7 @@ import { ChevronLeftIcon, ChevronRightIcon, SearchIcon, SearchXIcon, XIcon } fro
 import { useRef } from "react";
 
 import { Async } from "../components/Async";
+import { EmptyState } from "../components/EmptyState";
 import { FilterSelect } from "../components/FilterSelect";
 import { Page } from "../components/Page";
 import { SearchResults } from "../components/SearchResults";
@@ -176,66 +169,57 @@ export const SearchPage = () => {
         </div>
       )}
       {!validTerm(term) ? (
-        <Empty className="border border-dashed py-12">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <SearchIcon />
-            </EmptyMedia>
-            <EmptyTitle>{term ? "Check the search text" : "Find a message"}</EmptyTitle>
-            <EmptyDescription>
-              {term
-                ? "Use up to 1,024 characters. Wildcards (*) are unsupported."
-                : "Use quotes for an exact phrase. Try a command, an error or a few words from your prompt."}
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <div className="flex flex-wrap justify-center gap-2">
-              {['"git diff"', '"type error"', "migration"].map((q) => (
-                <Button key={q} variant="outline" size="sm" onClick={() => update({ q })}>
-                  {q}
-                </Button>
-              ))}
-            </div>
-            <Link
-              to="/conversations"
-              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            >
-              Find a conversation by title, branch or ID
-            </Link>
-          </EmptyContent>
-        </Empty>
+        <EmptyState
+          className="py-12"
+          Icon={SearchIcon}
+          title={term ? "Check the search text" : "Find a message"}
+          description={
+            term
+              ? "Use up to 1,024 characters. Wildcards (*) are unsupported."
+              : "Use quotes for an exact phrase. Try a command, an error or a few words from your prompt."
+          }
+        >
+          <div className="flex flex-wrap justify-center gap-2">
+            {['"git diff"', '"type error"', "migration"].map((q) => (
+              <Button key={q} variant="outline" size="sm" onClick={() => update({ q })}>
+                {q}
+              </Button>
+            ))}
+          </div>
+          <Link
+            to="/conversations"
+            className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          >
+            Find a conversation by title, branch or ID
+          </Link>
+        </EmptyState>
       ) : (
         <Async query={results}>
           {({ hits, nextCursor }) =>
             hits.length === 0 ? (
-              <Empty className="border border-dashed">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <SearchXIcon />
-                  </EmptyMedia>
-                  <EmptyTitle>{offset ? "No more matches" : "No messages matched"}</EmptyTitle>
-                  <EmptyDescription>Try fewer words or check your filters.</EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent>
-                  {offset > 0 && (
-                    <Button size="sm" variant="outline" onClick={back}>
-                      Previous page
-                    </Button>
-                  )}
-                  {filtered && (
-                    <Button size="sm" variant="outline" onClick={clear}>
-                      Search all time without filters
-                    </Button>
-                  )}
-                  <Link
-                    to="/conversations"
-                    search={{ q: term }}
-                    className="text-sm underline underline-offset-2"
-                  >
-                    Search titles and branches
-                  </Link>
-                </EmptyContent>
-              </Empty>
+              <EmptyState
+                Icon={SearchXIcon}
+                title={offset ? "No more matches" : "No messages matched"}
+                description="Try fewer words or check your filters."
+              >
+                {offset > 0 && (
+                  <Button size="sm" variant="outline" onClick={back}>
+                    Previous page
+                  </Button>
+                )}
+                {filtered && (
+                  <Button size="sm" variant="outline" onClick={clear}>
+                    Search all time without filters
+                  </Button>
+                )}
+                <Link
+                  to="/conversations"
+                  search={{ q: term }}
+                  className="text-sm underline underline-offset-2"
+                >
+                  Search titles and branches
+                </Link>
+              </EmptyState>
             ) : (
               <div className="flex min-w-0 flex-col gap-3">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">

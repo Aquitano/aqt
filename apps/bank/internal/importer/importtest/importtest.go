@@ -3,13 +3,19 @@
 package importtest
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/blob"
 	"github.com/aquitano/aqt/apps/bank/internal/importer"
+	"github.com/aquitano/aqt/apps/bank/internal/ingest"
+	"github.com/aquitano/aqt/apps/bank/internal/library"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 )
@@ -58,4 +64,80 @@ func MustImport(t *testing.T, target importer.Target, kind, path string, options
 		t.Fatalf("import %s %s: %v", kind, path, err)
 	}
 	return got
+}
+
+// Write puts a file under dir, with the directories its name needs, and returns
+// its path.
+func Write(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Zip writes an export zip under dir and returns its path.
+func Zip(t *testing.T, dir, name string, files map[string]string) string {
+	t.Helper()
+	var raw bytes.Buffer
+	zw := zip.NewWriter(&raw)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return Write(t, dir, name, raw.String())
+}
+
+// Recorder is an Emitter that keeps what a source emits.
+type Recorder struct {
+	Messages []ingest.Message
+	Batch    library.ImportBatch
+	Issues   []ingest.Issue
+}
+
+func (r *Recorder) Message(m ingest.Message) error {
+	r.Messages = append(r.Messages, m)
+	return nil
+}
+
+func (r *Recorder) Library(b library.ImportBatch) error {
+	r.Batch = b
+	return nil
+}
+
+func (r *Recorder) Pages(ingest.Pages) error { return nil }
+func (r *Recorder) Issue(i ingest.Issue)     { r.Issues = append(r.Issues, i) }
+
+// Count is the number of issues of one kind.
+func (r *Recorder) Count(kind ingest.IssueKind) int {
+	n := 0
+	for _, i := range r.Issues {
+		if i.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// Parse runs a source on the file at path and stores nothing.
+func Parse[O any](src ingest.Source[O], path string, opts O) (*Recorder, error) {
+	if n, ok := any(&opts).(ingest.Normalizer); ok {
+		if err := n.Normalize(); err != nil {
+			return nil, err
+		}
+	}
+	out := &Recorder{}
+	return out, src.Parse(context.Background(), ingest.Raw{Name: filepath.Base(path), Path: path}, opts, out)
 }

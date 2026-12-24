@@ -3,7 +3,6 @@ package generic
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/importer"
@@ -13,20 +12,11 @@ import (
 
 var kind = importer.Register(Source{}, "JSON messages")
 
-func writeInput(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "notes.json")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestImportStoresBase64AttachmentsAndUnknownDates(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	target := importtest.On(t, st, kind)
-	path := writeInput(t, `[{"external_id":"note-1","body":"quarterly report","attachments":[
+	path := importtest.Write(t, t.TempDir(), "notes.json", `[{"external_id":"note-1","body":"quarterly report","attachments":[
 		{"filename":"report.pdf","data":"UERG"},
 		{"filename":"sheet.csv","mime_type":"text/csv","data":"YSxiCjEsMgo="}]}]`)
 
@@ -63,7 +53,7 @@ func TestImportRejectsWholeInputWithTrailingData(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	target := importtest.On(t, st, kind)
-	path := writeInput(t, `[{"external_id":"a","body":"first"}] {"external_id":"b","body":"second"}`)
+	path := importtest.Write(t, t.TempDir(), "notes.json", `[{"external_id":"a","body":"first"}] {"external_id":"b","body":"second"}`)
 	got, err := importtest.Import(t, target, "json", path, Options{Source: "notes"})
 	if err == nil {
 		t.Fatal("trailing data was accepted")

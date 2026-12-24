@@ -50,12 +50,7 @@ type contactAddCmd struct {
 	Note string `help:"Free-text note."`
 }
 
-func (c *contactAddCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactAddCmd) Run(ctx context.Context, api *client.Client) error {
 	contact, err := client.Call(ctx, api, server.CreateContact, server.ContactCreateInput{Body: server.ContactCreateInputBody{Name: c.Name, Note: c.Note}})
 	if err != nil {
 		return err
@@ -68,12 +63,7 @@ type contactRmCmd struct {
 	Name string `arg:""`
 }
 
-func (c *contactRmCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactRmCmd) Run(ctx context.Context, api *client.Client) error {
 	if _, err := client.Call(ctx, api, server.DeleteContact, server.ContactInput{Name: c.Name}); err != nil {
 		return contactErr(c.Name, err)
 	}
@@ -86,12 +76,7 @@ type contactSelfCmd struct {
 	Name string `arg:""`
 }
 
-func (c *contactSelfCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactSelfCmd) Run(ctx context.Context, api *client.Client) error {
 	if _, err := client.Call(ctx, api, server.SetSelfContact, server.ContactInput{Name: c.Name}); err != nil {
 		return contactErr(c.Name, err)
 	}
@@ -103,12 +88,7 @@ type contactListCmd struct {
 	JSON bool `help:"JSON output."`
 }
 
-func (c *contactListCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactListCmd) Run(ctx context.Context, api *client.Client) error {
 	contacts, err := client.Call(ctx, api, server.ListContacts, struct{}{})
 	if err != nil {
 		return err
@@ -145,12 +125,7 @@ type contactShowCmd struct {
 	JSON bool   `help:"JSON output."`
 }
 
-func (c *contactShowCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactShowCmd) Run(ctx context.Context, api *client.Client) error {
 	d, err := client.Call(ctx, api, server.GetContact, server.ContactInput{Name: c.Name})
 	if err != nil {
 		return contactErr(c.Name, err)
@@ -196,8 +171,8 @@ type contactAliasAddCmd struct {
 	Aliases []string `arg:"" name:"alias"`
 }
 
-func (c *contactAliasAddCmd) Run(ctx context.Context) error {
-	return eachAlias(ctx, c.Aliases, func(api *client.Client, source, value string) error {
+func (c *contactAliasAddCmd) Run(ctx context.Context, api *client.Client) error {
+	return eachAlias(ctx, api, c.Aliases, func(source, value string) error {
 		a, err := client.Call(ctx, api, server.AddContactAlias, server.AliasAddInput{Name: c.Name, Body: server.AliasAddInputBody{Source: source, Value: value}})
 		if err != nil {
 			return contactErr(c.Name, err)
@@ -212,8 +187,8 @@ type contactAliasRmCmd struct {
 	Aliases []string `arg:"" name:"alias"`
 }
 
-func (c *contactAliasRmCmd) Run(ctx context.Context) error {
-	return eachAlias(ctx, c.Aliases, func(api *client.Client, source, value string) error {
+func (c *contactAliasRmCmd) Run(ctx context.Context, api *client.Client) error {
+	return eachAlias(ctx, api, c.Aliases, func(source, value string) error {
 		if _, err := client.Call(ctx, api, server.RemoveContactAlias, server.AliasRemoveInput{Name: c.Name, Source: source, Value: value}); err != nil {
 			return contactErr(c.Name, err)
 		}
@@ -222,19 +197,14 @@ func (c *contactAliasRmCmd) Run(ctx context.Context) error {
 	})
 }
 
-func eachAlias(ctx context.Context, aliases []string, apply func(api *client.Client, source, value string) error) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func eachAlias(ctx context.Context, api *client.Client, aliases []string, apply func(source, value string) error) error {
 	known, err := knownSources(ctx, api)
 	if err != nil {
 		return err
 	}
 	for _, raw := range aliases {
 		source, value := store.ContactAliasScope(raw, func(s string) bool { return known[s] })
-		if err := apply(api, source, value); err != nil {
+		if err := apply(source, value); err != nil {
 			return err
 		}
 	}
@@ -269,12 +239,7 @@ type contactMessagesCmd struct {
 	JSON   bool        `help:"JSON output."`
 }
 
-func (c *contactMessagesCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactMessagesCmd) Run(ctx context.Context, api *client.Client) error {
 	msgs, err := client.Call(ctx, api, server.ListContactMessages, server.ContactMessagesInput{Name: c.Name, Source: c.Source,
 		Since: c.Since, Until: c.Until, Before: c.Before, Page: pageOf(c.Limit, c.Offset)})
 	if err != nil {
@@ -306,12 +271,7 @@ type contactSuggestCmd struct {
 	JSON  bool `help:"JSON output."`
 }
 
-func (c *contactSuggestCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *contactSuggestCmd) Run(ctx context.Context, api *client.Client) error {
 	out, err := client.Call(ctx, api, server.SuggestContacts, server.ContactSuggestInput{PageSize: httpapi.PageSize{Limit: c.Limit}})
 	if err != nil {
 		return err
@@ -350,23 +310,18 @@ type contactImportCmd struct {
 	JSON bool   `help:"JSON output."`
 }
 
-func (c *contactImportCmd) Run(ctx context.Context) error {
+func (c *contactImportCmd) Run(ctx context.Context, api *client.Client) error {
 	input, err := readInput(c.File)
 	if err != nil {
 		return err
 	}
-	entries, err := decodeJSONEntries[contactEntry](input)
+	entries, err := decodeContacts(input)
 	if err != nil {
 		return fmt.Errorf("%s: %w", c.File, err)
 	}
 	if len(entries) == 0 {
 		return fmt.Errorf("%s holds no contacts", c.File)
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	known, err := knownSources(ctx, api)
 	if err != nil {
 		return err
@@ -410,29 +365,22 @@ func (c *contactImportCmd) Run(ctx context.Context) error {
 	return nil
 }
 
-// decodeJSONEntries reads a JSON array or a stream of newline-delimited
-// objects, the same two shapes `bank import json` accepts.
-func decodeJSONEntries[T any](input []byte) ([]T, error) {
-	dec := json.NewDecoder(bytes.NewReader(input))
-	tok, err := dec.Token()
-	if errors.Is(err, io.EOF) {
-		return nil, nil
+// decodeContacts reads a JSON array or a stream of newline-delimited objects,
+// the same two shapes `bank import json` accepts.
+func decodeContacts(input []byte) ([]contactEntry, error) {
+	var entries []contactEntry
+	if bytes.HasPrefix(bytes.TrimSpace(input), []byte("[")) {
+		err := json.Unmarshal(input, &entries)
+		return entries, err
 	}
-	if err != nil {
-		return nil, err
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '[' {
-		dec = json.NewDecoder(bytes.NewReader(input)) // not an array: a stream of objects
-	}
-	var out []T
-	for dec.More() {
-		var v T
-		if err := dec.Decode(&v); err != nil {
+	for dec := json.NewDecoder(bytes.NewReader(input)); dec.More(); {
+		var e contactEntry
+		if err := dec.Decode(&e); err != nil {
 			return nil, err
 		}
-		out = append(out, v)
+		entries = append(entries, e)
 	}
-	return out, nil
+	return entries, nil
 }
 
 // contactErr turns the store's not-found sentinel into a message that names

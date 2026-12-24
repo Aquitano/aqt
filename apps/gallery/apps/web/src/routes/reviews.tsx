@@ -1,51 +1,27 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
-import {
-  ArchiveControls,
-  type ArchiveFilterId,
-  type ArchiveSort,
-} from "@/components/gallery/archive-controls";
+import { ArchiveControls, type ArchiveFilters } from "@/components/gallery/archive-controls";
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
 import { WallEmptyState } from "@/components/gallery/masonry-wall";
-import type { ArtworkType } from "@/components/gallery/types";
-import { getUser } from "@/functions/get-user";
+import { SectionLabel } from "@/components/gallery/section-label";
+import { requireUser } from "@/functions/require-user";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useTRPC } from "@/utils/trpc";
 
 export const Route = createFileRoute("/reviews")({
   component: RouteComponent,
-  beforeLoad: async () => {
-    const session = await getUser();
-    return { session };
-  },
-  loader: async ({ context }) => {
-    if (!context.session) {
-      throw redirect({ to: "/login" });
-    }
-  },
+  beforeLoad: requireUser,
 });
 
 function RouteComponent() {
   const trpc = useTRPC();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
-  const [sort, setSort] = useState<ArchiveSort>("rating");
-  const [artworkType, setArtworkType] = useState<ArtworkType | "all">("all");
-  const [tagId, setTagId] = useState<ArchiveFilterId>("all");
-  const [artistId, setArtistId] = useState<ArchiveFilterId>("all");
-  // Filter to rated works on the server (ratingMin) instead of fetching the
-  // whole archive and dropping unrated rows in the browser.
+  const [filters, setFilters] = useState<ArchiveFilters>({ sort: "rating" });
   const artworks = useQuery({
-    ...trpc.artworks.list.queryOptions({
-      query: debouncedSearch,
-      sort,
-      ratingMin: 1,
-      artworkType: artworkType === "all" ? undefined : artworkType,
-      tagId: tagId === "all" ? undefined : tagId,
-      artistId: artistId === "all" ? undefined : artistId,
-    }),
+    ...trpc.artworks.list.queryOptions({ ...filters, query: debouncedSearch, ratingMin: 1 }),
     placeholderData: keepPreviousData,
   });
   const reviewed = artworks.data ?? [];
@@ -54,20 +30,10 @@ function RouteComponent() {
     <CosmosShell active="reviews" search={search} onSearch={setSearch}>
       <div className="mx-auto w-full max-w-[1120px] pt-6">
         <div className="mb-6">
-          <p className="text-xs font-medium text-muted-foreground">Seen and scored</p>
+          <SectionLabel>Seen and scored</SectionLabel>
           <h1 className="mt-1 text-3xl font-semibold tracking-[-0.03em]">Reviews</h1>
         </div>
-        <ArchiveControls
-          sort={sort}
-          onSort={setSort}
-          artworkType={artworkType}
-          onArtworkType={setArtworkType}
-          tagId={tagId}
-          onTagId={setTagId}
-          artistId={artistId}
-          onArtistId={setArtistId}
-          count={reviewed.length}
-        />
+        <ArchiveControls filters={filters} onFilters={setFilters} count={reviewed.length} />
         {reviewed.length === 0 ? (
           <WallEmptyState title="No reviews yet.">
             <p>Open an artwork and add a rating or review to build this page.</p>

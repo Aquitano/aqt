@@ -1,14 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// One agent session as a rich card: agent glyph, "project · prompt" title,
-/// status dot, agent/terminal badges, branch + uptime, and a preview of the
-/// latest exchange. Tapping jumps to the hosting terminal tab. Long-idle
-/// sessions render `collapsed`: a single quiet line so a day's worth of
-/// finished sessions doesn't drown the ones still working.
-///
-/// A detached session (window gone, process still running) keeps its row but
-/// loses the tap: there is no tab to land on, so the row offers to quit it.
+/// A detached session (window gone, process still running) offers to quit instead of jumping.
 struct AgentRowView: View {
     let session: AgentSession
     var collapsed = false

@@ -1,8 +1,5 @@
 import Foundation
 
-/// One thing the notch can surface as a live activity / Quick Peek.
-/// The manager keeps an ordered queue; the highest-priority entry renders in the
-/// compact pill, the rest cycle (swipe-down / middle-click).
 package struct Activity: Identifiable, Equatable {
     package let id: UUID
     package var kind: Kind
@@ -43,7 +40,7 @@ package struct Activity: Identifiable, Equatable {
         case lowPowerMode(on: Bool)
         case deviceConnected(name: String, symbol: String, battery: Int?)
         case audioRoute(name: String, symbol: String)
-        case focus(name: String?, isOn: Bool)
+        case focus(isOn: Bool)
         case peek(title: String, message: String, symbol: String, tint: PeekTint)
         /// `pausedRemaining` non-nil freezes the countdown at that value.
         case timer(name: String, endsAt: Date, pausedRemaining: TimeInterval?)
@@ -55,8 +52,7 @@ package struct Activity: Identifiable, Equatable {
         case neutral, accent, warning, success
     }
 
-    /// Singleton channels: publishing on an occupied channel replaces the
-    /// previous entry in place. Kinds without a channel stack.
+    /// Publishing on an occupied channel replaces that entry; kinds without a channel stack.
     package enum Channel: Hashable {
         case nowPlaying, power, lowBattery, lowPowerMode, focus, agents, screenshots
         case device(String)
@@ -78,8 +74,7 @@ package struct Activity: Identifiable, Equatable {
         }
     }
 
-    /// Now Playing owns a dedicated compact presentation (artwork + meter), so
-    /// its bookkeeping entry never appears as a generic pill.
+    /// It has its own compact view, so its entry never appears as a generic pill.
     package var showsInPill: Bool {
         if case .nowPlaying = kind {
             return false
@@ -87,7 +82,6 @@ package struct Activity: Identifiable, Equatable {
         return true
     }
 
-    /// Active session count when this is the aggregate agent entry, else nil.
     package var agentCount: Int? {
         if case let .agent(count, _, _, _) = kind {
             return count

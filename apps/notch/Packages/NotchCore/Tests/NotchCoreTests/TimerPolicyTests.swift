@@ -29,7 +29,6 @@ struct TimerPolicyTests {
             PomodoroPolicy.completionPeek(for: .rest, name: "Break")
                 == PomodoroPolicy.CompletionPeek(title: "Break over", message: "Back to focus")
         )
-        // A plain countdown keeps its user-visible name as the headline.
         #expect(
             PomodoroPolicy.completionPeek(for: nil, name: "Tea")
                 == PomodoroPolicy.CompletionPeek(title: "Tea", message: "Timer finished")

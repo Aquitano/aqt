@@ -31,16 +31,11 @@ func period(s string) (since, until time.Time, err error) {
 	return since, until, fmt.Errorf("%q is not a year, a month (YYYY-MM) or a day (YYYY-MM-DD)", s)
 }
 
-func (c *timelineCmd) Run(ctx context.Context) error {
+func (c *timelineCmd) Run(ctx context.Context, api *client.Client) error {
 	since, until, err := period(c.Period)
 	if err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	result, err := client.Call(ctx, api, server.GetTimeline, server.TimelineInput{Since: since.Format(time.DateOnly), Until: until.Format(time.DateOnly),
 		Group: c.Group, PageSize: httpapi.PageSize{Limit: c.Limit}})
 	if err != nil {

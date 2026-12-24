@@ -69,7 +69,7 @@ func (r *run) toolCopy(ctx context.Context, source string, stamp store.Stamp, ma
 	if err != nil {
 		return nil, "", scratch.WriteError{Err: err}
 	}
-	path, err := w.CopyOpen(ctx, f.File, stamp.Digest, maxBytes)
+	path, err := w.Copy(ctx, f.File, stamp.Digest, maxBytes)
 	if err != nil {
 		r.closeScratch(w)
 		return nil, "", err
@@ -170,7 +170,7 @@ func (a *archiveFiles) sibling(path string) (store.Stamp, error) {
 		return store.Stamp{}, a.failure
 	}
 	rel = "/" + filepath.ToSlash(rel)
-	if a.r.rulesFor(rel).SkipContent(rel) {
+	if a.r.folders.For(rel).SkipContent(rel) {
 		a.failure = fmt.Errorf("archive part is excluded by current rules: %s", rel)
 		return store.Stamp{}, a.failure
 	}

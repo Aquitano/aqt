@@ -2,6 +2,7 @@ import { createHash, type Hash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
 
 import {
+  batchLimits,
   type JsonlSource,
   omitInlineBlobs,
   omitInlineImages,
@@ -14,7 +15,6 @@ import type { PlatformError } from "effect/PlatformError";
 
 import {
   type ExtractionLimits,
-  extractionLimits,
   maxRawBytes,
   RecordTooLarge,
   type SkippedRecord,
@@ -22,7 +22,7 @@ import {
 
 export interface JsonlCheckpoint {
   readonly byteOffset: number;
-  readonly prefixHash?: string;
+  readonly prefixHash?: string | undefined;
 }
 
 export interface JsonlExtraction {
@@ -155,7 +155,7 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
   checkpoint: JsonlCheckpoint,
   compression?: JsonlSource["compression"],
 ) {
-  const offset = yield* Schema.decodeUnknownEffect(Schema.Natural)(checkpoint.byteOffset);
+  const offset = checkpoint.byteOffset;
   const file = yield* compression === "zstd" ? openZstd(absolutePath) : openFile(absolutePath);
   let start = 0;
   let hash = createHash("sha256");
@@ -172,19 +172,20 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       hash = createHash("sha256");
     }
   }
-  const currentCheckpoint = (): JsonlCheckpoint =>
-    start === 0 ? { byteOffset: 0 } : { byteOffset: start, prefixHash: hash.copy().digest("hex") };
+  const page = (rest: Partial<Omit<JsonlExtraction, "checkpoint">>): JsonlExtraction => ({
+    records: [],
+    skipped: [],
+    hasMore: false,
+    ...rest,
+    checkpoint:
+      start === 0
+        ? { byteOffset: 0 }
+        : { byteOffset: start, prefixHash: hash.copy().digest("hex") },
+  });
 
   return Effect.fn("Extract.jsonlPage")(function* (options: Partial<ExtractionLimits> = {}) {
-    const limits = yield* extractionLimits(options);
-    if (file.size === BigInt(start)) {
-      return {
-        records: [],
-        skipped: [],
-        checkpoint: currentCheckpoint(),
-        hasMore: false,
-      } satisfies JsonlExtraction;
-    }
+    const limits = { ...batchLimits, ...options };
+    if (file.size === BigInt(start)) return page({});
     yield* file.seek(start);
     const bytes = yield* readBytes(file, limits.maxBytes + 1, Number(file.size) - start);
     const decoder = new TextDecoder();
@@ -208,57 +209,39 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       // An incomplete oversized line leaves both the checkpoint and its digest unchanged.
       const extended = hash.copy().update(bytes.subarray(0, limits.maxBytes));
       const end = yield* endOfLine(file, start + limits.maxBytes, extended);
-      if (end === null)
-        return {
-          records: [],
-          skipped: [],
-          checkpoint: currentCheckpoint(),
-          hasMore: false,
-        } satisfies JsonlExtraction;
+      if (end === null) return page({});
       const recordKey = RecordKey.make(String(start));
       const payload = yield* fittedLine(file, start, end, limits.maxBytes);
       const bytesRead = end - start;
       start = end;
       hash = extended;
-      return {
-        records: payload === undefined ? [] : [{ streamId, recordKey, payload }],
-        skipped: payload === undefined ? [{ recordKey, bytes: bytesRead }] : [],
-        checkpoint: currentCheckpoint(),
+      return page({
+        ...(payload === undefined
+          ? { skipped: [{ recordKey, bytes: bytesRead }] }
+          : { records: [{ streamId, recordKey, payload }] }),
         hasMore: BigInt(end) < file.size,
-      } satisfies JsonlExtraction;
+      });
     }
     hash.update(bytes.subarray(0, lineStart));
     start += lineStart;
-    return {
+    return page({
       records,
-      skipped: [],
-      checkpoint: currentCheckpoint(),
       hasMore:
         lineStart > 0 &&
         BigInt(start) < file.size &&
         (records.length === limits.maxRecords ||
           bytes.length > limits.maxBytes ||
           BigInt(start - lineStart + bytes.length) < file.size),
-    } satisfies JsonlExtraction;
+    });
   });
 });
-
-export const extractJsonl = Effect.fn("Extract.jsonl")(function* (
-  streamId: StreamId,
-  absolutePath: string,
-  checkpoint: JsonlCheckpoint,
-  options: Partial<ExtractionLimits> = {},
-) {
-  const readPage = yield* openJsonl(streamId, absolutePath, checkpoint);
-  return yield* readPage(options);
-}, Effect.scoped);
 
 export const extractWholeFile = Effect.fn("Extract.wholeFile")(function* (
   streamId: StreamId,
   absolutePath: string,
   options: Partial<ExtractionLimits> = {},
 ) {
-  const limits = yield* extractionLimits(options);
+  const limits = { ...batchLimits, ...options };
   const file = yield* openFile(absolutePath);
   const tooLarge = () => new RecordTooLarge({ path: absolutePath, maxBytes: limits.maxBytes });
   if (file.size > BigInt(maxRawBytes)) return yield* tooLarge();

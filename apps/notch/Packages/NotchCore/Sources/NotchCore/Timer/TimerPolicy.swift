@@ -18,12 +18,7 @@ package enum PomodoroPhase: String, CaseIterable, Identifiable {
     }
 }
 
-/// Pure decisions for the pomodoro cycle: which phase follows which, the dial's
-/// bounds, and the completion peek per phase — kept away from `TimerManager`'s
-/// task/activity plumbing so the transitions are table-testable.
 package enum PomodoroPolicy {
-    /// Dial bounds in minutes: wide enough for deep-work blocks, small enough
-    /// that every minute stays a distinct tick on the dial.
     package static let minuteRange: ClosedRange<Int> = 5 ... 90
 
     package static func defaultMinutes(for phase: PomodoroPhase) -> Int {
@@ -37,8 +32,6 @@ package enum PomodoroPolicy {
         min(max(minutes, minuteRange.lowerBound), minuteRange.upperBound)
     }
 
-    /// Focus and break alternate; a finished phase pre-selects the other one so
-    /// the natural next session is one tap away.
     package static func next(after phase: PomodoroPhase) -> PomodoroPhase {
         switch phase {
         case .focus: .rest

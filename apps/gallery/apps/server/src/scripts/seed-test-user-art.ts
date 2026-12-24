@@ -11,7 +11,7 @@ import { artwork } from "@aqt/gallery-db/schema/gallery";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { mediaStore } from "../media/store";
-import { importMediaFromUrls, uploadErrorResponse } from "../media/upload";
+import { importMediaFromUrls } from "../media/upload";
 
 // Clerk user id to seed for (e.g. "user_2 abc…"). Identities live in Clerk now,
 // so there is no local user table to look up by email.
@@ -55,7 +55,7 @@ const result = await importMediaFromUrls({
 });
 
 if (!result.ok) {
-  throw new Error(`Seed import failed: ${uploadErrorResponse(result.error).body.error}`);
+  throw new Error(`Seed import failed: ${result.error}`);
 }
 
 // Enrich the freshly imported artworks with curated metadata so the 3D

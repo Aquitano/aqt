@@ -1,48 +1,19 @@
-import { env } from "@aqt/gallery-env/web";
 import { Button } from "@aqt/ui/components/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@aqt/ui/components/dialog";
 import { Skeleton } from "@aqt/ui/components/skeleton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { toast } from "sonner";
 
-import { useTRPC } from "@/utils/trpc";
+import { apiImageUrl } from "@/utils/api-image-url";
+import { type RouterOutputs, useTRPC } from "@/utils/trpc";
 
 import { ArtistDialog, type ArtistRow } from "./artist-dialog";
 import { ArtworkEditor, type ArtworkFormValues, type CustomFieldRow } from "./artwork-editor";
-import type { ArtworkType } from "./types";
+import { ConfirmDialog } from "./confirm-dialog";
 
-type ArtworkDetail = {
-  artwork: {
-    title: string;
-    artist: string | null;
-    artistId: string | null;
-    artworkType: string;
-    year: string | null;
-    medium: string | null;
-    dimensions: string | null;
-    seenAt: Date | string | null;
-    rating: number | null;
-    review: string | null;
-    thoughts: string | null;
-    description: string | null;
-    story: string | null;
-    funFacts: string[] | null;
-    sourceUrl: string | null;
-  };
-  customFields: { label: string; value: string }[];
-  tags: { name: string }[];
-};
-
+type ArtworkDetail = NonNullable<RouterOutputs["artworks"]["get"]>;
 type Draft = { form: ArtworkFormValues; customFields: CustomFieldRow[] };
 
 function toDraft(data: ArtworkDetail): Draft {
@@ -52,7 +23,7 @@ function toDraft(data: ArtworkDetail): Draft {
       title: artwork.title,
       artist: artwork.artist ?? "",
       artistId: artwork.artistId ?? "",
-      artworkType: artwork.artworkType as ArtworkType,
+      artworkType: artwork.artworkType,
       year: artwork.year ?? "",
       medium: artwork.medium ?? "",
       dimensions: artwork.dimensions ?? "",
@@ -87,42 +58,69 @@ function fingerprint(draft: Draft) {
 
 export function ArtworkDetailEditor({ artworkId }: { artworkId: string }) {
   const trpc = useTRPC();
+  const detail = useQuery(trpc.artworks.get.queryOptions({ artworkId }));
+
+  if (detail.isLoading) return <EditorSkeleton />;
+  if (!detail.data) {
+    return (
+      <div className="mx-auto max-w-md pt-32 text-center">
+        <h1 className="text-2xl font-semibold tracking-[-0.02em]">
+          This artwork isn't in your archive.
+        </h1>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+          Only the curator who imported a work can open and edit it here. It may belong to someone
+          else, or it has been deleted.
+        </p>
+        <Button
+          className="mt-6"
+          variant="outline"
+          nativeButton={false}
+          render={<Link to="/explore" />}
+        >
+          <ArrowLeft />
+          Back to explore
+        </Button>
+      </div>
+    );
+  }
+  return <LoadedEditor key={artworkId} artworkId={artworkId} detail={detail.data} />;
+}
+
+/** The draft starts from the first load only, so a background refetch can't
+ * overwrite edits in progress. */
+function LoadedEditor({ artworkId, detail }: { artworkId: string; detail: ArtworkDetail }) {
+  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const detail = useQuery(trpc.artworks.get.queryOptions({ artworkId }));
   const artists = useQuery(trpc.artists.list.queryOptions());
   const updateArtwork = useMutation(trpc.artworks.update.mutationOptions());
   const setCustomFields = useMutation(trpc.artworks.setCustomFields.mutationOptions());
   const setTags = useMutation(trpc.tags.setArtworkTags.mutationOptions());
   const deleteArtwork = useMutation(trpc.artworks.delete.mutationOptions());
 
-  // Seeded once per artwork: re-seeding on every `detail.data` change would
-  // let a background refetch overwrite in-progress edits.
-  const [draft, setDraft] = useState<(Draft & { forId: string }) | null>(null);
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useState(() => toDraft(detail));
+  const [draft, setDraft] = useState(saved);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [artistDialog, setArtistDialog] = useState<{
-    open: boolean;
-    artist: ArtistRow | null;
-  }>({ open: false, artist: null });
+  const [artistDialog, setArtistDialog] = useState<{ open: boolean; artist: ArtistRow | null }>({
+    open: false,
+    artist: null,
+  });
 
-  const hydrate = (data: ArtworkDetail) => {
-    const next = toDraft(data);
-    setDraft({ ...next, forId: artworkId });
-    setSaved(fingerprint(next));
-  };
-
-  useEffect(() => {
-    if (detail.data && draft?.forId !== artworkId) hydrate(detail.data);
-  }, [detail.data, artworkId, draft?.forId, hydrate]);
-
-  const dirty = draft !== null && fingerprint(draft) !== saved;
+  const dirty = fingerprint(draft) !== fingerprint(saved);
   const saving = updateArtwork.isPending || setCustomFields.isPending || setTags.isPending;
+  const patchForm = (patch: Partial<ArtworkFormValues>) =>
+    setDraft((prev) => ({ ...prev, form: { ...prev.form, ...patch } }));
+
+  const discard = () => {
+    const current = toDraft(detail);
+    setSaved(current);
+    setDraft(current);
+  };
 
   const save = async () => {
     // Ignore re-entrant calls so two save sequences can't interleave the
     // delete-then-insert tag/field writes.
-    if (!draft || saving) return;
+    if (saving) return;
     const { form, customFields } = draft;
     try {
       await updateArtwork.mutateAsync({
@@ -161,7 +159,7 @@ export function ArtworkDetailEditor({ artworkId }: { artworkId: string }) {
       toast.error(error instanceof Error ? error.message : "Couldn't save");
       return;
     }
-    setSaved(fingerprint(draft));
+    setSaved(draft);
     await Promise.all([
       queryClient.invalidateQueries(trpc.artworks.pathFilter()),
       queryClient.invalidateQueries(trpc.tags.pathFilter()),
@@ -170,24 +168,22 @@ export function ArtworkDetailEditor({ artworkId }: { artworkId: string }) {
     toast.success("Artwork saved");
   };
 
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+      event.preventDefault();
+      void save();
+    }
+  });
   useEffect(() => {
     if (!dirty) return;
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-        event.preventDefault();
-        void save();
-      }
-    };
-    const onLeave = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
+    const onLeave = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("beforeunload", onLeave);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("beforeunload", onLeave);
     };
-  });
+  }, [dirty]);
 
   const remove = async () => {
     await deleteArtwork.mutateAsync({ artworkId });
@@ -200,105 +196,49 @@ export function ArtworkDetailEditor({ artworkId }: { artworkId: string }) {
     await navigate({ to: "/explore" });
   };
 
-  if (detail.isLoading || (detail.data && !draft)) {
-    return <EditorSkeleton />;
-  }
-
-  if (!detail.data || !draft) {
-    return (
-      <div className="mx-auto max-w-md pt-32 text-center">
-        <h1 className="text-2xl font-semibold tracking-[-0.02em]">
-          This artwork isn't in your archive.
-        </h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
-          Only the curator who imported a work can open and edit it here. It may belong to someone
-          else, or it has been deleted.
-        </p>
-        <Button
-          className="mt-6"
-          variant="outline"
-          nativeButton={false}
-          render={<Link to="/explore" />}
-        >
-          <ArrowLeft />
-          Back to explore
-        </Button>
-      </div>
-    );
-  }
-
-  const image = detail.data.image;
-  const asset = detail.data.mediaAssets[0];
+  const imageUrl = apiImageUrl(detail.image?.originalUrl);
+  const asset = detail.mediaAssets[0];
 
   return (
     <>
       <ArtworkEditor
         image={
-          image
+          imageUrl
             ? {
-                url: `${env.VITE_SERVER_URL}${image.originalUrl}`,
-                width: asset?.width ?? detail.data.artwork.imageWidth,
-                height: asset?.height ?? detail.data.artwork.imageHeight,
+                url: imageUrl,
+                width: asset?.width ?? detail.artwork.imageWidth,
+                height: asset?.height ?? detail.artwork.imageHeight,
               }
             : null
         }
         form={draft.form}
-        onFormChange={(patch) =>
-          setDraft((prev) => (prev ? { ...prev, form: { ...prev.form, ...patch } } : prev))
-        }
+        onFormChange={patchForm}
         customFields={draft.customFields}
-        onCustomFieldsChange={(customFields) =>
-          setDraft((prev) => (prev ? { ...prev, customFields } : prev))
-        }
+        onCustomFieldsChange={(customFields) => setDraft((prev) => ({ ...prev, customFields }))}
         artists={artists.data ?? []}
         onEditArtist={(artist) => setArtistDialog({ open: true, artist })}
         dirty={dirty}
         saving={saving}
         onSave={() => void save()}
-        onDiscard={() => detail.data && hydrate(detail.data)}
+        onDiscard={discard}
         onDelete={() => setConfirmDelete(true)}
       />
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete this artwork?</DialogTitle>
-            <DialogDescription>
-              “{draft.form.title || "Untitled artwork"}” will be permanently removed from your
-              archive and any galleries it hangs in. This can't be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => setConfirmDelete(false)}
-              disabled={deleteArtwork.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => void remove()}
-              disabled={deleteArtwork.isPending}
-            >
-              Delete artwork
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="Delete this artwork?"
+        description={`“${draft.form.title || "Untitled artwork"}” will be permanently removed from your archive and any galleries it hangs in. This can't be undone.`}
+        confirmLabel="Delete artwork"
+        pending={deleteArtwork.isPending}
+        onConfirm={() => void remove()}
+      />
       <ArtistDialog
-        open={artistDialog.open}
+        {...artistDialog}
         onOpenChange={(open) => setArtistDialog((prev) => ({ ...prev, open }))}
-        artist={artistDialog.artist}
-        onCreated={(id) =>
-          setDraft((prev) => (prev ? { ...prev, form: { ...prev.form, artistId: id } } : prev))
-        }
-        onDeleted={(id) =>
-          setDraft((prev) =>
-            prev && prev.form.artistId === id
-              ? { ...prev, form: { ...prev.form, artistId: "" } }
-              : prev,
-          )
-        }
+        onCreated={(artistId) => patchForm({ artistId })}
+        onDeleted={(id) => {
+          if (draft.form.artistId === id) patchForm({ artistId: "" });
+        }}
       />
     </>
   );

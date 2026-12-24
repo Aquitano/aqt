@@ -16,10 +16,6 @@ const REQUEST_TIMEOUT_MS = 15_000;
 // on; "out" means an issuer is configured and there is no usable token.
 export type AuthState = "off" | "in" | "out";
 
-export function redirectUri(): string {
-  return browser.identity.getRedirectURL();
-}
-
 type Client = { issuer: string; clientId: string };
 
 function configured(settings: Settings): Client | undefined {
@@ -69,7 +65,7 @@ export async function signIn(): Promise<Result<undefined>> {
     }
     const codeVerifier = oauth.generateRandomCodeVerifier();
     const state = oauth.generateRandomState();
-    const redirect = redirectUri();
+    const redirect = browser.identity.getRedirectURL();
     const authorize = new URL(as.authorization_endpoint);
     authorize.search = new URLSearchParams({
       client_id: client.clientId,
@@ -109,10 +105,6 @@ export async function signIn(): Promise<Result<undefined>> {
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
-}
-
-export async function signOut(): Promise<void> {
-  await authTokensStore.remove();
 }
 
 // refresh trades the stored refresh token for a new access token. Only a

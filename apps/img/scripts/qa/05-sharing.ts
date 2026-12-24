@@ -2,38 +2,21 @@
 import {
   BASE,
   check,
-  clickUntil,
-  createAlbum,
-  desktop,
-  launch,
-  makeJpeg,
+  enterEdit,
+  openAlbum,
   probe,
   shot,
   signIn,
   summary,
   turnedIndex,
+  uploadPhotos,
 } from "./lib";
 
-const browser = await launch();
-const ctx = await desktop(browser);
-const page = await ctx.newPage();
-const p = probe(page);
-
-await signIn(page, "qa_share");
-const id = await createAlbum(page, `Album ${Date.now().toString(36)}`);
-const left = page.locator('[data-editable-page="left"]');
-await clickUntil(page.getByRole("button", { name: /^edit$/i }), left);
+const { browser, page, p, id } = await openAlbum("qa_share", "Album");
+const left = await enterEdit(page);
 
 // A photo so the share view has something to show and an id to probe.
-await page.getByRole("button", { name: /add photo/i }).click();
-const input = page.getByTestId("photo-input");
-await input.waitFor({ state: "attached" });
-await input.setInputFiles({
-  name: "s.jpg",
-  mimeType: "image/jpeg",
-  buffer: await makeJpeg(page, 1200, 900, 60),
-});
-await page.getByTestId("library-photo").first().waitFor({ timeout: 40_000 });
+await uploadPhotos(page, [1200, 900, 60]);
 await page.getByTestId("library-photo").first().click();
 await left.locator("[data-element]").first().waitFor({ timeout: 10_000 });
 const photoId = await page.evaluate(() =>
@@ -49,7 +32,6 @@ await page
   .click();
 await page.waitForTimeout(500);
 
-// --- enable sharing ---
 await page.getByRole("button", { name: "Share", exact: true }).click();
 await page.getByRole("switch").click();
 await page.getByTestId("share-url").waitFor({ timeout: 15_000 });
@@ -77,7 +59,6 @@ check(
   refusedToast.replace(/\n/g, " ").slice(0, 90),
 );
 
-// --- signed-out visitor ---
 const guest = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const view = await guest.newPage();
 const gp = probe(view);
@@ -99,12 +80,11 @@ const affordances = await view.evaluate(() => ({
     .filter(Boolean),
 }));
 const editish = affordances.labels.filter((l) =>
-  /edit|add photo|add text|delete|share|insert spread|pages|undo|redo/i.test(String(l)),
+  /edit|add photo|add text|delete|share|insert spread|pages|undo|redo/i.test(l),
 );
 check(editish.length === 0, "the share view exposes no edit affordances", JSON.stringify(editish));
 await shot(view, "41-shared");
 
-// --- the photo API from a signed-out context ---
 const api = await view.evaluate(async (pid) => {
   const get = await fetch(`/api/photos/${pid}`);
   const put = await fetch(`/api/photos/${pid}`, { method: "PUT", body: "x" });
@@ -113,7 +93,6 @@ const api = await view.evaluate(async (pid) => {
 check(api.get === 200, "GET /api/photos/:id works signed out for a shared album", `${api.get}`);
 check(api.put === 401, "PUT /api/photos/:id is 401 signed out", `${api.put}`);
 
-// --- unknown slug ---
 const missing = await view.goto(`${BASE}/s/doesnotexist`);
 await view.waitForTimeout(800);
 const missingBody = await view.evaluate(() => document.body.innerText.slice(0, 120));
@@ -129,7 +108,6 @@ check(
 );
 await shot(view, "42-unknown-slug");
 
-// --- disable sharing, then reload the link ---
 await page.getByRole("switch").click();
 await page.waitForTimeout(2000);
 const revoked = await view.goto(url);
@@ -143,7 +121,6 @@ check(
 );
 await shot(view, "43-revoked");
 
-// The photo behind a revoked link is still readable.
 const afterRevoke = await view.evaluate(
   async (pid) => (await fetch(`/api/photos/${pid}`)).status,
   photoId,
@@ -154,7 +131,6 @@ check(
   `GET ${afterRevoke}`,
 );
 
-// --- another user's album ---
 const other = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const op = await other.newPage();
 const opp = probe(op);

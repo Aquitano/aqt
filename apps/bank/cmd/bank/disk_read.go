@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aquitano/aqt/apps/bank/internal/client"
+	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/unpack"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/view"
@@ -31,22 +33,8 @@ func printHits(hits []view.Place) error {
 		if h.Kind != "file" {
 			size = h.Kind
 		}
-		var notes []string
-		if !h.Online {
-			notes = append(notes, "offline")
-		}
-		if h.Missing {
-			notes = append(notes, "missing")
-		}
-		if h.Version == store.VersionPrevious {
-			notes = append(notes, "previous version")
-		}
-		note := ""
-		if len(notes) > 0 {
-			note = "  (" + strings.Join(notes, ", ") + ")"
-		}
 		// Text after the last tab is not a column, so the path stays left-aligned.
-		fmt.Fprintf(tw, "%d\t%s\t%s\t  %s%s\n", h.ID, size, shortDate(h.Modified), h.Display, note)
+		fmt.Fprintf(tw, "%d\t%s\t%s\t  %s%s\n", h.ID, size, shortDate(h.Modified), h.Display, placeNotes(h, nil))
 	}
 	return tw.Flush()
 }
@@ -64,12 +52,7 @@ type diskSearchCmd struct {
 	JSON       bool   `help:"Print JSON."`
 }
 
-func (cmd *diskSearchCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *diskSearchCmd) Run(ctx context.Context, bank *client.Client) error {
 	vols, err := knownVolumes(ctx, bank)
 	if err != nil {
 		return err
@@ -121,26 +104,21 @@ func (cmd *diskSearchCmd) Run(ctx context.Context, connect connector) error {
 
 func printTexts(docs []view.TextMatch) {
 	for _, d := range docs {
-		var notes []string
-		if !d.Online {
-			notes = append(notes, "offline")
-		}
-		if d.Shown.Missing {
-			notes = append(notes, "missing")
-		}
-		notes = append(notes, placeNotes(d.Places, d.Shown)...)
-		note := ""
-		if len(notes) > 0 {
-			note = "  (" + strings.Join(notes, ", ") + ")"
-		}
-		fmt.Printf("%10s  %s  %s%s\n    %s\n", humanSize(d.Shown.Size), shortDate(d.Shown.Modified), d.Display, note, d.Snippet)
+		fmt.Printf("%10s  %s  %s%s\n    %s\n", humanSize(d.Shown.Size), shortDate(d.Shown.Modified), d.Display, placeNotes(d.Shown, d.Places), d.Snippet)
 	}
 }
 
-// placeNotes marks a shown place that held the content only before, and
-// counts the other places that hold it now or held it before.
-func placeNotes(places []view.Place, shown view.Place) []string {
+// placeNotes says in brackets what a shown place's path does not, and counts
+// the other places that hold the content now or held it before.
+func placeNotes(shown view.Place, places []view.Place, extra ...string) string {
 	var notes []string
+	if !shown.Online {
+		notes = append(notes, "offline")
+	}
+	if shown.Missing {
+		notes = append(notes, "missing")
+	}
+	notes = append(notes, extra...)
 	if shown.Version == store.VersionPrevious {
 		notes = append(notes, "previous version")
 	}
@@ -160,7 +138,10 @@ func placeNotes(places []view.Place, shown view.Place) []string {
 	if previous > 0 {
 		notes = append(notes, fmt.Sprintf("%d held before", previous))
 	}
-	return notes
+	if len(notes) == 0 {
+		return ""
+	}
+	return "  (" + strings.Join(notes, ", ") + ")"
 }
 
 func printMembers(members []view.MemberMatch) error {
@@ -170,22 +151,11 @@ func printMembers(members []view.MemberMatch) error {
 		if m.Kind != "file" {
 			size = m.Kind
 		}
-		var notes []string
-		if !m.Online {
-			notes = append(notes, "offline")
-		}
-		if m.Shown.Missing {
-			notes = append(notes, "missing")
-		}
+		var encrypted []string
 		if m.Encrypted {
-			notes = append(notes, "encrypted")
+			encrypted = []string{"encrypted"}
 		}
-		notes = append(notes, placeNotes(m.Archive, m.Shown)...)
-		note := ""
-		if len(notes) > 0 {
-			note = "  (" + strings.Join(notes, ", ") + ")"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t  %s%s\n", size, shortDate(m.Modified), m.Display, note)
+		fmt.Fprintf(tw, "%s\t%s\t  %s%s\n", size, shortDate(m.Modified), m.Display, placeNotes(m.Shown, m.Archive, encrypted...))
 	}
 	return tw.Flush()
 }
@@ -220,12 +190,7 @@ type entryCmd struct {
 	JSON bool  `help:"Print JSON."`
 }
 
-func (cmd *entryCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *entryCmd) Run(ctx context.Context, bank *client.Client) error {
 	vols, err := knownVolumes(ctx, bank)
 	if err != nil {
 		return err
@@ -329,12 +294,7 @@ type volumesCmd struct {
 	JSON bool `help:"Print JSON."`
 }
 
-func (cmd *volumesCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *volumesCmd) Run(ctx context.Context, bank *client.Client) error {
 	vols, err := client.Call(ctx, bank, server.ListDiskVolumes, struct{}{})
 	if err != nil {
 		return err
@@ -367,16 +327,11 @@ type dupesCmd struct {
 	JSON       bool   `help:"Print JSON."`
 }
 
-func (cmd *dupesCmd) Run(ctx context.Context, connect connector) error {
+func (cmd *dupesCmd) Run(ctx context.Context, bank *client.Client) error {
 	floor, err := parseSize(cmd.MinSize)
 	if err != nil {
 		return err
 	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	found, err := client.Call(ctx, bank, server.ListDiskDupes, server.DupesInput{MinSize: floor, SameVolume: cmd.SameVolume,
 		PageSize: httpapi.PageSize{Limit: cmd.Limit}})
 	if err != nil {
@@ -413,12 +368,7 @@ type skipsCmd struct {
 	JSON   bool   `help:"Print JSON."`
 }
 
-func (cmd *skipsCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *skipsCmd) Run(ctx context.Context, bank *client.Client) error {
 	scan := cmd.Scan
 	if scan == 0 {
 		newest, err := client.Call(ctx, bank, server.ListDiskScans, server.ScansInput{Volume: cmd.Volume, PageSize: httpapi.PageSize{Limit: 1}})
@@ -465,11 +415,6 @@ func (cmd *skipsCmd) Run(ctx context.Context, connect connector) error {
 	return tw.Flush()
 }
 
-// Stats is the catalogue in numbers.
-func diskStats(ctx context.Context, bank *client.Client) (view.Stats, error) {
-	return client.Call(ctx, bank, server.GetDiskStats, struct{}{})
-}
-
 func printDiskStats(st view.Stats) {
 	t := st.Totals
 	fmt.Printf("%s volumes, %s entries, %s files, %s\n", count(t.Volumes), count(t.Entries), count(t.Files), humanSize(t.Bytes))
@@ -493,7 +438,7 @@ func printDiskStats(st view.Stats) {
 	fmt.Printf("%s documents%s, %s characters of text\n", count(read), breakdown, count(t.TextChars))
 }
 
-// Content is one content with its places on disks, spelled for this machine.
+// diskContent is one content with its places on disks, spelled for this machine.
 func diskContent(ctx context.Context, bank *client.Client, cited ref.Content) (view.Content, error) {
 	c, err := client.Call(ctx, bank, server.GetDiskContent, server.RefInput{Ref: cited})
 	if err != nil {
@@ -503,7 +448,7 @@ func diskContent(ctx context.Context, bank *client.Client, cited ref.Content) (v
 	return c.Localized(view.OnlineRoots(vols)), err
 }
 
-// PrintPlaces lists a content's places on disks, current ones first.
+// printDiskPlaces lists a content's places on disks, current ones first.
 func printDiskPlaces(c view.Content) error {
 	places := c.Occurrences
 	previous := slices.IndexFunc(places, func(h view.Place) bool { return h.Version == store.VersionPrevious })
@@ -515,17 +460,6 @@ func printDiskPlaces(c view.Content) error {
 	}
 	fmt.Println("  held before:")
 	return printHits(places[previous:])
-}
-
-// Text is the whole text read from a content, by a scan, a text job or a
-// person.
-func diskText(ctx context.Context, bank *client.Client, cited ref.Content) (store.TextDetail, error) {
-	return client.Call(ctx, bank, server.GetDiskContentText, server.TextInput{RefInput: server.RefInput{Ref: cited}, Length: extract.MaxChars})
-}
-
-// Metadata is a content's embedded tags.
-func diskMetadata(ctx context.Context, bank *client.Client, cited ref.Content) (store.MetadataDetail, error) {
-	return client.Call(ctx, bank, server.GetDiskContentMetadata, server.RefInput{Ref: cited})
 }
 
 func printDiskMetadata(d store.MetadataDetail) error {
@@ -611,18 +545,30 @@ func (cmd *configCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+func inspectFolder(cfg config.Config, volumeID string, mounted disk.Volume, rel []string) (config.Rules, []string, error) {
+	rules := cfg.Rules(volumeID, mounted.Label)
+	folders := config.NewFolders(mounted.Root, rules)
+	dir := mounted.Root
+	for i := 0; i <= len(rel); i++ {
+		if i > 0 {
+			dir = filepath.Join(dir, rel[i-1])
+		}
+		var err error
+		rules, err = folders.Load("/"+strings.Join(rel[:i], "/"), dir, nil)
+		if err != nil {
+			return rules, nil, err
+		}
+	}
+	return rules, folders.Files, nil
+}
+
 type scansCmd struct {
 	Volume string `help:"Volume label or ID."`
 	Limit  int    `default:"${limit}" help:"Maximum scans, 1-${max_limit}."`
 	JSON   bool   `help:"Print JSON."`
 }
 
-func (cmd *scansCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *scansCmd) Run(ctx context.Context, bank *client.Client) error {
 	scans, err := client.Call(ctx, bank, server.ListDiskScans, server.ScansInput{Volume: cmd.Volume, PageSize: httpapi.PageSize{Limit: cmd.Limit}})
 	if err != nil {
 		return err

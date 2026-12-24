@@ -106,7 +106,11 @@ run = "bun run dev"
 depends = ["shared:ts", "img:ts"]
 
 [tasks."img:ts"]
-run = ["bunx --no-install vp check apps/img", "bun run --filter \"@aqt/img*\" typecheck"]
+run = [
+  "bunx --no-install vp check apps/img",
+  "bun run --filter \"@aqt/img*\" typecheck",
+  "bun run --cwd apps/img test",
+]
 
 [tasks."img:dev"]
 dir = "apps/img"

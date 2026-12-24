@@ -49,29 +49,18 @@ func registerDiskAPI(api huma.API, st *store.Store, sessions *session.Manager) {
 	s.registerScans(api)
 }
 
-type body[T any] = httpapi.Body[T]
-
-func diskReply[T any](v T, err error) (*body[T], error) {
-	if err != nil {
-		return nil, diskFailure(err)
-	}
-	return &body[T]{Body: v}, nil
-}
-
-type operation = httpapi.Operation
-
-func diskReadOp(o operation) operation {
+func diskReadOp(o httpapi.Operation) httpapi.Operation {
 	o.Tag = diskTag
 	return o
 }
 
-func diskWriteOp(o operation) operation {
+func diskWriteOp(o httpapi.Operation) httpapi.Operation {
 	o.Tag, o.Writes = diskTag, true
 	return o
 }
 
 var (
-	SearchDisks = httpapi.Op[DiskSearchInput, view.SearchResult]{Operation: diskReadOp(operation{ID: "searchDisks", Method: http.MethodGet, Path: "/v1/disk/search",
+	SearchDisks = httpapi.Op[DiskSearchInput, view.SearchResult]{Operation: diskReadOp(httpapi.Operation{ID: "searchDisks", Method: http.MethodGet, Path: "/v1/disk/search",
 		Summary: "Find files on disks by name, path, text, tags or OCR, with filters by volume, folder and type",
 		Description: "The combined search also finds files on disks; this one adds filters it does not have: volume, " +
 			"under, ext, kind and current, and it lists what the filters select when q is empty. Each index ranks " +
@@ -81,26 +70,26 @@ var (
 		Errors: []httpapi.Kind{errDiskNotFound},
 		Tool:   true})}
 
-	GetDiskStats = httpapi.Op[struct{}, view.Stats]{Operation: diskReadOp(operation{ID: "getDiskStats", Method: http.MethodGet, Path: "/v1/disk/stats",
+	GetDiskStats = httpapi.Op[struct{}, view.Stats]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskStats", Method: http.MethodGet, Path: "/v1/disk/stats",
 		Summary: "Count volumes, files, contents, documents and enrichment results"})}
 
-	ListDiskDupes = httpapi.Op[DupesInput, view.DupeReport]{Operation: diskReadOp(operation{ID: "listDiskDupes", Method: http.MethodGet, Path: "/v1/disk/dupes",
+	ListDiskDupes = httpapi.Op[DupesInput, view.DupeReport]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskDupes", Method: http.MethodGet, Path: "/v1/disk/dupes",
 		Summary:     "List contents stored more than once, largest waste first",
 		Description: "Copies on two backup disks are usually intended; same_volume=true counts only copies that share a volume."})}
 
-	GetDiskRedundancy = httpapi.Op[RedundancyInput, store.RedundancyReport]{Operation: diskReadOp(operation{ID: "getDiskRedundancy", Method: http.MethodGet, Path: "/v1/disk/redundancy",
+	GetDiskRedundancy = httpapi.Op[RedundancyInput, store.RedundancyReport]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskRedundancy", Method: http.MethodGet, Path: "/v1/disk/redundancy",
 		Summary: "Report content recorded on fewer than two volumes",
 		Description: "What would be lost with one disk: contents with a single recorded volume, and unhashed files " +
 			"whose content is unknown. Filter by volume, and by a volume-relative folder with under.",
 		Errors: []httpapi.Kind{errDiskNotFound}})}
 
-	GetDiskContent = httpapi.Op[RefInput, view.Content]{Operation: diskReadOp(operation{ID: "getDiskContent", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}",
+	GetDiskContent = httpapi.Op[RefInput, view.Content]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskContent", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}",
 		Summary:     "Show one content and every place on disks it lives or lived",
 		Description: "Occurrences list current places first, then places that held this content before their bytes changed.",
 		Errors:      []httpapi.Kind{errDiskNotFound, AmbiguousRef},
 		Tool:        true})}
 
-	GetDiskContentText = httpapi.Op[TextInput, store.TextDetail]{Operation: diskReadOp(operation{ID: "getDiskContentText", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/text",
+	GetDiskContentText = httpapi.Op[TextInput, store.TextDetail]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskContentText", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/text",
 		Summary: "Read the text extracted from a content",
 		Description: "Text belongs to the content, whether a disk scan, an attachment's text job or a person wrote it. " +
 			"Up to the first 4 MiB is stored, and status says whether it was cut. The answer holds length " +
@@ -108,93 +97,93 @@ var (
 		Errors: []httpapi.Kind{errDiskNotFound, AmbiguousRef},
 		Tool:   true})}
 
-	GetDiskContentMetadata = httpapi.Op[RefInput, store.MetadataDetail]{Operation: diskReadOp(operation{ID: "getDiskContentMetadata", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/metadata",
+	GetDiskContentMetadata = httpapi.Op[RefInput, store.MetadataDetail]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskContentMetadata", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/metadata",
 		Summary: "Read embedded image, document, audio and video tags",
 		Errors:  []httpapi.Kind{errDiskNotFound, AmbiguousRef},
 		Tool:    true})}
 
-	ListDiskContentAnalyses = httpapi.Op[RefInput, []store.Analysis]{Operation: diskReadOp(operation{ID: "listDiskContentAnalyses", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/analyses",
+	ListDiskContentAnalyses = httpapi.Op[RefInput, []store.Analysis]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskContentAnalyses", Method: http.MethodGet, Path: "/v1/disk/contents/{ref}/analyses",
 		Summary: "List OCR and image descriptions, one per task, provider, model and prompt version",
 		Errors:  []httpapi.Kind{errDiskNotFound, AmbiguousRef}})}
 
-	GetDiskCopies = httpapi.Op[CopiesInput, store.Retrieval]{Operation: diskReadOp(operation{ID: "getDiskCopies", Method: http.MethodGet, Path: "/v1/disk/copies",
+	GetDiskCopies = httpapi.Op[CopiesInput, store.Retrieval]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskCopies", Method: http.MethodGet, Path: "/v1/disk/copies",
 		Summary: "List the hashed files that hold a content, to copy one from a disk",
 		Description: "Name the content by ref, or by an entry that holds it; that entry is listed first. The machine " +
 			"the disks attach to reads one of these places and checks it against blake3.",
 		Errors: []httpapi.Kind{errDiskNotFound, AmbiguousRef}})}
 
-	GetDiskEntry = httpapi.Op[IDInput, DiskEntry]{Operation: diskReadOp(operation{ID: "getDiskEntry", Method: http.MethodGet, Path: "/v1/disk/entries/{id}",
+	GetDiskEntry = httpapi.Op[IDInput, DiskEntry]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskEntry", Method: http.MethodGet, Path: "/v1/disk/entries/{id}",
 		Summary:     "Show one entry: its file, folder or link, its versions and its other copies",
 		Description: "Versions list every content the entry held, newest first, with the scans that saw each one arrive and change.",
 		Errors:      []httpapi.Kind{errDiskNotFound},
 		Tool:        true})}
 
-	ListDiskVolumes = httpapi.Op[struct{}, []store.VolumeSummary]{Operation: diskReadOp(operation{ID: "listDiskVolumes", Method: http.MethodGet, Path: "/v1/disk/volumes",
+	ListDiskVolumes = httpapi.Op[struct{}, []store.VolumeSummary]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskVolumes", Method: http.MethodGet, Path: "/v1/disk/volumes",
 		Summary:     "List known volumes, their totals and last scans",
 		Description: "Each volume carries the fingerprint its disk is recognised by, so the machine the disks attach to can tell which are mounted.",
 		Tool:        true})}
 
-	ListDiskVolumeFiles = httpapi.Op[VolumeFilesInput, []store.VerifyFile]{Operation: diskReadOp(operation{ID: "listDiskVolumeFiles", Method: http.MethodGet, Path: "/v1/disk/volumes/{id}/files",
+	ListDiskVolumeFiles = httpapi.Op[VolumeFilesInput, []store.VerifyFile]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskVolumeFiles", Method: http.MethodGet, Path: "/v1/disk/volumes/{id}/files",
 		Summary: "List the files and links below a folder with their full digests, in path order",
 		Description: "Missing and unhashed entries are included. Page by passing the last entry's path and id as " +
 			"after_path and after_id; a page shorter than limit is the last.",
 		Errors: []httpapi.Kind{errDiskNotFound}})}
 
-	ResolveDiskPath = httpapi.Op[PathInput, ResolvedPath]{Operation: diskReadOp(operation{ID: "resolveDiskPath", Method: http.MethodGet, Path: "/v1/disk/volumes/{id}/path",
+	ResolveDiskPath = httpapi.Op[PathInput, ResolvedPath]{Operation: diskReadOp(httpapi.Operation{ID: "resolveDiskPath", Method: http.MethodGet, Path: "/v1/disk/volumes/{id}/path",
 		Summary: "Spell a volume-relative folder as the catalogue records it",
 		Description: "Folder names on Windows ignore case, so a typed path can differ from the recorded one. Each " +
 			"name that matches one recorded folder takes its spelling; the rest of the path is kept as typed.",
 		Errors: []httpapi.Kind{errDiskNotFound}})}
 
-	ListDiskScans = httpapi.Op[ScansInput, []store.ScanInfo]{Operation: diskReadOp(operation{ID: "listDiskScans", Method: http.MethodGet, Path: "/v1/disk/scans",
+	ListDiskScans = httpapi.Op[ScansInput, []store.ScanInfo]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskScans", Method: http.MethodGet, Path: "/v1/disk/scans",
 		Summary: "List scans, newest first, with their phase times and counts",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	GetDiskScan = httpapi.Op[IDInput, store.ScanInfo]{Operation: diskReadOp(operation{ID: "getDiskScan", Method: http.MethodGet, Path: "/v1/disk/scans/{id}",
+	GetDiskScan = httpapi.Op[IDInput, store.ScanInfo]{Operation: diskReadOp(httpapi.Operation{ID: "getDiskScan", Method: http.MethodGet, Path: "/v1/disk/scans/{id}",
 		Summary: "Show one scan",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	ListDiskScanSkipGroups = httpapi.Op[IDInput, view.SkipReport]{Operation: diskReadOp(operation{ID: "listDiskScanSkipGroups", Method: http.MethodGet, Path: "/v1/disk/scans/{id}/skip-groups",
+	ListDiskScanSkipGroups = httpapi.Op[IDInput, view.SkipReport]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskScanSkipGroups", Method: http.MethodGet, Path: "/v1/disk/scans/{id}/skip-groups",
 		Summary: "Count what a scan left out, by reason and rule",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	ListDiskScanSkips = httpapi.Op[SkipsInput, []store.Skip]{Operation: diskReadOp(operation{ID: "listDiskScanSkips", Method: http.MethodGet, Path: "/v1/disk/scans/{id}/skips",
+	ListDiskScanSkips = httpapi.Op[SkipsInput, []store.Skip]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskScanSkips", Method: http.MethodGet, Path: "/v1/disk/scans/{id}/skips",
 		Summary: "List the paths a scan left out, by reason or rule",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	PlanDiskDedupe = httpapi.Op[DedupePlanInput, []store.DedupeGroup]{Operation: diskReadOp(operation{ID: "planDiskDedupe", Method: http.MethodPost, Path: "/v1/disk/dedupe/plan",
+	PlanDiskDedupe = httpapi.Op[DedupePlanInput, []store.DedupeGroup]{Operation: diskReadOp(httpapi.Operation{ID: "planDiskDedupe", Method: http.MethodPost, Path: "/v1/disk/dedupe/plan",
 		Summary: "List hashed contents with present copies both inside and outside the kept folders",
 		Description: "Most bytes outside first. Copies dedupe set aside are left out until a scan of their folder " +
 			"finds them again. Only reads; the machine the disks attach to moves the extra copies and records " +
 			"each move with recordDiskDedupeMove."})}
 
-	RecordDiskDedupeMove = httpapi.Op[DedupeMoveInput, struct{}]{Operation: diskWriteOp(operation{ID: "recordDiskDedupeMove", Method: http.MethodPost, Path: "/v1/disk/entries/{id}/dedupe-move",
+	RecordDiskDedupeMove = httpapi.Op[DedupeMoveInput, struct{}]{Operation: diskWriteOp(httpapi.Operation{ID: "recordDiskDedupeMove", Method: http.MethodPost, Path: "/v1/disk/entries/{id}/dedupe-move",
 		Summary:     "Record that an entry's copy was moved into its disk's quarantine folder",
 		Description: "The kept entry must hold the same content. Recording the same entry again replaces the record."})}
 
-	ListDiskEnrichVolumes = httpapi.Op[EnrichSelectionInput, []string]{Operation: diskReadOp(operation{ID: "listDiskEnrichVolumes", Method: http.MethodPost, Path: "/v1/disk/enrich/volumes",
+	ListDiskEnrichVolumes = httpapi.Op[EnrichSelectionInput, []string]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskEnrichVolumes", Method: http.MethodPost, Path: "/v1/disk/enrich/volumes",
 		Summary: "List the volumes that hold files an enrichment selection would read",
 		Errors:  []httpapi.Kind{errDiskNotFound, AmbiguousRef}})}
 
-	ListDiskEnrichCandidates = httpapi.Op[EnrichCandidatesInput, []store.ContentFile]{Operation: diskReadOp(operation{ID: "listDiskEnrichCandidates", Method: http.MethodPost, Path: "/v1/disk/enrich/candidates",
+	ListDiskEnrichCandidates = httpapi.Op[EnrichCandidatesInput, []store.ContentFile]{Operation: diskReadOp(httpapi.Operation{ID: "listDiskEnrichCandidates", Method: http.MethodPost, Path: "/v1/disk/enrich/candidates",
 		Summary: "List the files an enrichment selection would read, by entry ID",
 		Description: "Without retry, contents with no result under the key; with retry, contents whose result " +
 			"failed. Page by passing the last file's id as after.",
 		Errors: []httpapi.Kind{errDiskNotFound, AmbiguousRef}})}
 
-	ClaimDiskEnrichment = httpapi.Op[EnrichClaimInput, EnrichClaim]{Operation: diskWriteOp(operation{ID: "claimDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims",
+	ClaimDiskEnrichment = httpapi.Op[EnrichClaimInput, EnrichClaim]{Operation: diskWriteOp(httpapi.Operation{ID: "claimDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims",
 		Summary: "Lease one content's enrichment under one policy before reading it",
 		Description: enrichProtocol + " claimed is false when the work is done already, unless force, or another " +
 			"worker's lease has not run out."})}
 
-	RenewDiskEnrichment = httpapi.Op[LeaseInput, store.AIClaim]{Operation: diskWriteOp(operation{ID: "renewDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims/{lease}/renew",
+	RenewDiskEnrichment = httpapi.Op[LeaseInput, store.AIClaim]{Operation: diskWriteOp(httpapi.Operation{ID: "renewDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims/{lease}/renew",
 		Summary: "Keep a lease current while the provider reads",
 		Errors:  []httpapi.Kind{errClaimLost}})}
 
-	ReleaseDiskEnrichment = httpapi.Op[LeaseInput, struct{}]{Operation: diskWriteOp(operation{ID: "releaseDiskEnrichment", Method: http.MethodDelete, Path: "/v1/disk/enrich/claims/{lease}",
+	ReleaseDiskEnrichment = httpapi.Op[LeaseInput, struct{}]{Operation: diskWriteOp(httpapi.Operation{ID: "releaseDiskEnrichment", Method: http.MethodDelete, Path: "/v1/disk/enrich/claims/{lease}",
 		Summary: "Give up a lease without a result, so another worker can claim the work now"})}
 
-	SaveDiskEnrichment = httpapi.Op[SaveEnrichmentInput, struct{}]{Operation: diskWriteOp(operation{ID: "saveDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims/{lease}/result",
+	SaveDiskEnrichment = httpapi.Op[SaveEnrichmentInput, struct{}]{Operation: diskWriteOp(httpapi.Operation{ID: "saveDiskEnrichment", Method: http.MethodPost, Path: "/v1/disk/enrich/claims/{lease}/result",
 		Summary:     "Store what the provider made of the leased content, and end the lease",
 		Description: "Only the current lease saves: a result whose lease ran out and went to another worker is refused with ClaimLost and changes nothing.",
 		Errors:      []httpapi.Kind{errClaimLost}})}
@@ -207,31 +196,39 @@ releaseDiskEnrichment. A lease that is not renewed runs out after two minutes, a
 work can be claimed again.`
 
 func (s *diskAPI) register(api huma.API) {
-	httpapi.Register(api, SearchDisks, s.search)
-	httpapi.Register(api, GetDiskStats, s.stats)
-	httpapi.Register(api, ListDiskDupes, s.dupes)
-	httpapi.Register(api, GetDiskRedundancy, s.redundancy)
-	httpapi.Register(api, GetDiskContent, s.content)
-	httpapi.Register(api, GetDiskContentText, s.text)
-	httpapi.Register(api, GetDiskContentMetadata, s.metadata)
-	httpapi.Register(api, ListDiskContentAnalyses, s.analyses)
-	httpapi.Register(api, GetDiskCopies, s.copies)
-	httpapi.Register(api, GetDiskEntry, s.entry)
-	httpapi.Register(api, ListDiskVolumes, s.volumes)
-	httpapi.Register(api, ListDiskVolumeFiles, s.volumeFiles)
-	httpapi.Register(api, ResolveDiskPath, s.resolvePath)
-	httpapi.Register(api, ListDiskScans, s.scans)
-	httpapi.Register(api, GetDiskScan, s.scan)
-	httpapi.Register(api, ListDiskScanSkipGroups, s.skipGroups)
-	httpapi.Register(api, ListDiskScanSkips, s.skips)
-	httpapi.Register(api, PlanDiskDedupe, s.dedupePlan)
-	httpapi.RegisterEmpty(api, RecordDiskDedupeMove, s.dedupeMove)
-	httpapi.Register(api, ListDiskEnrichVolumes, s.enrichVolumes)
-	httpapi.Register(api, ListDiskEnrichCandidates, s.enrichCandidates)
-	httpapi.Register(api, ClaimDiskEnrichment, s.claim)
-	httpapi.Register(api, RenewDiskEnrichment, s.renew)
-	httpapi.RegisterEmpty(api, ReleaseDiskEnrichment, s.release)
-	httpapi.RegisterEmpty(api, SaveDiskEnrichment, s.save)
+	serve(api, SearchDisks, s.search)
+	serve(api, GetDiskStats, s.stats)
+	serve(api, ListDiskDupes, s.dupes)
+	serve(api, GetDiskRedundancy, s.redundancy)
+	serve(api, GetDiskContent, s.content)
+	serve(api, GetDiskContentText, s.text)
+	serve(api, GetDiskContentMetadata, func(ctx context.Context, in *RefInput) (store.MetadataDetail, error) {
+		return s.store.Metadata(ctx, 0, in.Ref)
+	})
+	serve(api, ListDiskContentAnalyses, func(ctx context.Context, in *RefInput) ([]store.Analysis, error) {
+		return s.store.Analyses(ctx, 0, in.Ref)
+	})
+	serve(api, GetDiskCopies, s.copies)
+	serve(api, GetDiskEntry, s.entry)
+	serve(api, ListDiskVolumes, func(ctx context.Context, _ *struct{}) ([]store.VolumeSummary, error) { return s.store.Volumes(ctx) })
+	serve(api, ListDiskVolumeFiles, s.volumeFiles)
+	serve(api, ResolveDiskPath, s.resolvePath)
+	serve(api, ListDiskScans, s.scans)
+	serve(api, GetDiskScan, func(ctx context.Context, in *IDInput) (store.ScanInfo, error) { return s.store.ScanByID(ctx, in.ID) })
+	serve(api, ListDiskScanSkipGroups, s.skipGroups)
+	serve(api, ListDiskScanSkips, s.skips)
+	serve(api, PlanDiskDedupe, s.dedupePlan)
+	serveEmpty(api, RecordDiskDedupeMove, s.dedupeMove)
+	serve(api, ListDiskEnrichVolumes, s.enrichVolumes)
+	serve(api, ListDiskEnrichCandidates, s.enrichCandidates)
+	serve(api, ClaimDiskEnrichment, s.claim)
+	serve(api, RenewDiskEnrichment, func(ctx context.Context, in *LeaseInput) (store.AIClaim, error) {
+		return s.store.RenewAI(ctx, in.Lease)
+	})
+	serveEmpty(api, ReleaseDiskEnrichment, func(ctx context.Context, in *LeaseInput) error { return s.store.ReleaseAI(ctx, in.Lease) })
+	serveEmpty(api, SaveDiskEnrichment, func(ctx context.Context, in *SaveEnrichmentInput) error {
+		return s.store.SaveAI(ctx, in.Lease, in.Body)
+	})
 }
 
 type DiskSearchInput struct {
@@ -245,13 +242,13 @@ type DiskSearchInput struct {
 	httpapi.Page
 }
 
-func (s *diskAPI) search(ctx context.Context, in *DiskSearchInput) (*body[view.SearchResult], error) {
+func (s *diskAPI) search(ctx context.Context, in *DiskSearchInput) (view.SearchResult, error) {
 	o := store.SearchOptions{Query: in.Q, Match: search.Mode(in.Match), Exact: in.Exact, Ext: in.Ext, Kind: in.Kind, Current: in.Current, Limit: in.Limit, Offset: in.Offset}
 	var err error
 	if o.VolumeID, o.Under, err = s.folder(ctx, in.Volume, in.Under); err != nil {
-		return nil, err
+		return view.SearchResult{}, err
 	}
-	return diskReply(view.Search(ctx, s.store, o, nil))
+	return view.Search(ctx, s.store, o, nil)
 }
 
 // folder resolves the volume and volume-relative folder filters. A mounted
@@ -260,7 +257,7 @@ func (s *diskAPI) folder(ctx context.Context, volume, under string) (volumeID, f
 	if volume != "" {
 		v, err := s.store.FindVolume(ctx, volume)
 		if err != nil {
-			return "", "", diskFailure(err)
+			return "", "", err
 		}
 		volumeID = v.ID
 	}
@@ -273,13 +270,13 @@ func (s *diskAPI) folder(ctx context.Context, volume, under string) (volumeID, f
 	return volumeID, strings.TrimSuffix(under, "/"), nil
 }
 
-func (s *diskAPI) stats(ctx context.Context, _ *struct{}) (*body[view.Stats], error) {
+func (s *diskAPI) stats(ctx context.Context, _ *struct{}) (view.Stats, error) {
 	t, err := s.store.Totals(ctx)
 	if err != nil {
-		return nil, diskFailure(err)
+		return view.Stats{}, err
 	}
 	analyses, err := s.store.AITotals(ctx)
-	return diskReply(view.Stats{Totals: t, Analyses: analyses}, err)
+	return view.Stats{Totals: t, Analyses: analyses}, err
 }
 
 type DupesInput struct {
@@ -288,9 +285,9 @@ type DupesInput struct {
 	httpapi.PageSize
 }
 
-func (s *diskAPI) dupes(ctx context.Context, in *DupesInput) (*body[view.DupeReport], error) {
+func (s *diskAPI) dupes(ctx context.Context, in *DupesInput) (view.DupeReport, error) {
 	dupes, wasted, err := s.store.Dupes(ctx, in.MinSize, in.SameVolume, in.Limit)
-	return diskReply(view.NewDupeReport(dupes, wasted, nil), err)
+	return view.NewDupeReport(dupes, wasted, nil), err
 }
 
 type RedundancyInput struct {
@@ -299,22 +296,22 @@ type RedundancyInput struct {
 	httpapi.Page
 }
 
-func (s *diskAPI) redundancy(ctx context.Context, in *RedundancyInput) (*body[store.RedundancyReport], error) {
+func (s *diskAPI) redundancy(ctx context.Context, in *RedundancyInput) (store.RedundancyReport, error) {
 	o := store.RedundancyOptions{Limit: in.Limit, Offset: in.Offset}
 	var err error
 	if o.VolumeID, o.Under, err = s.folder(ctx, in.Volume, in.Under); err != nil {
-		return nil, err
+		return store.RedundancyReport{}, err
 	}
-	return diskReply(s.store.Redundancy(ctx, o))
+	return s.store.Redundancy(ctx, o)
 }
 
 type RefInput struct {
 	Ref ref.Content `path:"ref" doc:"Content ref: content: and 16 to 64 lowercase hex characters of the BLAKE3 digest."`
 }
 
-func (s *diskAPI) content(ctx context.Context, in *RefInput) (*body[view.Content], error) {
+func (s *diskAPI) content(ctx context.Context, in *RefInput) (view.Content, error) {
 	c, err := s.store.Content(ctx, in.Ref)
-	return diskReply(view.NewContent(c, nil), err)
+	return view.NewContent(c, nil), err
 }
 
 type TextInput struct {
@@ -323,23 +320,15 @@ type TextInput struct {
 	Length int `query:"length" default:"20000" minimum:"1" doc:"How many characters, at most."`
 }
 
-func (s *diskAPI) text(ctx context.Context, in *TextInput) (*body[store.TextDetail], error) {
+func (s *diskAPI) text(ctx context.Context, in *TextInput) (store.TextDetail, error) {
 	d, err := s.store.Text(ctx, 0, in.Ref)
 	if err != nil {
-		return nil, diskFailure(err)
+		return store.TextDetail{}, err
 	}
 	chars := []rune(d.Text)
 	start := min(in.Offset, len(chars))
 	d.Text = string(chars[start:min(start+in.Length, len(chars))])
-	return diskReply(d, nil)
-}
-
-func (s *diskAPI) metadata(ctx context.Context, in *RefInput) (*body[store.MetadataDetail], error) {
-	return diskReply(s.store.Metadata(ctx, 0, in.Ref))
-}
-
-func (s *diskAPI) analyses(ctx context.Context, in *RefInput) (*body[[]store.Analysis], error) {
-	return diskReply(s.store.Analyses(ctx, 0, in.Ref))
+	return d, nil
 }
 
 type CopiesInput struct {
@@ -347,11 +336,11 @@ type CopiesInput struct {
 	Entry int64       `query:"entry" minimum:"1" doc:"An entry holding the content. Give this or ref."`
 }
 
-func (s *diskAPI) copies(ctx context.Context, in *CopiesInput) (*body[store.Retrieval], error) {
+func (s *diskAPI) copies(ctx context.Context, in *CopiesInput) (store.Retrieval, error) {
 	if in.Ref.IsZero() == (in.Entry == 0) {
-		return nil, httpapi.Invalid.New("give either ref or entry")
+		return store.Retrieval{}, httpapi.Invalid.New("give either ref or entry")
 	}
-	return diskReply(s.store.Retrieval(ctx, in.Entry, in.Ref))
+	return s.store.Retrieval(ctx, in.Entry, in.Ref)
 }
 
 type IDInput struct {
@@ -361,13 +350,9 @@ type IDInput struct {
 // DiskEntry is named for the document: the library has an Entry too.
 type DiskEntry view.Entry
 
-func (s *diskAPI) entry(ctx context.Context, in *IDInput) (*body[DiskEntry], error) {
+func (s *diskAPI) entry(ctx context.Context, in *IDInput) (DiskEntry, error) {
 	d, err := s.store.Entry(ctx, in.ID)
-	return diskReply(DiskEntry(view.NewEntry(d, nil)), err)
-}
-
-func (s *diskAPI) volumes(ctx context.Context, _ *struct{}) (*body[[]store.VolumeSummary], error) {
-	return diskReply(s.store.Volumes(ctx))
+	return DiskEntry(view.NewEntry(d, nil)), err
 }
 
 type VolumeFilesInput struct {
@@ -378,11 +363,11 @@ type VolumeFilesInput struct {
 	httpapi.PageSize
 }
 
-func (s *diskAPI) volumeFiles(ctx context.Context, in *VolumeFilesInput) (*body[[]store.VerifyFile], error) {
+func (s *diskAPI) volumeFiles(ctx context.Context, in *VolumeFilesInput) ([]store.VerifyFile, error) {
 	if in.Under != "" && !strings.HasPrefix(in.Under, "/") {
 		return nil, httpapi.Invalid.New("under is a volume-relative path starting with /")
 	}
-	return diskReply(s.store.VerifyFiles(ctx, in.ID, strings.TrimSuffix(in.Under, "/"), store.VerifyFile{Path: in.AfterPath, ID: in.AfterID}, in.Limit))
+	return s.store.VerifyFiles(ctx, in.ID, strings.TrimSuffix(in.Under, "/"), store.VerifyFile{Path: in.AfterPath, ID: in.AfterID}, in.Limit)
 }
 
 type PathInput struct {
@@ -394,12 +379,12 @@ type ResolvedPath struct {
 	Path string `json:"path"`
 }
 
-func (s *diskAPI) resolvePath(ctx context.Context, in *PathInput) (*body[ResolvedPath], error) {
+func (s *diskAPI) resolvePath(ctx context.Context, in *PathInput) (ResolvedPath, error) {
 	if !strings.HasPrefix(in.Path, "/") {
-		return nil, httpapi.Invalid.New("path is a volume-relative path starting with /")
+		return ResolvedPath{}, httpapi.Invalid.New("path is a volume-relative path starting with /")
 	}
 	p, err := s.store.ResolveVerificationPath(ctx, in.ID, in.Path)
-	return diskReply(ResolvedPath{Path: p}, err)
+	return ResolvedPath{Path: p}, err
 }
 
 type ScansInput struct {
@@ -407,25 +392,21 @@ type ScansInput struct {
 	httpapi.PageSize
 }
 
-func (s *diskAPI) scans(ctx context.Context, in *ScansInput) (*body[[]store.ScanInfo], error) {
+func (s *diskAPI) scans(ctx context.Context, in *ScansInput) ([]store.ScanInfo, error) {
 	volumeID, _, err := s.folder(ctx, in.Volume, "")
 	if err != nil {
 		return nil, err
 	}
-	return diskReply(s.store.Scans(ctx, volumeID, in.Limit))
+	return s.store.Scans(ctx, volumeID, in.Limit)
 }
 
-func (s *diskAPI) scan(ctx context.Context, in *IDInput) (*body[store.ScanInfo], error) {
-	return diskReply(s.store.ScanByID(ctx, in.ID))
-}
-
-func (s *diskAPI) skipGroups(ctx context.Context, in *IDInput) (*body[view.SkipReport], error) {
+func (s *diskAPI) skipGroups(ctx context.Context, in *IDInput) (view.SkipReport, error) {
 	sc, err := s.store.ScanByID(ctx, in.ID)
 	if err != nil {
-		return nil, diskFailure(err)
+		return view.SkipReport{}, err
 	}
 	groups, err := s.store.SkipGroups(ctx, sc.ID)
-	return diskReply(view.SkipReport{Scan: sc, Groups: groups}, err)
+	return view.SkipReport{Scan: sc, Groups: groups}, err
 }
 
 type SkipsInput struct {
@@ -435,11 +416,11 @@ type SkipsInput struct {
 	httpapi.PageSize
 }
 
-func (s *diskAPI) skips(ctx context.Context, in *SkipsInput) (*body[[]store.Skip], error) {
+func (s *diskAPI) skips(ctx context.Context, in *SkipsInput) ([]store.Skip, error) {
 	if _, err := s.store.ScanByID(ctx, in.ID); err != nil {
-		return nil, diskFailure(err)
+		return nil, err
 	}
-	return diskReply(s.store.Skips(ctx, in.ID, in.Reason, in.Rule, in.Limit))
+	return s.store.Skips(ctx, in.ID, in.Reason, in.Rule, in.Limit)
 }
 
 type DedupePlanInput struct {
@@ -452,17 +433,13 @@ type DedupePlanRequest struct {
 	Limit   int                `json:"limit" minimum:"1" maximum:"1000" doc:"How many contents, at most."`
 }
 
-func (s *diskAPI) dedupePlan(ctx context.Context, in *DedupePlanInput) (*body[[]store.DedupeGroup], error) {
+func (s *diskAPI) dedupePlan(ctx context.Context, in *DedupePlanInput) ([]store.DedupeGroup, error) {
 	for _, k := range in.Body.Keep {
 		if k.Path != "" && !strings.HasPrefix(k.Path, "/") {
 			return nil, httpapi.Invalid.New("a kept folder is volume-relative and starts with /")
 		}
 	}
-	groups, err := s.store.DedupePlan(ctx, in.Body.Keep, in.Body.MinSize, in.Body.Limit)
-	if groups == nil {
-		groups = []store.DedupeGroup{}
-	}
-	return diskReply(groups, err)
+	return s.store.DedupePlan(ctx, in.Body.Keep, in.Body.MinSize, in.Body.Limit)
 }
 
 type DedupeMoveInput struct {
@@ -476,11 +453,7 @@ type DedupeMoveRequest struct {
 }
 
 func (s *diskAPI) dedupeMove(ctx context.Context, in *DedupeMoveInput) error {
-	err := s.store.RecordDedupeMove(ctx, store.DedupeMove{EntryID: in.ID, KeptEntryID: in.Body.KeptEntryID, MovedTo: in.Body.MovedTo})
-	if err != nil {
-		return diskFailure(err)
-	}
-	return nil
+	return s.store.RecordDedupeMove(ctx, store.DedupeMove{EntryID: in.ID, KeptEntryID: in.Body.KeptEntryID, MovedTo: in.Body.MovedTo})
 }
 
 type EnrichSelectionInput struct {
@@ -515,26 +488,18 @@ func checkKey(k ai.Key) error {
 	return nil
 }
 
-func (s *diskAPI) enrichVolumes(ctx context.Context, in *EnrichSelectionInput) (*body[[]string], error) {
+func (s *diskAPI) enrichVolumes(ctx context.Context, in *EnrichSelectionInput) ([]string, error) {
 	if err := checkSelection(in.Body); err != nil {
 		return nil, err
 	}
-	vols, err := s.store.AIVolumes(ctx, in.Body)
-	if vols == nil {
-		vols = []string{}
-	}
-	return diskReply(vols, err)
+	return s.store.AIVolumes(ctx, in.Body)
 }
 
-func (s *diskAPI) enrichCandidates(ctx context.Context, in *EnrichCandidatesInput) (*body[[]store.ContentFile], error) {
+func (s *diskAPI) enrichCandidates(ctx context.Context, in *EnrichCandidatesInput) ([]store.ContentFile, error) {
 	if err := checkSelection(in.Body.Selection); err != nil {
 		return nil, err
 	}
-	files, err := s.store.NextAI(ctx, in.Body.Selection, in.Body.After, in.Body.Limit)
-	if files == nil {
-		files = []store.ContentFile{}
-	}
-	return diskReply(files, err)
+	return s.store.NextAI(ctx, in.Body.Selection, in.Body.After, in.Body.Limit)
 }
 
 type EnrichClaimInput struct {
@@ -555,40 +520,22 @@ type EnrichClaim struct {
 	Expires *time.Time `json:"expires_at,omitempty" doc:"When another worker may claim the work, unless the lease is renewed first."`
 }
 
-func (s *diskAPI) claim(ctx context.Context, in *EnrichClaimInput) (*body[EnrichClaim], error) {
+func (s *diskAPI) claim(ctx context.Context, in *EnrichClaimInput) (EnrichClaim, error) {
 	if err := checkKey(in.Body.Key); err != nil {
-		return nil, err
+		return EnrichClaim{}, err
 	}
 	c, err := s.store.ClaimAI(ctx, in.Body.ContentID, in.Body.Key, in.Body.Force)
 	if c == nil {
-		return diskReply(EnrichClaim{}, err)
+		return EnrichClaim{}, err
 	}
-	return diskReply(EnrichClaim{Claimed: true, Lease: c.Lease, Expires: &c.Expires}, err)
+	return EnrichClaim{Claimed: true, Lease: c.Lease, Expires: &c.Expires}, err
 }
 
 type LeaseInput struct {
 	Lease string `path:"lease" format:"uuid"`
 }
 
-func (s *diskAPI) renew(ctx context.Context, in *LeaseInput) (*body[store.AIClaim], error) {
-	return diskReply(s.store.RenewAI(ctx, in.Lease))
-}
-
-func (s *diskAPI) release(ctx context.Context, in *LeaseInput) error {
-	if err := s.store.ReleaseAI(ctx, in.Lease); err != nil {
-		return diskFailure(err)
-	}
-	return nil
-}
-
 type SaveEnrichmentInput struct {
 	Lease string `path:"lease" format:"uuid"`
 	Body  store.AIOutcome
-}
-
-func (s *diskAPI) save(ctx context.Context, in *SaveEnrichmentInput) error {
-	if err := s.store.SaveAI(ctx, in.Lease, in.Body); err != nil {
-		return diskFailure(err)
-	}
-	return nil
 }

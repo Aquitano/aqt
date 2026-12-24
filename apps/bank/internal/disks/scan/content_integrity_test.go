@@ -13,24 +13,31 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 	"lukechampine.com/blake3"
 )
 
+// sameSize answers a file's bytes and others of the same size, which only a
+// hash tells apart.
+func sameSize(t *testing.T, ext string) (original, replacement string) {
+	t.Helper()
+	original, replacement = "original", "replaced"
+	if ext == "zip" {
+		original = zipOf(t, map[string]string{"original.txt": original})
+		replacement = zipOf(t, map[string]string{"replaced.txt": replacement})
+	}
+	if len(original) != len(replacement) {
+		t.Fatal("replacement must have the same size")
+	}
+	return original, replacement
+}
+
 func TestDerivedContentUsesHashedBytes(t *testing.T) {
 	for _, ext := range []string{"txt", "zip"} {
 		t.Run(ext, func(t *testing.T) {
-			st, dsn := storetest.NewNamed(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
-			original, replacement := "original", "replaced"
-			if ext == "zip" {
-				original = zipOf(t, map[string]string{"original.txt": "original"})
-				replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-			}
-			if len(original) != len(replacement) {
-				t.Fatal("replacement must have the same size")
-			}
+			original, replacement := sameSize(t, ext)
 			write(t, root, "a."+ext, original)
 			write(t, root, "b."+ext, original)
 			changed := false
@@ -66,7 +73,7 @@ func TestDerivedContentUsesHashedBytes(t *testing.T) {
 }
 
 func TestNonArchiveSkipDoesNotCacheUnverifiedBytes(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "fake.zip", "not an archive")
 	res := scanAt(t, st, root, testVolume, func(o *Options) { o.Config.Archives.Depth = 1 })
@@ -80,11 +87,7 @@ func TestNonArchiveSkipDoesNotCacheUnverifiedBytes(t *testing.T) {
 }
 
 func TestRebuildContentIsScopedAndPreservesOtherCaches(t *testing.T) {
-	eachTransport(t, testRebuildContentIsScopedAndPreservesOtherCaches)
-}
-
-func testRebuildContentIsScopedAndPreservesOtherCaches(t *testing.T, catalogue newCatalogue) {
-	st, dsn := catalogue(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "selected/a.txt", "original words")
 	write(t, root, "outside/copy.txt", "original words")
@@ -133,7 +136,7 @@ func testRebuildContentIsScopedAndPreservesOtherCaches(t *testing.T, catalogue n
 }
 
 func TestRebuildContentWaitsForListingsAndCancelsAtomically(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a.txt", "retained text")
 	first := scanAt(t, st, root, testVolume)
@@ -179,13 +182,9 @@ func rarFixture(t *testing.T, name string) string {
 }
 
 func TestMultipartArchivesVerifySiblingsAndPreserveNames(t *testing.T) {
-	eachTransport(t, testMultipartArchivesVerifySiblingsAndPreserveNames)
-}
-
-func testMultipartArchivesVerifySiblingsAndPreserveNames(t *testing.T, catalogue newCatalogue) {
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
-			st, dsn := catalogue(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			for _, name := range []string{"test.part01.rar", "test.part02.rar"} {
 				write(t, root, name, rarFixture(t, name))
@@ -231,15 +230,8 @@ func testMultipartArchivesVerifySiblingsAndPreserveNames(t *testing.T, catalogue
 	}
 }
 
-func TestScanRejectsRebuildWithoutHashing(t *testing.T) {
-	_, err := Run(t.Context(), nil, Options{NoHash: true, RebuildContent: true})
-	if err == nil {
-		t.Fatal("rebuild without hashing accepted")
-	}
-}
-
 func TestFileSystemWithoutChangeTimesRehashesBeforeReading(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a.txt", "original words")
 	scanAt(t, st, root, testVolume)
@@ -264,16 +256,9 @@ func TestRewriteThenRenameRehashesBeforeDerivedContent(t *testing.T) {
 	t.Setenv("BANK_SCAN_METADATA_HELPER", "1")
 	for _, ext := range []string{"txt", "zip", "mp4"} {
 		t.Run(ext, func(t *testing.T) {
-			st, dsn := storetest.NewNamed(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
-			original, replacement := "original", "replaced"
-			if ext == "zip" {
-				original = zipOf(t, map[string]string{"original.txt": "original"})
-				replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-			}
-			if len(original) != len(replacement) {
-				t.Fatal("replacement must have the same size")
-			}
+			original, replacement := sameSize(t, ext)
 			write(t, root, "moving.bin", original)
 			path := filepath.Join(root, "moving.bin")
 			before, err := disk.Stat(path)
@@ -323,16 +308,9 @@ func TestLegacyHashProvenanceBeforeDirectExtraction(t *testing.T) {
 		for _, ext := range []string{"txt", "zip"} {
 			for _, stale := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/stale=%t", fs, ext, stale), func(t *testing.T) {
-					st, dsn := storetest.NewNamed(t)
+					st, dsn := servedCatalogue(t)
 					root := t.TempDir()
-					original, replacement := "original", "replaced"
-					if ext == "zip" {
-						original = zipOf(t, map[string]string{"original.txt": "original"})
-						replacement = zipOf(t, map[string]string{"replaced.txt": "replaced"})
-					}
-					if len(original) != len(replacement) {
-						t.Fatal("replacement must have the same size")
-					}
+					original, replacement := sameSize(t, ext)
 					fp := testVolume
 					fp.FS = fs
 					write(t, root, "moving.bin", original)

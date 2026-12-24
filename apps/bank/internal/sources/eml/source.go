@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,9 +51,7 @@ type MboxOptions struct {
 }
 
 func (o *EMLOptions) Normalize() error {
-	if o.Source == "" {
-		o.Source = "proton"
-	}
+	o.Source = cmp.Or(o.Source, "proton")
 	if o.Mailbox != "" && o.MailboxKind == "" {
 		o.MailboxKind = "export"
 	}
@@ -72,18 +72,14 @@ func (o *EMLOptions) Normalize() error {
 			return fmt.Errorf("invalid or overlong mail option %q", value)
 		}
 	}
-	for _, label := range o.Labels {
-		if label == "" {
-			return fmt.Errorf("a label is empty")
-		}
+	if slices.Contains(o.Labels, "") {
+		return fmt.Errorf("a label is empty")
 	}
 	return nil
 }
 
 func (o *MboxOptions) Normalize() error {
-	if o.Source == "" {
-		o.Source = "gmail"
-	}
+	o.Source = cmp.Or(o.Source, "gmail")
 	if !validMailValue(o.Mailbox) {
 		return fmt.Errorf("invalid or overlong mailbox %q", o.Mailbox)
 	}
@@ -103,7 +99,7 @@ func (o EMLOptions) mailbox() *ingest.Mailbox {
 
 func (EML) Parse(ctx context.Context, raw ingest.Raw, opts EMLOptions, out ingest.Emitter) error {
 	if !ingest.IsZip(raw.Name) {
-		data, err := readAll(raw)
+		data, err := os.ReadFile(raw.Path)
 		if err != nil {
 			return err
 		}
@@ -143,37 +139,23 @@ func (Mbox) Parse(ctx context.Context, raw ingest.Raw, opts MboxOptions, out ing
 	if opts.Mailbox != "" {
 		options.MailboxKind = "export"
 	}
-	var only []byte
-	n := 0
+	n, unsplit := 0, false
 	err = SplitMbox(f, func(data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		n++
-		if n == 1 {
-			only = data
-		} else {
-			only = nil
-		}
+		unsplit = n == 1 && looksUnsplit(data)
 		return emit(data, options, fmt.Sprintf("message %d", n), opts.Source == "gmail", out)
 	})
 	if err != nil {
 		return err
 	}
-	if n == 1 && looksUnsplit(only) {
+	if unsplit {
 		out.Issue(ingest.Issuef(ingest.Incomplete, "read as one message, but its body still contains mbox separator lines; "+
 			"the file is likely in a dialect the splitter does not know"))
 	}
 	return nil
-}
-
-func readAll(raw ingest.Raw) ([]byte, error) {
-	f, err := raw.Open()
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
 }
 
 // emit parses one message and hands it on. A message the parser cannot read
@@ -189,15 +171,14 @@ func emit(data []byte, opts EMLOptions, locator string, takeout bool, out ingest
 	if len(m.Warnings) > 0 {
 		out.Issue(ingest.Issuef(ingest.Damaged, "%s: %s", cmp.Or(locator, strconv.Quote(m.MessageID)), strings.Join(m.Warnings, "; ")))
 	}
-	externalID := opts.ExternalID
-	if externalID == "" {
-		externalID = defaultExternalID(m, data)
-	}
 	sentAt := opts.SentAt
 	if sentAt.IsZero() {
 		sentAt = m.Date
 	}
-	threadID := m.nativeThreadID(opts.ThreadID, takeout)
+	threadID := opts.ThreadID
+	if threadID == "" && takeout {
+		threadID = m.GmailThreadID
+	}
 	parts := make([]ingest.Part, len(m.Attachments))
 	for i, a := range m.Attachments {
 		parts[i] = ingest.Part{Filename: a.Filename, MimeType: a.MimeType, Open: func() (io.ReadCloser, error) {
@@ -206,7 +187,7 @@ func emit(data []byte, opts EMLOptions, locator string, takeout bool, out ingest
 	}
 	return out.Message(ingest.Message{
 		Source:     opts.Source,
-		ExternalID: externalID,
+		ExternalID: cmp.Or(opts.ExternalID, defaultExternalID(m, data)),
 		MessageID:  m.MessageID,
 		ThreadID:   threadID,
 		Sender:     m.From,

@@ -31,23 +31,14 @@ test("local day bounds preserve UTC offsets and both DST transitions", () => {
   }
 });
 
-describe("periodRange", () => {
-  test("all time has no bounds", () => {
-    expect(periodRange("all", march15)).toBeNull();
-  });
-
-  test("today is a single inclusive day", () => {
-    expect(periodRange("today", march15)).toEqual({ from: "2026-03-15", to: "2026-03-15" });
-  });
-
-  test("rolling periods include exactly the labelled number of days", () => {
-    expect(periodRange("7d", march15)).toEqual({ from: "2026-03-09", to: "2026-03-15" });
-    expect(periodRange("30d", march15)).toEqual({ from: "2026-02-14", to: "2026-03-15" });
-  });
-
-  test("month starts on the first", () => {
-    expect(periodRange("month", march15)).toEqual({ from: "2026-03-01", to: "2026-03-15" });
-  });
+test.each([
+  ["all", null],
+  ["today", { from: "2026-03-15", to: "2026-03-15" }],
+  ["7d", { from: "2026-03-09", to: "2026-03-15" }],
+  ["30d", { from: "2026-02-14", to: "2026-03-15" }],
+  ["month", { from: "2026-03-01", to: "2026-03-15" }],
+] as const)("the %s period is an inclusive range of local days", (period, range) => {
+  expect(periodRange(period, march15)).toEqual(range);
 });
 
 test("previousRange is the same length and ends the day before", () => {

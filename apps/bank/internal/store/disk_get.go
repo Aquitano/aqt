@@ -8,12 +8,12 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/content"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
-	"github.com/jackc/pgx/v5"
 )
 
 // Retrieval is a hashed content and the files that hold it, the one an entry
 // ID names first.
 type Retrieval struct {
+	ID     int64          `json:"-"`
 	Ref    string         `json:"ref"`
 	Digest content.Digest `json:"blake3"`
 	Size   int64          `json:"size"`
@@ -21,34 +21,22 @@ type Retrieval struct {
 }
 
 func (s *Store) Retrieval(ctx context.Context, entryID int64, cited ref.Content) (Retrieval, error) {
-	var result Retrieval
-	lookup, err := s.newContentLookup(ctx, entryID, cited)
+	lookup, err := s.lookupContent(ctx, entryID, cited)
 	if err != nil {
-		return result, err
+		return Retrieval{}, err
 	}
-	var contentID int64
-	var digest []byte
-	err = s.pool.QueryRow(ctx, `select c.id, c.blake3, c.size_bytes, `+refSQL+`
+	result, err := one[Retrieval](ctx, s.pool, `select c.id, c.blake3 as digest, c.size_bytes as size, `+refSQL+` as ref
 		from contents c where `+contentLookupWhere+`
-		and ($1::bigint = 0 or exists (select 1 from entries where id = $1 and kind = 'file' and hash_state = 'done'))`,
-		lookup.entryID, lookup.contentID).Scan(&contentID, &digest, &result.Size, &result.Ref)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, fmt.Errorf("get needs a hashed ordinary file: %w", ErrNotFound)
+		and ($1::bigint = 0 or exists (select 1 from entries where id = $1 and kind = 'file' and hash_state = 'done'))`, lookup...)
+	if errors.Is(err, ErrNotFound) {
+		return result, fmt.Errorf("get needs a hashed ordinary file: %w", err)
 	}
 	if err != nil {
 		return result, err
 	}
-	if len(digest) != len(result.Digest) {
-		return result, errors.New("invalid stored BLAKE3 digest")
-	}
-	copy(result.Digest[:], digest)
-	rows, err := s.pool.Query(ctx, `select `+hitColumns+hitFrom+`
+	result.Places, err = collect[Hit](ctx, s.pool, `select `+hitColumns+hitFrom+`
 		where e.content_id = $1 and e.kind = 'file' and e.hash_state = 'done'
-		order by e.id <> $2, e.missing_scan is not null, v.label, e.path collate "C", e.id`, contentID, entryID)
-	if err != nil {
-		return result, err
-	}
-	result.Places, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Hit, error) { return scanHit(row) })
+		order by e.id <> $2, e.missing_scan is not null, v.label, e.path collate "C", e.id`, result.ID, entryID)
 	return result, err
 }
 

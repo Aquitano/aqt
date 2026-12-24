@@ -11,7 +11,6 @@ final class ScreenshotMonitor {
     private let activities: ActivityManager
     private let tray: TrayManager
     private var source: DispatchSourceFileSystemObject?
-    private var directoryHandle: Int32 = -1
     private var knownPaths = Set<String>()
     private var dismissedIDs = Set<String>()
     private var pendingTasks: [String: Task<Void, Never>] = [:]
@@ -31,14 +30,8 @@ final class ScreenshotMonitor {
     }
 
     func stop() {
-        if let source {
-            source.cancel()
-            self.source = nil
-            directoryHandle = -1
-        } else if directoryHandle >= 0 {
-            close(directoryHandle)
-            directoryHandle = -1
-        }
+        source?.cancel()
+        source = nil
         pendingTasks.values.forEach { $0.cancel() }
         pendingTasks.removeAll()
         candidates.removeAll()
@@ -75,7 +68,6 @@ final class ScreenshotMonitor {
         knownPaths = Set(Self.directoryEntries(directory).map(\.path))
         let handle = open(directory.path, O_EVTONLY)
         guard handle >= 0 else { return }
-        directoryHandle = handle
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: handle,
             eventMask: [.write, .rename, .delete],

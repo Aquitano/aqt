@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aquitano/aqt/packages/go/extract/internal/pdf"
+	"github.com/ledongthuc/pdf"
 )
 
 // pdfResult reads a PDF's text layer and, only when that comes back empty,

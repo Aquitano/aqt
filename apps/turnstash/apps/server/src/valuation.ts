@@ -45,8 +45,7 @@ import {
   pricingRules,
   valuations,
 } from "./db/schema.ts";
-import { excluded, textValues, uuidValues } from "./db/sql.ts";
-import { number } from "./filters.ts";
+import { columnsExcept, excluded, textValues, uuidValues } from "./db/sql.ts";
 import { holdConversations, refreshUsage, refreshUsageAround } from "./usage.ts";
 
 const decodeEntries = Schema.decodeUnknownSync(CatalogEntries);
@@ -125,11 +124,8 @@ export const listCatalogs = Effect.fn("Valuation.listCatalogs")(function* () {
   return rows.map((row): PricingCatalogView => {
     const entries = decodeEntries(row.entries);
     return {
-      version: row.version,
-      source: row.source,
+      ...row,
       fetchedAt: row.fetchedAt.toISOString(),
-      active: row.active,
-      pending: row.pending,
       entries: Object.keys(entries.primary).length,
       rules: Object.keys(entries.rules ?? {}).length,
     };
@@ -249,14 +245,7 @@ const regroupAll = Effect.fn("Valuation.regroupAll")(function* (catalog: Catalog
 const priceStored = (catalog: Catalog, request: typeof modelRequests.$inferSelect) =>
   priceRequest(catalog, {
     modelRaw: request.modelRaw,
-    usage: {
-      inputTokens: request.inputTokens,
-      cacheReadTokens: request.cacheReadTokens,
-      cacheWriteTokens: request.cacheWriteTokens,
-      cacheWrite1hTokens: request.cacheWrite1hTokens,
-      outputTokens: request.outputTokens,
-      reasoningTokens: request.reasoningTokens,
-    },
+    usage: request,
     speed: request.speed ?? undefined,
   });
 
@@ -278,34 +267,24 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
   const regrouped = active
     ? pending.flatMap((request) => {
         const modelId = resolveModel(catalog, request.modelRaw, request.routeHint).modelId;
-        return modelId === request.modelId ? [] : [{ id: request.id, modelId }];
+        return modelId === request.modelId
+          ? []
+          : [{ id: request.id, conversationId: request.conversationId, modelId }];
       })
     : [];
   const rows = pending.map((request) => {
     const valuation = priceStored(catalog, request);
-    return valuation.kind === "priced"
-      ? {
-          requestId: request.id,
-          catalogVersion: catalog.version,
-          priceKey: valuation.priceKey,
-          costUsd: valuation.costUsd.toFixed(10),
-          unpricedReason: null,
-          cacheWriteUsd: (
-            valuation.breakdown.cacheWriteUsd + valuation.breakdown.cacheWrite1hUsd
-          ).toFixed(10),
-          active,
-          pricingVersion,
-        }
-      : {
-          requestId: request.id,
-          catalogVersion: catalog.version,
-          priceKey: valuation.priceKey,
-          costUsd: null,
-          unpricedReason: valuation.reason,
-          cacheWriteUsd: null,
-          active,
-          pricingVersion,
-        };
+    const stored = { priceKey: valuation.priceKey, active, pricingVersion };
+    const identity = { requestId: request.id, catalogVersion: catalog.version };
+    if (valuation.kind === "unpriced")
+      return { ...identity, ...stored, unpricedReason: valuation.reason };
+    const { cacheWriteUsd, cacheWrite1hUsd } = valuation.breakdown;
+    return {
+      ...identity,
+      ...stored,
+      costUsd: valuation.costUsd.toFixed(10),
+      cacheWriteUsd: (cacheWriteUsd + cacheWrite1hUsd).toFixed(10),
+    };
   });
   const conversationIds = [...new Set(pending.map((request) => request.conversationId))];
   yield* inTransaction(
@@ -318,14 +297,7 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
           .set({ modelId: change.modelId })
           .where(eq(modelRequests.id, change.id));
       }
-      const regroupedIds = new Set(regrouped.map((change) => change.id));
-      yield* refreshPrimaryModels([
-        ...new Set(
-          pending.flatMap((request) =>
-            regroupedIds.has(request.id) ? [request.conversationId] : [],
-          ),
-        ),
-      ]);
+      yield* refreshPrimaryModels([...new Set(regrouped.map((change) => change.conversationId))]);
       if (active) {
         yield* tx
           .update(valuations)
@@ -344,13 +316,16 @@ const valueRows = Effect.fn("Valuation.valueRows")(function* (
           target: [valuations.requestId, valuations.catalogVersion],
           set: {
             active,
-            ...excluded(valuations, [
-              "costUsd",
-              "priceKey",
-              "unpricedReason",
-              "cacheWriteUsd",
-              "pricingVersion",
-            ]),
+            ...excluded(
+              valuations,
+              columnsExcept(valuations, [
+                "id",
+                "requestId",
+                "catalogVersion",
+                "active",
+                "computedAt",
+              ]),
+            ),
             computedAt: sql`now()`,
           },
         });
@@ -513,11 +488,7 @@ export const repricingProgress = Effect.fn("Valuation.repricingProgress")(functi
     .from(valuations)
     .where(eq(valuations.catalogVersion, next.version));
   const [total] = yield* db.select({ n: count() }).from(modelRequests);
-  return {
-    version: next.version,
-    done: number(done?.n),
-    total: number(total?.n),
-  } satisfies Repricing;
+  return { version: next.version, done: done?.n ?? 0, total: total?.n ?? 0 } satisfies Repricing;
 });
 
 // Activating the version that is already live recalculates it in place, keeping the current prices visible
@@ -557,38 +528,41 @@ export const recalculateCatalogs = Effect.fn("Valuation.recalculateCatalogs")(fu
   return active.version;
 }, inCatalogTransaction);
 
-const loadRules = Effect.fn("Valuation.loadRules")(function* () {
-  const db = yield* Db;
-  const rows = yield* db.select().from(pricingRules).orderBy(pricingRules.model);
-  return rows;
-});
-
-const rulesRecord = (rows: ReadonlyArray<typeof pricingRules.$inferSelect>): PricingRules =>
-  Object.fromEntries(rows.map((row) => [row.model, row.rule]));
-
 const ruleView = (row: typeof pricingRules.$inferSelect): PricingRuleView => ({
-  model: row.model,
-  rule: row.rule,
+  ...row,
   updatedAt: row.updatedAt.toISOString(),
 });
 
 export const listRules = Effect.fn("Valuation.listRules")(function* () {
-  return (yield* loadRules()).map(ruleView);
+  const db = yield* Db;
+  return (yield* db.select().from(pricingRules).orderBy(pricingRules.model)).map(ruleView);
+});
+
+const loadRules = Effect.map(listRules(), (rows): PricingRules =>
+  Object.fromEntries(rows.map((row) => [row.model, row.rule])),
+);
+
+// Stores the entries under their version and starts pricing with them.
+const stageCatalog = Effect.fn("Valuation.stageCatalog")(function* (
+  source: "rules" | "litellm",
+  entries: CatalogEntries,
+) {
+  const db = yield* Db;
+  const version = catalogVersion(entries);
+  yield* db
+    .insert(pricingCatalogs)
+    .values({ version, source, entries, active: false })
+    .onConflictDoNothing();
+  yield* activateCatalog(version).pipe(Effect.catchTag("NotFound", Effect.die));
+  return version;
 });
 
 // Rule edits become a new catalog version, so the normal revalue path reprices. They build on a pending
 // catalog when there is one, so a rule saved during a refresh does not discard the refreshed rates.
 const materializeRules = Effect.fn("Valuation.materializeRules")(function* () {
-  const db = yield* Db;
   const current = (yield* pendingCatalog()) ?? (yield* activeCatalog());
-  const entries = withRules(current.entries, rulesRecord(yield* loadRules()));
-  const version = catalogVersion(entries);
-  if (version === current.version) return;
-  yield* db
-    .insert(pricingCatalogs)
-    .values({ version, source: "rules", entries, active: false })
-    .onConflictDoNothing();
-  yield* activateCatalog(version).pipe(Effect.catchTag("NotFound", Effect.die));
+  const entries = withRules(current.entries, yield* loadRules);
+  if (catalogVersion(entries) !== current.version) yield* stageCatalog("rules", entries);
 });
 
 export const upsertRule = Effect.fn("Valuation.upsertRule")(function* (
@@ -602,7 +576,7 @@ export const upsertRule = Effect.fn("Valuation.upsertRule")(function* (
     const target = ruleKey(rule.target);
     if (target === "" || target === model)
       return yield* new BadRequest({ message: "An alias needs a different target model." });
-    const existing = rulesRecord(yield* loadRules());
+    const existing = yield* loadRules;
     if (existing[target]?.kind === "alias")
       return yield* new BadRequest({
         message: `${target} is itself an alias; point at its target instead.`,
@@ -662,11 +636,7 @@ export const listUnpricedModels = Effect.fn("Valuation.listUnpricedModels")(func
     .orderBy(desc(sql`count(*)`))
     .limit(200);
   return rows.map((row): UnpricedModelRow => ({
-    modelRaw: row.modelRaw,
-    modelId: row.modelId,
-    provider: row.provider,
-    requests: number(row.requests),
-    reason: row.reason,
+    ...row,
     lastSeenAt: new Date(row.lastSeenAt).toISOString(),
   }));
 });
@@ -675,25 +645,17 @@ const upstreamEntries = Effect.fn("Valuation.upstreamEntries")(function* (
   current: Catalog,
   document: LiteLLMDocument,
 ) {
-  return withRules(refreshedEntries(current.entries, document), rulesRecord(yield* loadRules()));
-});
-
-const stageUpstream = Effect.fn("Valuation.stageUpstream")(function* (entries: CatalogEntries) {
-  const db = yield* Db;
-  const version = catalogVersion(entries);
-  yield* db
-    .insert(pricingCatalogs)
-    .values({ version, source: "litellm", entries, active: false })
-    .onConflictDoNothing();
-  yield* activateCatalog(version).pipe(Effect.catchTag("NotFound", Effect.die));
-  return version;
+  return withRules(refreshedEntries(current.entries, document), yield* loadRules);
 });
 
 export const refreshPricing = Effect.fn("Valuation.refreshPricing")(function* () {
   const document = yield* fetchLiteLLM();
   const version = yield* inCatalogTransaction(
     Effect.gen(function* () {
-      return yield* stageUpstream(yield* upstreamEntries(yield* activeCatalog(), document));
+      return yield* stageCatalog(
+        "litellm",
+        yield* upstreamEntries(yield* activeCatalog(), document),
+      );
     }),
   );
   const views = yield* listCatalogs();
@@ -713,7 +675,7 @@ export const autoRefreshPricing = Effect.fn("Valuation.autoRefreshPricing")(func
       const current = yield* activeCatalog();
       const entries = yield* upstreamEntries(current, document);
       const repriced = repricedModels(current, makeCatalog(entries), models);
-      if (repriced.length > 0) yield* stageUpstream(entries);
+      if (repriced.length > 0) yield* stageCatalog("litellm", entries);
       return repriced;
     }),
   );

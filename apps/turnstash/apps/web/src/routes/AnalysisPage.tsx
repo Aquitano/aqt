@@ -1,16 +1,14 @@
 import type { AllocationRow, Analysis } from "@aqt/turnstash-api";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { Async } from "../components/Async";
 import { CacheBreaks } from "../components/CacheBreaks";
-import { DataTable, Td, Th } from "../components/DataTable";
+import { DataTable } from "../components/DataTable";
 import { ModelBehaviour } from "../components/ModelBehaviour";
 import { Page } from "../components/Page";
 import { Section, SectionEmpty, SectionGroup } from "../components/Section";
-import { ShareCell, shareOf } from "../components/ShareCell";
-import { useCollapse } from "../components/Tables";
+import { Share, shareOf } from "../components/Share";
 import { UsageInsights } from "../components/UsageInsights";
 import { FilterBar, ProjectFilter, useFilters } from "../filters";
 import { int, usd } from "../format";
@@ -26,32 +24,28 @@ const AllocationTable = ({
   readonly note: string;
 }) => {
   const total = rows.reduce((sum, row) => sum + row.estimatedCostUsd, 0);
-  const collapse = useCollapse(rows);
   return (
     <Section title={title} note={note}>
       {rows.length === 0 ? (
         <SectionEmpty>Nothing observed in this period.</SectionEmpty>
       ) : (
-        <DataTable>
-          <TableHeader>
-            <TableRow>
-              <Th>Name</Th>
-              <Th numeric>Turns</Th>
-              <Th numeric>Estimated cost</Th>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {collapse.shown.map((row) => (
-              <TableRow key={row.name}>
-                <ShareCell label={row.name} share={shareOf(row.estimatedCostUsd, total)} />
-                <Td numeric>{int(row.turns)}</Td>
-                <Td numeric>{usd(row.estimatedCostUsd)}</Td>
-              </TableRow>
-            ))}
-          </TableBody>
-        </DataTable>
+        <DataTable
+          rows={rows}
+          rowKey={(row) => row.name}
+          collapsible
+          columns={[
+            {
+              header: "Name",
+              primary: true,
+              render: (row) => (
+                <Share label={row.name} share={shareOf(row.estimatedCostUsd, total)} />
+              ),
+            },
+            { header: "Turns", value: (row) => row.turns, format: int },
+            { header: "Estimated cost", value: (row) => row.estimatedCostUsd, format: usd },
+          ]}
+        />
       )}
-      {collapse.toggle}
     </Section>
   );
 };
@@ -64,48 +58,44 @@ const CategoryTable = ({ analysis }: { readonly analysis: Analysis }) => {
       note={`${usd(analysis.attributedCostUsd)} of ${usd(total)} attributed to turns`}
       description="Each turn is classified by rules from its prompt, tools and edits. Cost not tied to a turn is listed separately."
     >
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <Th>Task</Th>
-            <Th numeric>Turns</Th>
-            <Th numeric secondary>
-              Edit turns
-            </Th>
-            <Th numeric secondary>
-              Retries
-            </Th>
-            <Th numeric>Cost</Th>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {analysis.byCategory.map((row) => (
-            <TableRow key={row.category}>
-              <ShareCell label={row.category} share={shareOf(row.costUsd, total)} />
-              <Td numeric>{int(row.turns)}</Td>
-              <Td numeric secondary>
-                {int(row.editTurns)}
-              </Td>
-              <Td numeric secondary>
-                {int(row.retries)}
-              </Td>
-              <Td numeric>{usd(row.costUsd)}</Td>
-            </TableRow>
-          ))}
-          {analysis.unattributedCostUsd > 0 && (
-            <TableRow>
-              <ShareCell
-                label="not attributed to a turn"
-                share={shareOf(analysis.unattributedCostUsd, total)}
-              />
-              <Td numeric />
-              <Td numeric secondary />
-              <Td numeric secondary />
-              <Td numeric>{usd(analysis.unattributedCostUsd)}</Td>
-            </TableRow>
-          )}
-        </TableBody>
-      </DataTable>
+      <DataTable
+        rows={[
+          ...analysis.byCategory,
+          ...(analysis.unattributedCostUsd > 0
+            ? [
+                {
+                  category: "not attributed to a turn",
+                  turns: null,
+                  editTurns: null,
+                  retries: null,
+                  costUsd: analysis.unattributedCostUsd,
+                },
+              ]
+            : []),
+        ]}
+        rowKey={(row) => row.category}
+        columns={[
+          {
+            header: "Task",
+            primary: true,
+            render: (row) => <Share label={row.category} share={shareOf(row.costUsd, total)} />,
+          },
+          { header: "Turns", value: (row) => row.turns, format: int },
+          {
+            header: "Edit turns",
+            value: (row) => row.editTurns,
+            format: int,
+            secondary: true,
+          },
+          {
+            header: "Retries",
+            value: (row) => row.retries,
+            format: int,
+            secondary: true,
+          },
+          { header: "Cost", value: (row) => row.costUsd, format: usd },
+        ]}
+      />
     </Section>
   );
 };

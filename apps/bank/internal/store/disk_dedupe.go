@@ -2,12 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
 	"github.com/aquitano/aqt/apps/bank/internal/fail"
-	"github.com/jackc/pgx/v5"
 )
 
 // KeptFolder is a folder whose copies dedupe keeps, such as the organised
@@ -37,7 +35,12 @@ func (s *Store) DedupePlan(ctx context.Context, kept []KeptFolder, minSize int64
 	for i, k := range kept {
 		volumes[i], paths[i] = k.VolumeID, k.Path
 	}
-	rows, err := s.pool.Query(ctx, `
+	copies, err := collect[struct {
+		Hit
+		InKept    bool
+		ContentID int64
+		Digest    content.Digest
+	}](ctx, s.pool, `
 		with places as (
 			select e.id, e.content_id, exists (
 				select 1 from unnest($1::uuid[], $2::text[]) as k(volume_id, path)
@@ -58,38 +61,25 @@ func (s *Store) DedupePlan(ctx context.Context, kept []KeptFolder, minSize int64
 			having bool_or(p.kept) and bool_or(not p.kept)
 			order by rank limit $4
 		)
-		select `+hitColumns+`, p.kept, c.id, c.blake3
+		select `+hitColumns+`, p.kept as in_kept, c.id as content_id, c.blake3 as digest
 		from groups g join places p on p.content_id = g.content_id join entries e on e.id = p.id`+hitJoins+`
 		order by g.rank, p.kept desc, v.label, e.path collate "C", e.id`, volumes, paths, minSize, limit)
 	if err != nil {
 		return nil, err
 	}
-	var groups []DedupeGroup
-	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		var keptCopy bool
-		var contentID int64
-		var digest []byte
-		h, err := scanHit(row, &keptCopy, &contentID, &digest)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if len(groups) == 0 || groups[len(groups)-1].ContentID != contentID {
-			if len(digest) != len(content.Digest{}) {
-				return struct{}{}, errors.New("invalid stored BLAKE3 digest")
-			}
-			g := DedupeGroup{ContentID: contentID, Ref: h.Ref, Size: h.Size}
-			copy(g.Digest[:], digest)
-			groups = append(groups, g)
+	groups := []DedupeGroup{}
+	for _, c := range copies {
+		if len(groups) == 0 || groups[len(groups)-1].ContentID != c.ContentID {
+			groups = append(groups, DedupeGroup{ContentID: c.ContentID, Digest: c.Digest, Ref: c.Ref, Size: c.Size})
 		}
 		g := &groups[len(groups)-1]
-		if keptCopy {
-			g.Kept = append(g.Kept, h)
+		if c.InKept {
+			g.Kept = append(g.Kept, c.Hit)
 		} else {
-			g.Extra = append(g.Extra, h)
+			g.Extra = append(g.Extra, c.Hit)
 		}
-		return struct{}{}, nil
-	})
-	return groups, err
+	}
+	return groups, nil
 }
 
 // DedupeMove records that the copy at EntryID now lives at MovedTo, in its
@@ -114,14 +104,4 @@ func (s *Store) RecordDedupeMove(ctx context.Context, m DedupeMove) error {
 		err = fail.Invalidf("entries %d and %d do not hold the same content", m.EntryID, m.KeptEntryID)
 	}
 	return err
-}
-
-func (s *Store) dedupeMove(ctx context.Context, entryID int64) (*DedupeMove, error) {
-	m := DedupeMove{EntryID: entryID}
-	err := s.pool.QueryRow(ctx, `select kept_entry_id, content_id, moved_to, moved_at from dedupe_moves where entry_id = $1`, entryID).
-		Scan(&m.KeptEntryID, &m.ContentID, &m.MovedTo, &m.MovedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return &m, err
 }

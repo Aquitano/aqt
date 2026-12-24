@@ -4,34 +4,15 @@ package find
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/search"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
-
-var ErrFilters = errors.New("incompatible search filters")
-
-// Lists is what the combined search reads: the ranked list of every kind,
-// the places that hold a content and a contact's identities.
-type Lists interface {
-	SearchMessages(ctx context.Context, q search.Query, f search.Filters, n int) (search.List, error)
-	SearchTexts(ctx context.Context, q search.Query, f search.Filters, n int) (search.List, error)
-	SearchAttachmentNames(ctx context.Context, q search.Query, f search.Filters, n int) (search.List, error)
-	SearchLibrary(ctx context.Context, l store.LibraryList, q search.Query, f search.Filters, n int) (search.List, error)
-	ContentPlaces(ctx context.Context, ids []int64) (map[int64]store.ContentPlaces, error)
-	ContactKeys(ctx context.Context, name string) ([]string, error)
-	RankEntries(ctx context.Context, q search.Query, n int) (search.List, error)
-	RankMembers(ctx context.Context, q search.Query, n int) (search.List, error)
-	RankMetadata(ctx context.Context, q search.Query, n int) (search.List, error)
-	RankAnalyses(ctx context.Context, q search.Query, n int) (search.List, error)
-	DiskPlaces(ctx context.Context, ids []int64, max int) (map[int64][]search.FilePlace, map[int64]int, error)
-}
 
 type Result struct {
 	Hits     []search.SearchHit `json:"hits" doc:"Best first. A page shorter than limit is the end of the list."`
@@ -48,21 +29,18 @@ const maxPlaces = 20
 // per list, each with a page and a count, twice when best match runs out of
 // records with every word, and three statements to list the places of the
 // files on the page.
-func Find(ctx context.Context, st Lists, q search.Query, f search.Filters, limit, offset int) (Result, error) {
+func Find(ctx context.Context, st *store.Store, q search.Query, f search.Filters, limit, offset int) (Result, error) {
 	result := Result{Hits: []search.SearchHit{}, Counts: []search.KindCount{}, Coverage: []string{}}
 	limit = page.Limit(limit)
-	if err := page.Check(limit, offset); err != nil {
-		return result, err
-	}
 	if err := f.Validate(); err != nil {
 		return result, err
 	}
 	var err error
 	if f.MessageScoped() && !f.Wants(search.KindMessage) && !f.Wants(search.KindFile) {
-		return result, fmt.Errorf("message filters cannot be combined with kind %s: %w", f.Kind, ErrFilters)
+		return result, fail.Invalidf("message filters cannot be combined with kind %s", f.Kind)
 	}
 	if f.Account != "" && (f.MessageScoped() || f.Kind == search.KindMessage) {
-		return result, fmt.Errorf("account cannot be combined with message filters: %w", ErrFilters)
+		return result, fail.Invalidf("account cannot be combined with message filters")
 	}
 	if f.Person != "" {
 		if f.Participants, err = st.ContactKeys(ctx, f.Person); err != nil {
@@ -125,7 +103,7 @@ func Find(ctx context.Context, st Lists, q search.Query, f search.Filters, limit
 
 // placeFiles gives each file hit its ref, its places and, when no list named
 // it, the name of its first place.
-func placeFiles(ctx context.Context, st Lists, onDisks bool, hits []search.SearchHit) error {
+func placeFiles(ctx context.Context, st *store.Store, onDisks bool, hits []search.SearchHit) error {
 	var ids []int64
 	for _, h := range hits {
 		if h.ContentID != 0 {

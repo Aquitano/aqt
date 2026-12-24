@@ -1,3 +1,5 @@
+import { win32 } from "node:path";
+
 import {
   appDataDir,
   type HostEnv,
@@ -7,31 +9,28 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect, FileSystem, Path } from "effect";
 
+import { joinFrom } from "../roots.ts";
+
 const databaseName = "state.vscdb";
 
 const installations = ["Cursor", "Cursor Nightly"] as const;
-
-const separatorOf = (host: HostEnv): string => (host.os === "win32" ? "\\" : "/");
-
-const parentOf = (path: string): string => {
-  const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  if (index < 0) return ".";
-  return index === 0 ? path.slice(0, 1) : path.slice(0, index);
-};
 
 const overrideRoots = (host: HostEnv): ReadonlyArray<SourceRoot> => {
   const configured = host.env["TURNSTASH_CURSOR_DB"]?.trim();
   if (configured === undefined || configured === "") return [];
   const path = configured.replace(/[\\/]+$/, "");
   return [
-    { path: path.endsWith(databaseName) ? parentOf(path) : path, label: "TURNSTASH_CURSOR_DB" },
+    {
+      path: path.endsWith(databaseName) ? win32.dirname(path) : path,
+      label: "TURNSTASH_CURSOR_DB",
+    },
   ];
 };
 
 const roots = (host: HostEnv): ReadonlyArray<SourceRoot> => [
   ...overrideRoots(host),
   ...installations.map((installation) => ({
-    path: [appDataDir(host), installation, "User", "globalStorage"].join(separatorOf(host)),
+    path: joinFrom(host, appDataDir(host), installation, "User", "globalStorage"),
     label: installation,
   })),
 ];

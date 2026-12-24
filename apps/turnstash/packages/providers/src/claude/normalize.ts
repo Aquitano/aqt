@@ -8,25 +8,21 @@ import {
   jsonString as asString,
   type LimitHit,
   parseJsonObject,
-  storedBlobOf,
   streamPartsOf,
   type MessagePart,
   type NormalizedConversation,
-  type NormalizedMessage,
   type NormalizedRequest,
-  type NormalizedToolExecution,
   type Normalizer,
   type RequestSpeed,
   type Role,
   type SourceRecordRow,
   type StreamId,
-  textOfParts,
   type Usage,
   withJsonField,
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
 
-import { toolExecutionOf, type ToolDraft } from "../tool-draft.ts";
+import { defined, imageOf, messageOf, textsOf, toolLog } from "../build.ts";
 
 type Json = Schema.Json;
 
@@ -92,7 +88,6 @@ interface MessageDraft {
   readonly path: string;
   readonly createdAt: string;
   readonly parentUuid: string | undefined;
-  parentMessageKey: string | undefined;
   readonly parts: Array<MessagePart>;
 }
 
@@ -133,22 +128,25 @@ const usageOf = (usage: Schema.JsonObject): Usage => {
 const requestsOf = (draft: RequestDraft): ReadonlyArray<NormalizedRequest> => {
   if (draft.synthetic || draft.usage === undefined) return [];
   const usage = draft.usage;
-  const speed = speedOf(usage);
-  const shared = {
-    messageKey: draft.messageKey,
-    requestedAt: draft.requestedAt,
-    usageBasis: "reported",
-    sourceRecordKey: draft.recordKey,
-    ...(speed === undefined ? {} : { speed }),
-  } as const;
-  const withModel = (model: string | undefined) => {
-    const modelRaw = model ?? "unknown";
-    const routeHint = routeHintOf(modelRaw);
-    return { modelRaw, ...(routeHint === undefined ? {} : { routeHint }) };
-  };
+  const request = (
+    requestKey: string,
+    modelRaw: string | undefined = "unknown",
+    tokens: Schema.JsonObject = usage,
+  ): NormalizedRequest =>
+    defined({
+      requestKey,
+      messageKey: draft.messageKey,
+      modelRaw,
+      routeHint: routeHintOf(modelRaw),
+      requestedAt: draft.requestedAt,
+      usage: usageOf(tokens),
+      usageBasis: "reported",
+      speed: speedOf(usage),
+      sourceRecordKey: draft.recordKey,
+    });
   const iterations = asArray(usage["iterations"]);
   return [
-    { requestKey: draft.messageKey, ...withModel(draft.model), ...shared, usage: usageOf(usage) },
+    request(draft.messageKey, draft.model),
     ...iterations.flatMap((value, index): ReadonlyArray<NormalizedRequest> => {
       const iteration = asObject(value);
       if (iteration === undefined) return [];
@@ -158,58 +156,26 @@ const requestsOf = (draft: RequestDraft): ReadonlyArray<NormalizedRequest> => {
       const model =
         asString(iteration["model"]) ??
         (advisor ? (draft.advisorModel ?? draft.model) : draft.model);
-      return [
-        {
-          requestKey: `${draft.messageKey}#${index}`,
-          ...withModel(model),
-          ...shared,
-          usage: usageOf(iteration),
-        },
-      ];
+      return [request(`${draft.messageKey}#${index}`, model, iteration)];
     }),
   ];
 };
 
-const base64Bytes = (data: string): number => Math.floor((data.replace(/=+$/, "").length * 3) / 4);
-
-const blobBytes = (data: Schema.Json | undefined): number | undefined => {
-  if (isOmittedBlob(data)) return data.bytes;
-  const encoded = asString(data);
-  return encoded === undefined ? undefined : base64Bytes(encoded);
-};
-
 const imagePartOf = (block: Schema.JsonObject): MessagePart => {
   const source = asObject(block["source"]);
-  const mediaType = asString(source?.["media_type"]);
-  const bytes = blobBytes(source?.["data"]);
-  return {
-    type: "image",
-    ...(mediaType === undefined ? {} : { mediaType }),
-    ...(bytes === undefined ? {} : { bytes }),
-    ...storedBlobOf(source?.["data"]),
-  };
+  return imageOf(source?.["data"], asString(source?.["media_type"]));
 };
 
 const inlinePartOf = (value: Json | undefined): MessagePart | undefined => {
   if (typeof value === "string") return { type: "text", text: value };
   if (!isArray(value) && isOmittedBlob(value) && value.mediaType?.startsWith("image/"))
-    return {
-      type: "image",
-      mediaType: value.mediaType,
-      bytes: value.bytes,
-      ...storedBlobOf(value),
-    };
+    return imageOf(value, value.mediaType);
   return undefined;
 };
 
 const textOfContent = (content: Json | undefined): string | null => {
   if (typeof content === "string") return content;
-  if (!isArray(content)) return null;
-  const texts = content.flatMap((value) => {
-    const block = asObject(value);
-    const text = block === undefined ? undefined : asString(block["text"]);
-    return text === undefined ? [] : [text];
-  });
+  const texts = textsOf(content);
   return texts.length === 0 ? null : texts.join("\n");
 };
 
@@ -248,7 +214,7 @@ const normalize = (
 ): NormalizedConversation | null => {
   const messages: Array<MessageDraft> = [];
   const assistants = new Map<string, MessageDraft>();
-  const tools = new Map<string, ToolDraft>();
+  const tools = toolLog();
   const groups = new Map<string, RequestDraft>();
   const messageOfUuid = new Map<string, string>();
   const messageOfToolCall = new Map<string, string>();
@@ -305,12 +271,9 @@ const normalize = (
         (requestedBy !== undefined && requestedBy !== conversationKey);
       if (!copied && record["isApiErrorMessage"] === true && record["error"] === "rate_limit") {
         const text = textOfContent(message["content"]) ?? "Usage limit reached";
-        const windowMinutes = limitWindowOf(text);
-        limitHits.push({
-          occurredAt: createdAt,
-          message: text,
-          ...(windowMinutes === undefined ? {} : { windowMinutes }),
-        });
+        limitHits.push(
+          defined({ occurredAt: createdAt, message: text, windowMinutes: limitWindowOf(text) }),
+        );
       }
       const messageKey = asString(message["id"]) ?? fallbackKey;
       const blockIndex = record["apiBlockIndex"];
@@ -327,7 +290,6 @@ const normalize = (
           path: entry.path,
           createdAt,
           parentUuid,
-          parentMessageKey: undefined,
           parts: [],
         };
         assistants.set(messageKey, draft);
@@ -351,17 +313,8 @@ const normalize = (
           const input = block["input"] ?? null;
           draft.parts.push({ type: "tool_call", toolKey, name, input });
           messageOfToolCall.set(toolKey, messageKey);
-          if (!tools.has(toolKey)) {
-            tools.set(toolKey, {
-              messageKey,
-              name,
-              input,
-              output: null,
-              status: "unknown",
-              startedAt: createdAt,
-              endedAt: undefined,
-            });
-          }
+          if (tools.get(toolKey) === undefined)
+            tools.record(toolKey, { messageKey, name, input, startedAt: createdAt });
         } else {
           draft.parts.push({ type: "opaque", kind: blockType ?? "unknown", data: block });
         }
@@ -425,12 +378,12 @@ const normalize = (
                 if (part?.type === "image") parts.push(part);
               }
             }
-            const tool = tools.get(toolKey);
-            if (tool !== undefined) {
-              tool.output = output;
-              tool.status = isError ? "error" : "ok";
-              tool.endedAt = createdAt;
-            }
+            if (tools.get(toolKey) !== undefined)
+              tools.record(toolKey, {
+                output,
+                status: isError ? "error" : "ok",
+                endedAt: createdAt,
+              });
           } else {
             parts.push({ type: "opaque", kind: blockType ?? "unknown", data: block });
           }
@@ -465,7 +418,6 @@ const normalize = (
       path: entry.path,
       createdAt,
       parentUuid,
-      parentMessageKey: undefined,
       parts,
     };
     if (uuid !== undefined) messageOfUuid.set(uuid, draft.messageKey);
@@ -474,51 +426,41 @@ const normalize = (
 
   if (messages.length === 0) return null;
 
-  for (const draft of messages) {
+  const normalizedMessages = messages.map((draft, seq) => {
     const parent =
       draft.parentUuid === undefined
         ? messageOfToolCall.get(spawnOfPath.get(draft.path) ?? "")
         : messageOfUuid.get(draft.parentUuid);
-    draft.parentMessageKey = parent === draft.messageKey ? undefined : parent;
-  }
+    return messageOf({
+      messageKey: draft.messageKey,
+      seq,
+      role: draft.role,
+      parentMessageKey: parent === draft.messageKey ? undefined : parent,
+      createdAt: draft.createdAt,
+      parts: draft.parts,
+    });
+  });
 
-  const normalizedMessages: ReadonlyArray<NormalizedMessage> = messages.map((draft, seq) => ({
-    messageKey: draft.messageKey,
-    seq,
-    role: draft.role,
-    ...(draft.parentMessageKey === undefined ? {} : { parentMessageKey: draft.parentMessageKey }),
-    createdAt: draft.createdAt,
-    parts: draft.parts,
-    text: textOfParts(draft.parts),
-  }));
-
-  const toolExecutions: ReadonlyArray<NormalizedToolExecution> = [...tools].map(([toolKey, tool]) =>
-    toolExecutionOf(toolKey, tool),
-  );
-
-  let startedAt = messages[0]?.createdAt ?? "";
-  let endedAt = startedAt;
-  for (const message of messages) {
-    if (Date.parse(message.createdAt) < Date.parse(startedAt)) startedAt = message.createdAt;
-    if (Date.parse(message.createdAt) > Date.parse(endedAt)) endedAt = message.createdAt;
-  }
+  const times = messages
+    .map((message) => message.createdAt)
+    .toSorted((a, b) => Date.parse(a) - Date.parse(b));
   const firstUserText = normalizedMessages.find((message) => message.role === "user")?.text;
   const title =
     customTitle ?? aiTitle ?? (firstUserText === undefined ? undefined : titleOf(firstUserText));
 
-  return {
+  return defined({
     conversationKey,
-    ...(title === undefined || title === "" ? {} : { title }),
-    ...(projectPath === undefined ? {} : { projectPath }),
-    ...(gitBranch === undefined ? {} : { gitBranch }),
-    ...(clientVersion === undefined ? {} : { clientVersion }),
-    startedAt,
-    endedAt,
+    title: title || undefined,
+    projectPath,
+    gitBranch,
+    clientVersion,
+    startedAt: times[0] ?? "",
+    endedAt: times.at(-1) ?? "",
     messages: normalizedMessages,
-    toolExecutions,
+    toolExecutions: tools.all(),
     requests: [...groups.values()].flatMap(requestsOf),
-    ...(limitHits.length === 0 ? {} : { limitHits }),
-  };
+    limitHits: limitHits.length === 0 ? undefined : limitHits,
+  });
 };
 
 const repeatedChars = 1024;

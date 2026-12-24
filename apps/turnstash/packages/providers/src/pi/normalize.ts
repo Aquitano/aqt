@@ -1,17 +1,15 @@
 import {
   isJsonObject as isObject,
-  isOmittedBlob,
-  isoTimestampOf,
+  isoTimestampOf as isoOf,
+  jsonArray,
   jsonCount,
+  jsonString as stringOf,
   parseJsonObject,
-  storedBlobOf,
   streamPartsOf,
   textOfParts,
   type MessagePart,
   type NormalizedConversation,
-  type NormalizedMessage,
   type NormalizedRequest,
-  type NormalizedToolExecution,
   type Normalizer,
   type SourceRecordRow,
   type StreamId,
@@ -19,15 +17,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
 
-import { toolExecutionOf, type ToolDraft } from "../tool-draft.ts";
-
-const asArray = (value: Schema.Json | undefined): Schema.JsonArray | null =>
-  Array.isArray(value) ? value : null;
-
-const asString = (value: Schema.Json | undefined): string | null =>
-  typeof value === "string" && value !== "" ? value : null;
-
-const asIso = (value: Schema.Json | undefined): string | null => isoTimestampOf(value) ?? null;
+import { defined, imageOf, messageOf, toolLog, uniqueBy } from "../build.ts";
 
 const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -60,108 +50,79 @@ interface Entry {
   readonly offset: number;
   readonly observedAt: string;
   readonly type: string;
-  readonly id: string | null;
-  readonly parentId: string | null;
-  readonly timestamp: string | null;
+  readonly id: string | undefined;
+  readonly parentId: string | undefined;
+  readonly timestamp: string | undefined;
   readonly value: Schema.JsonObject;
 }
 
-const readEntry = (row: SourceRecordRow): Entry | null => {
+const readEntry = (row: SourceRecordRow): ReadonlyArray<Entry> => {
   const value = parseJsonObject(row.payload);
-  if (value === undefined) return null;
-  const type = asString(value["type"]);
-  if (type === null) return null;
+  const type = stringOf(value?.["type"]);
+  if (value === undefined || type === undefined) return [];
   const message = value["message"];
   const offset = Number(row.recordKey);
-  return {
-    streamId: row.streamId,
-    recordKey: row.recordKey,
-    offset: Number.isFinite(offset) ? offset : 0,
-    observedAt: row.observedAt,
-    type,
-    id: asString(value["id"]),
-    parentId: asString(value["parentId"]),
-    timestamp:
-      asIso(value["timestamp"]) ?? asIso(isObject(message) ? message["timestamp"] : undefined),
-    value,
-  };
+  return [
+    {
+      streamId: row.streamId,
+      recordKey: row.recordKey,
+      offset: Number.isFinite(offset) ? offset : 0,
+      observedAt: row.observedAt,
+      type,
+      id: stringOf(value["id"]),
+      parentId: stringOf(value["parentId"]),
+      timestamp:
+        isoOf(value["timestamp"]) ?? isoOf(isObject(message) ? message["timestamp"] : undefined),
+      value,
+    },
+  ];
 };
 
-const orderedEntries = (records: ReadonlyArray<SourceRecordRow>): ReadonlyArray<Entry> => {
-  const entries: Array<Entry> = [];
-  for (const record of records) {
-    const entry = readEntry(record);
-    if (entry !== null) entries.push(entry);
-  }
-  entries.sort((a, b) => a.offset - b.offset || a.streamId.localeCompare(b.streamId));
-  const seen = new Set<string>();
-  return entries.filter((entry) => {
-    const key = entry.id ?? `offset:${entry.offset}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-};
-
-const base64Bytes = (data: string): number => {
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
-};
-
-const imageBytes = (data: Schema.Json | undefined): number | null => {
-  if (isOmittedBlob(data)) return data.bytes;
-  const encoded = asString(data);
-  return encoded === null ? null : base64Bytes(encoded);
-};
+const orderedEntries = (records: ReadonlyArray<SourceRecordRow>): ReadonlyArray<Entry> =>
+  uniqueBy(
+    records
+      .flatMap(readEntry)
+      .toSorted((a, b) => a.offset - b.offset || a.streamId.localeCompare(b.streamId)),
+    (entry) => entry.id ?? `offset:${entry.offset}`,
+  );
 
 const partsOfItem = (value: Schema.Json): ReadonlyArray<MessagePart> => {
   if (!isObject(value)) return [];
-  const kind = asString(value["type"]);
+  const kind = stringOf(value["type"]);
   switch (kind) {
     case "text": {
-      const text = asString(value["text"]);
-      return text === null ? [] : [{ type: "text", text }];
+      const text = stringOf(value["text"]);
+      return text === undefined ? [] : [{ type: "text", text }];
     }
     case "thinking": {
-      const text = asString(value["thinking"]);
-      return text === null ? [] : [{ type: "thinking", text }];
+      const text = stringOf(value["thinking"]);
+      return text === undefined ? [] : [{ type: "thinking", text }];
     }
     case "toolCall": {
-      const toolKey = asString(value["id"]);
-      const name = asString(value["name"]);
-      return toolKey === null || name === null
+      const toolKey = stringOf(value["id"]);
+      const name = stringOf(value["name"]);
+      return toolKey === undefined || name === undefined
         ? []
         : [{ type: "tool_call", toolKey, name, input: value["arguments"] ?? null }];
     }
-    case "image": {
-      const mediaType = asString(value["mimeType"]);
-      const bytes = imageBytes(value["data"]);
-      return [
-        {
-          type: "image",
-          ...(mediaType === null ? {} : { mediaType }),
-          ...(bytes === null ? {} : { bytes }),
-          ...storedBlobOf(value["data"]),
-        },
-      ];
-    }
+    case "image":
+      return [imageOf(value["data"], stringOf(value["mimeType"]))];
     default:
-      return kind === null ? [] : [{ type: "opaque", kind, data: value }];
+      return kind === undefined ? [] : [{ type: "opaque", kind, data: value }];
   }
 };
 
 const partsOfContent = (content: Schema.Json | undefined): ReadonlyArray<MessagePart> => {
   if (typeof content === "string") return content === "" ? [] : [{ type: "text", text: content }];
-  const items = asArray(content);
-  return items === null ? [] : items.flatMap(partsOfItem);
+  return jsonArray(content).flatMap(partsOfItem);
 };
 
 const partsOfCustom = (entry: Entry): ReadonlyArray<MessagePart> => {
-  const kind = asString(entry.value["customType"]) ?? entry.type;
-  const content = asString(entry.value["content"]);
+  const kind = stringOf(entry.value["customType"]) ?? entry.type;
+  const content = stringOf(entry.value["content"]);
   const data = entry.value["data"] ?? entry.value["details"];
   const parts: Array<MessagePart> = [];
-  if (content !== null) parts.push({ type: "text", text: content });
+  if (content !== undefined) parts.push({ type: "text", text: content });
   if (data !== undefined) parts.push({ type: "opaque", kind, data });
   return parts;
 };
@@ -185,26 +146,16 @@ const isBillable = (usage: Usage): boolean =>
   usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens + usage.cacheWrite1hTokens >
     0 || usage.outputTokens > 0;
 
-const qualifiedModel = (model: string, provider: string | null): string =>
-  model.includes("/") || provider === null ? model : `${provider}/${model}`;
+const qualifiedModel = (model: string, provider: string | undefined): string =>
+  model.includes("/") || provider === undefined ? model : `${provider}/${model}`;
 
 interface MessageDraft {
   readonly messageKey: string;
   readonly role: "user" | "assistant" | "system";
-  readonly parentId: string | null;
+  readonly parentId: string | undefined;
   readonly createdAt: string;
   readonly parts: ReadonlyArray<MessagePart>;
 }
-
-const emptyToolDraft = (name: string): ToolDraft => ({
-  name,
-  input: null,
-  output: null,
-  status: "unknown",
-  messageKey: undefined,
-  startedAt: undefined,
-  endedAt: undefined,
-});
 
 const normalize = (
   conversationKey: string,
@@ -215,24 +166,24 @@ const normalize = (
 
   const session = entries.find((entry) => entry.type === "session");
   const drafts: Array<MessageDraft> = [];
-  const tools = new Map<string, ToolDraft>();
+  const tools = toolLog();
   const requests: Array<NormalizedRequest> = [];
   const requestKeys = new Set<string>();
-  let title: string | null = null;
-  let sessionModel: string | null = null;
+  let title: string | undefined;
+  let sessionModel: string | undefined;
 
   for (const entry of entries) {
     const messageKey = entry.id ?? `offset:${entry.offset}`;
     const createdAt = entry.timestamp ?? session?.timestamp ?? entry.observedAt;
 
     if (entry.type === "session_info") {
-      title = asString(entry.value["name"]) ?? title;
+      title = stringOf(entry.value["name"]) ?? title;
       continue;
     }
     if (entry.type === "model_change") {
-      const modelId = asString(entry.value["modelId"]);
-      if (modelId !== null)
-        sessionModel = qualifiedModel(modelId, asString(entry.value["provider"]));
+      const modelId = stringOf(entry.value["modelId"]);
+      if (modelId !== undefined)
+        sessionModel = qualifiedModel(modelId, stringOf(entry.value["provider"]));
       continue;
     }
     if (entry.type === "custom" || entry.type === "custom_message") {
@@ -246,18 +197,17 @@ const normalize = (
 
     const message = entry.value["message"];
     if (!isObject(message)) continue;
-    const role = asString(message["role"]);
+    const role = stringOf(message["role"]);
 
     if (role === "toolResult") {
-      const toolKey = asString(message["toolCallId"]);
-      if (toolKey === null) continue;
-      const name = asString(message["toolName"]);
-      const draft = tools.get(toolKey) ?? emptyToolDraft(name ?? "unknown");
-      if (name !== null) draft.name = name;
-      draft.output = textOfParts(partsOfContent(message["content"]));
-      draft.status = message["isError"] === true ? "error" : "ok";
-      draft.endedAt = createdAt;
-      tools.set(toolKey, draft);
+      const toolKey = stringOf(message["toolCallId"]);
+      if (toolKey === undefined) continue;
+      tools.record(toolKey, {
+        name: stringOf(message["toolName"]),
+        output: textOfParts(partsOfContent(message["content"])),
+        status: message["isError"] === true ? "error" : "ok",
+        endedAt: createdAt,
+      });
       continue;
     }
     if (role !== "user" && role !== "assistant" && role !== "system") continue;
@@ -267,76 +217,65 @@ const normalize = (
 
     for (const part of parts) {
       if (part.type !== "tool_call") continue;
-      const draft = tools.get(part.toolKey) ?? emptyToolDraft(part.name);
-      draft.name = part.name;
-      draft.input = part.input;
-      draft.messageKey = messageKey;
-      draft.startedAt = createdAt;
-      tools.set(part.toolKey, draft);
+      const { toolKey, name, input } = part;
+      tools.record(toolKey, { messageKey, name, input, startedAt: createdAt });
     }
 
     const usageValue = message["usage"];
     if (role !== "assistant" || !isObject(usageValue)) continue;
     const usage = usageOf(usageValue);
     if (!isBillable(usage)) continue;
-    const provider = asString(message["provider"]);
-    const model = asString(message["model"]);
-    const candidate = asString(message["responseId"]) ?? messageKey;
+    const provider = stringOf(message["provider"]);
+    const model = stringOf(message["model"]);
+    const candidate = stringOf(message["responseId"]) ?? messageKey;
     const requestKey = requestKeys.has(candidate) ? `${candidate}:${entry.offset}` : candidate;
     requestKeys.add(requestKey);
-    requests.push({
-      requestKey,
-      messageKey,
-      modelRaw: model === null ? (sessionModel ?? "unknown") : qualifiedModel(model, provider),
-      ...(provider === null ? {} : { routeHint: provider }),
-      requestedAt: createdAt,
-      usage,
-      usageBasis: "reported",
-      sourceRecordKey: entry.recordKey,
-    });
+    requests.push(
+      defined({
+        requestKey,
+        messageKey,
+        modelRaw:
+          model === undefined ? (sessionModel ?? "unknown") : qualifiedModel(model, provider),
+        routeHint: provider,
+        requestedAt: createdAt,
+        usage,
+        usageBasis: "reported",
+        sourceRecordKey: entry.recordKey,
+      }),
+    );
   }
 
   const draftKeys = new Set(drafts.map((draft) => draft.messageKey));
-  const messages: ReadonlyArray<NormalizedMessage> = drafts.map((draft, seq) => ({
-    messageKey: draft.messageKey,
-    seq,
-    role: draft.role,
-    ...(draft.parentId !== null && draftKeys.has(draft.parentId)
-      ? { parentMessageKey: draft.parentId }
-      : {}),
-    createdAt: draft.createdAt,
-    parts: draft.parts,
-    text: textOfParts(draft.parts),
-  }));
-
-  const toolExecutions: ReadonlyArray<NormalizedToolExecution> = [...tools].map(
-    ([toolKey, draft]) => toolExecutionOf(toolKey, draft),
+  const messages = drafts.map(({ parentId, ...draft }, seq) =>
+    messageOf({
+      ...draft,
+      seq,
+      parentMessageKey: parentId !== undefined && draftKeys.has(parentId) ? parentId : undefined,
+    }),
   );
-
+  const toolExecutions = tools.all();
   if (messages.length === 0 && toolExecutions.length === 0) return null;
 
   const stamps = entries
-    .flatMap((entry) => (entry.timestamp === null ? [] : [entry.timestamp]))
+    .flatMap((entry) => (entry.timestamp === undefined ? [] : [entry.timestamp]))
     .sort();
-  const fallback = asIso(entries[0]?.observedAt) ?? new Date(0).toISOString();
+  const fallback = isoOf(entries[0]?.observedAt) ?? new Date(0).toISOString();
   const startedAt = session?.timestamp ?? stamps[0] ?? fallback;
   const endedAt = stamps.at(-1) ?? startedAt;
-  const parentSession = asString(session?.value["parentSession"]);
-  const projectPath = asString(session?.value["cwd"]);
+  const parentSession = stringOf(session?.value["parentSession"]);
 
-  return {
+  return defined({
     conversationKey,
-    ...(parentSession === null
-      ? {}
-      : { parentConversationKey: conversationKeyFromPath(parentSession) }),
-    ...(title === null ? {} : { title }),
-    ...(projectPath === null ? {} : { projectPath }),
+    parentConversationKey:
+      parentSession === undefined ? undefined : conversationKeyFromPath(parentSession),
+    title,
+    projectPath: stringOf(session?.value["cwd"]),
     startedAt,
     endedAt,
     messages,
     toolExecutions,
     requests,
-  };
+  });
 };
 
 export const piNormalizer: Normalizer = {

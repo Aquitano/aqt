@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
 
@@ -62,100 +62,69 @@ func Sync(ctx context.Context, target importer.Target, dataDir string, full bool
 // runSync is Sync with the API client already built, which is the seam the
 // tests use to drive both modes against a stub Gmail.
 func runSync(ctx context.Context, c *client, target importer.Target, full bool) (SyncResult, error) {
-	st := target.Store
-	state, err := loadState(ctx, st)
+	state, err := loadState(ctx, target.Store)
 	if err != nil {
 		return SyncResult{}, err
-	}
-	if full {
-		state.HistoryID = ""
-	}
-
-	if state.HistoryID == "" {
-		return backfill(ctx, c, target, state)
-	}
-
-	ids, newHistoryID, ok, err := c.listHistory(ctx, state.HistoryID)
-	if err != nil {
-		return SyncResult{}, err
-	}
-	if !ok {
-		fmt.Fprintln(os.Stderr, "bank: gmail history expired, falling back to a full mailbox walk (dedup makes this safe)")
-		state.HistoryID = ""
-		return backfill(ctx, c, target, state)
 	}
 	res := SyncResult{Mode: "incremental"}
-	if err := fetchAll(ctx, c, target, ids, state, &res); err != nil {
-		saveQuarantine(ctx, st, state, &res)
-		return res, err
-	}
-	return res, finish(ctx, st, state, newHistoryID, &res)
-}
-
-func backfill(ctx context.Context, c *client, target importer.Target, state *syncState) (SyncResult, error) {
-	st := target.Store
-	res := SyncResult{Mode: "backfill"}
-	// Snapshot the history id before listing: anything that arrives during the
-	// walk is covered by the next incremental run.
-	prof, err := c.profile(ctx)
-	if err != nil {
-		return res, err
-	}
 	var ids []string
-	if err := c.listMessageIDs(ctx, func(id string) error {
-		ids = append(ids, id)
-		return nil
-	}); err != nil {
-		return res, err
-	}
-	fmt.Fprintf(os.Stderr, "bank: gmail backfill for %s: %d messages\n", prof.EmailAddress, len(ids))
-	if err := fetchAll(ctx, c, target, ids, state, &res); err != nil {
-		saveQuarantine(ctx, st, state, &res)
-		return res, err
-	}
-	return res, finish(ctx, st, state, prof.HistoryID, &res)
-}
-
-// finish records the run. Advancing the checkpoint past a message that may yet
-// succeed would lose it forever — it never reappears in a later history delta
-// — so a retryable failure holds the old history id. Quarantined ids are
-// persisted either way: they are the reason the checkpoint may move at all,
-// and remembering them keeps the next run from re-fetching known-dead mail.
-func finish(ctx context.Context, st *store.Store, state *syncState, newHistoryID string, res *SyncResult) error {
-	if res.Failed > 0 {
-		if err := saveState(ctx, st, state); err != nil {
-			return err
+	var historyID string
+	expired := false
+	if !full && state.HistoryID != "" {
+		ids, historyID, err = c.listHistory(ctx, state.HistoryID)
+		if expired = errors.Is(err, errNotFound); expired {
+			fmt.Fprintln(os.Stderr, "bank: gmail history expired, falling back to a full mailbox walk (dedup makes this safe)")
+		} else if err != nil {
+			return SyncResult{}, err
 		}
-		return fmt.Errorf("%d messages failed; sync state not advanced, next run will retry them", res.Failed)
 	}
-	if newHistoryID != "" {
-		state.HistoryID = newHistoryID
+	if full || expired || state.HistoryID == "" {
+		res.Mode, state.HistoryID = "backfill", ""
+		// Snapshot the history id before listing: anything that arrives during
+		// the walk is covered by the next incremental run.
+		prof, err := c.profile(ctx)
+		if err != nil {
+			return res, err
+		}
+		if ids, err = c.listMessageIDs(ctx); err != nil {
+			return res, err
+		}
+		historyID = prof.HistoryID
+		fmt.Fprintf(os.Stderr, "bank: gmail backfill for %s: %d messages\n", prof.EmailAddress, len(ids))
 	}
-	return saveState(ctx, st, state)
-}
 
-// saveQuarantine keeps what an aborted run learned about permanently dead
-// ids. An error out of fetchAll skips finish entirely, and forgetting the
-// quarantine means re-fetching the same gone messages on every later run. The
-// checkpoint is left exactly where it was, so nothing is skipped.
-func saveQuarantine(ctx context.Context, st *store.Store, state *syncState, res *SyncResult) {
-	if res.Quarantined == 0 {
-		return
+	err = fetchAll(ctx, c, target, ids, state, &res)
+	// Advancing the checkpoint past a message that may yet succeed would lose
+	// it forever, because it never reappears in a later history delta. The
+	// quarantine is saved either way, so no later run fetches dead mail again.
+	aborted := err != nil
+	if res.Failed > 0 {
+		err = errors.Join(err, fmt.Errorf("%d messages failed; sync state not advanced, next run will retry them", res.Failed))
 	}
-	if err := saveState(ctx, st, state); err != nil {
-		fmt.Fprintf(os.Stderr, "bank: gmail: quarantine not persisted: %v\n", err)
+	if err == nil && historyID != "" {
+		state.HistoryID = historyID
 	}
+	if !aborted || res.Quarantined > 0 {
+		err = errors.Join(err, saveState(context.WithoutCancel(ctx), target.Store, state))
+	}
+	return res, err
 }
 
 func fetchAll(ctx context.Context, c *client, target importer.Target, ids []string, state *syncState, res *SyncResult) error {
-	var inserted, duplicates, attachments, failed, done atomic.Int64
-	quarantined := &quarantine{state: state}
-	// The dispatch loop keeps running while workers are already quarantining
-	// their 404s, so it must not read the map those writes go into.
-	dead := make(map[string]struct{}, len(state.Quarantined))
-	for id := range state.Quarantined {
-		dead[id] = struct{}{}
+	var mu sync.Mutex // guards state.Quarantined and res
+	done := 0
+	quarantine := func(id, reason string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if state.Quarantined == nil {
+			state.Quarantined = map[string]string{}
+		}
+		state.Quarantined[id] = reason
+		res.Quarantined++
+		res.QuarantinedIDs = append(res.QuarantinedIDs, id)
 	}
+	// Workers add to the quarantine while the loop below still dispatches.
+	dead := maps.Clone(state.Quarantined)
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchWorkers)
@@ -165,18 +134,22 @@ func fetchAll(ctx context.Context, c *client, target importer.Target, ids []stri
 		}
 		g.Go(func() error {
 			defer func() {
-				if n := done.Add(1); n%500 == 0 {
-					fmt.Fprintf(os.Stderr, "bank: gmail %d/%d\n", n, len(ids))
+				mu.Lock()
+				defer mu.Unlock()
+				if done++; done%500 == 0 {
+					fmt.Fprintf(os.Stderr, "bank: gmail %d/%d\n", done, len(ids))
 				}
 			}()
 			msg, err := c.getRaw(ctx, id)
+			if errors.Is(err, errNotFound) {
+				quarantine(id, "gone from the mailbox (404)")
+				return nil
+			}
 			if err != nil {
-				if errors.Is(err, errNotFound) {
-					quarantined.add(id, "gone from the mailbox (404)")
-					return nil
-				}
-				failed.Add(1)
 				fmt.Fprintf(os.Stderr, "bank: gmail message %s: %v\n", id, err)
+				mu.Lock()
+				defer mu.Unlock()
+				res.Failed++
 				return nil
 			}
 			options, err := json.Marshal(eml.EMLOptions{Source: "gmail", ExternalID: msg.ID, ThreadID: msg.ThreadID, SentAt: msg.InternalDate})
@@ -184,34 +157,29 @@ func fetchAll(ctx context.Context, c *client, target importer.Target, ids []stri
 				return err
 			}
 			raw, err := importer.Import(ctx, target, "eml", msg.ID+".eml", bytes.NewReader(msg.Raw), options)
+			if fail.IsOp(err) {
+				return err
+			}
 			if err == nil && raw.Report.Issues[ingest.Rejected] > 0 {
 				err = rejection(raw.Report)
 			}
-			switch {
-			case err == nil:
-			case fail.IsOp(err):
-				return err
-			default:
+			if err != nil {
 				// The raw input is stored; re-fetching will produce the same
 				// unparseable message, so retrying forever helps nobody.
-				quarantined.add(id, "unparseable: "+err.Error())
+				quarantine(id, "unparseable: "+err.Error())
 				fmt.Fprintf(os.Stderr, "bank: gmail message %s quarantined: %v\n", id, err)
 				return nil
 			}
-			inserted.Add(int64(raw.Report.Inserted))
-			duplicates.Add(int64(raw.Report.Duplicates + raw.Report.Retired))
-			attachments.Add(int64(raw.Report.Attachments))
+			mu.Lock()
+			defer mu.Unlock()
+			res.Inserted += int64(raw.Report.Inserted)
+			res.Duplicates += int64(raw.Report.Duplicates + raw.Report.Retired)
+			res.Attachments += int64(raw.Report.Attachments)
 			return nil
 		})
 	}
 	err := g.Wait()
-	res.Inserted += inserted.Load()
-	res.Duplicates += duplicates.Load()
-	res.Attachments += attachments.Load()
-	res.Failed += failed.Load()
-	res.Quarantined += int64(len(quarantined.added))
-	res.QuarantinedIDs = append(res.QuarantinedIDs, quarantined.added...)
-	sort.Strings(res.QuarantinedIDs)
+	slices.Sort(res.QuarantinedIDs)
 	return err
 }
 
@@ -222,26 +190,6 @@ func rejection(report ingest.Report) error {
 		}
 	}
 	return errors.New("rejected by the eml source")
-}
-
-// quarantine records permanently unavailable message ids into the sync state.
-type quarantine struct {
-	mu    sync.Mutex
-	state *syncState
-	added []string
-}
-
-func (q *quarantine) add(id, reason string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.state.Quarantined == nil {
-		q.state.Quarantined = map[string]string{}
-	}
-	if _, seen := q.state.Quarantined[id]; seen {
-		return
-	}
-	q.state.Quarantined[id] = reason
-	q.added = append(q.added, id)
 }
 
 func loadState(ctx context.Context, st *store.Store) (*syncState, error) {

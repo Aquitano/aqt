@@ -5,7 +5,6 @@ package linkedin
 
 import (
 	"context"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -24,63 +23,33 @@ type Options struct{}
 
 func (Source) Kind() string { return "linkedin" }
 
-type message struct {
-	ConversationID string
-	Title          string
-	Thread         string
-	From           string
-	To             string
-	Subject        string
-	Body           string
-	SentAt         time.Time
-}
-
-func (Source) Parse(ctx context.Context, raw ingest.Raw, _ Options, out ingest.Emitter) error {
+func (Source) Parse(_ context.Context, raw ingest.Raw, _ Options, out ingest.Emitter) error {
 	msgs, err := readMessages(raw)
 	if err != nil {
 		return err
 	}
-	for i, m := range msgs {
-		locator := fmt.Sprintf("row %d", i+1)
+	for _, m := range msgs {
 		if m.Body == "" && m.Subject == "" {
-			out.Issue(ingest.Issuef(ingest.Skipped, "%s: no subject and no content", locator))
+			out.Issue(ingest.Issuef(ingest.Skipped, "%s: no subject and no content", m.Locator))
 			continue
 		}
-		var recipients []string
-		if m.To != "" {
-			recipients = []string{m.To}
-		}
-		subject := m.Subject
-		if subject == "" {
-			subject = m.Title
-		}
-		if err := out.Message(ingest.Message{
-			Source:     "linkedin",
-			ExternalID: externalID(m),
-			ThreadID:   m.Thread,
-			Sender:     m.From,
-			Recipients: recipients,
-			Subject:    subject,
-			Body:       m.Body,
-			SentAt:     m.SentAt,
-			Locator:    locator,
-		}); err != nil {
+		if err := out.Message(m); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func externalID(m message) string {
+func externalID(conversation, from, body string, sentAt time.Time) string {
 	var date string
-	if !m.SentAt.IsZero() {
-		date = m.SentAt.UTC().Format(time.RFC3339)
+	if !sentAt.IsZero() {
+		date = sentAt.UTC().Format(time.RFC3339)
 	}
-	return fieldhash.Hex(m.ConversationID, date, m.From, m.Body)
+	return fieldhash.Hex(conversation, date, from, body)
 }
 
 // readMessages parses messages.csv out of the export zip or the CSV itself.
-func readMessages(raw ingest.Raw) ([]message, error) {
+func readMessages(raw ingest.Raw) ([]ingest.Message, error) {
 	exp, err := ingest.OpenExport(raw)
 	if err != nil {
 		return nil, err
@@ -126,52 +95,36 @@ func findMessagesCSV(fsys fs.FS) (string, error) {
 	return found, err
 }
 
-func parseCSV(r io.Reader) ([]message, error) {
-	cr := csv.NewReader(r)
-	cr.LazyQuotes = true
-	cr.FieldsPerRecord = -1
-	header, err := cr.Read()
+func parseCSV(r io.Reader) ([]ingest.Message, error) {
+	columns, rows, err := ingest.ReadTable(ingest.LenientCSV(r))
 	if err != nil {
 		return nil, err
 	}
-	// A UTF-8 BOM sticks to the first header cell and is not whitespace: left
-	// alone it renames CONVERSATION ID and merges distinct conversations.
-	header[0] = strings.TrimPrefix(header[0], "\ufeff")
-	col := map[string]int{}
-	for i, h := range header {
-		col[strings.ToUpper(strings.TrimSpace(h))] = i
-	}
-	get := func(rec []string, name string) string {
-		i, ok := col[name]
-		if !ok || i >= len(rec) {
-			return ""
-		}
-		return strings.TrimSpace(rec[i])
-	}
-	var out []message
-	for {
-		rec, err := cr.Read()
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
+	var out []ingest.Message
+	for row, err := range rows {
 		if err != nil {
 			return nil, err
 		}
-		m := message{
-			ConversationID: get(rec, "CONVERSATION ID"),
-			Thread:         get(rec, "CONVERSATION ID"),
-			Title:          get(rec, "CONVERSATION TITLE"),
-			From:           get(rec, "FROM"),
-			To:             get(rec, "TO"),
-			Subject:        get(rec, "SUBJECT"),
-			Body:           get(rec, "CONTENT"),
-			SentAt:         parseDate(get(rec, "DATE")),
+		m := ingest.Message{
+			Source:   "linkedin",
+			ThreadID: columns.Get(row, "conversationid", "conversationtitle"),
+			Sender:   columns.Get(row, "from"),
+			Subject:  columns.Get(row, "subject"),
+			Body:     columns.Get(row, "content"),
+			SentAt:   parseDate(columns.Get(row, "date")),
+			Locator:  fmt.Sprintf("row %d", len(out)+1),
 		}
-		if m.Thread == "" {
-			m.Thread = get(rec, "CONVERSATION TITLE")
+		m.ExternalID = externalID(columns.Get(row, "conversationid"), m.Sender, m.Body, m.SentAt)
+		if to := columns.Get(row, "to"); to != "" {
+			m.Recipients = []string{to}
+		}
+		// The title names a message that says something; it does not make one.
+		if m.Subject == "" && m.Body != "" {
+			m.Subject = columns.Get(row, "conversationtitle")
 		}
 		out = append(out, m)
 	}
+	return out, nil
 }
 
 // parseDate reads the abbreviation layout's wall clock as UTC, which is what
@@ -182,10 +135,5 @@ func parseDate(s string) time.Time {
 	if t, err := time.Parse("2006-01-02 15:04:05 MST", s); err == nil {
 		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 	}
-	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
+	return ingest.ParseTime(s, "2006-01-02 15:04:05", time.RFC3339)
 }

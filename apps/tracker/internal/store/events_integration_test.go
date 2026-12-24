@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"context"
 	"crypto/rand"
 	"strings"
 	"testing"
@@ -11,26 +10,17 @@ import (
 
 	"github.com/aquitano/aqt/apps/tracker/internal/store"
 	"github.com/aquitano/aqt/apps/tracker/internal/storetest"
-	"github.com/aquitano/aqt/apps/tracker/internal/urlnorm"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
 
 func TestResentPageViewUpdatesTitleButNeverClearsIt(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
-	ctx := context.Background()
-	normalized, host, err := urlnorm.Normalize("https://github.com/uptrace/bun")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := store.URLKey{Hash: urlnorm.Hash(normalized), Normalized: normalized, Host: host}
+	key := urlKey(t, "https://github.com/uptrace/bun")
 	device, id := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	send := func(title string) {
 		t.Helper()
-		_, err := st.ApplyEvents(ctx, device, store.Events{PageViews: []store.PageViewEvent{
+		apply(t, st, device, store.Events{PageViews: []store.PageViewEvent{
 			{ID: id, URL: key, Title: title, StartedAt: time.Now(), NavigationType: "load"}}})
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	titled := func() int64 {
 		return pgschematest.QueryInt(t, dsn,

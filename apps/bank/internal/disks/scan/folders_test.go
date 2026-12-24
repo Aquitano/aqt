@@ -11,7 +11,6 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
 
@@ -35,11 +34,11 @@ func TestFolderConfigReadRefusesLinksAndOversizedFiles(t *testing.T) {
 }
 
 func TestMalformedFolderPatternStopsBeforeContentProcessing(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, config.FolderFile, "name_only = ['secret[*.txt']\n")
 	write(t, root, "secret.txt", "private text")
-	res, err := Run(t.Context(), Local(st), Options{
+	res, err := Run(t.Context(), catalogueOf(st), Options{
 		Path: root,
 		locate: func(string) (disk.Volume, []string, error) {
 			return disk.Volume{Fingerprint: testVolume, Root: root}, nil, nil
@@ -55,7 +54,7 @@ func TestMalformedFolderPatternStopsBeforeContentProcessing(t *testing.T) {
 }
 
 func TestFolderPolicyUsesLosslessFilesystemPath(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	dir := "folder\xff"
 	if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
@@ -75,16 +74,12 @@ func TestFolderPolicyUsesLosslessFilesystemPath(t *testing.T) {
 }
 
 func TestFolderArchivePolicyKeepsHashAndMetadata(t *testing.T) {
-	eachTransport(t, testFolderArchivePolicyKeepsHashAndMetadata)
-}
-
-func testFolderArchivePolicyKeepsHashAndMetadata(t *testing.T, catalogue newCatalogue) {
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BANK_SCAN_METADATA_HELPER", "1")
-	st, dsn := catalogue(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, config.FolderFile, "[archives]\ndepth = 0\n")
 	write(t, root, "backups/closed.zip", zipOf(t, map[string]string{"hidden.txt": "hidden"}))
@@ -124,7 +119,7 @@ func testFolderArchivePolicyKeepsHashAndMetadata(t *testing.T, catalogue newCata
 func TestUnreadableFolderDoesNotProcessQueuedContent(t *testing.T) {
 	for _, noHash := range []bool{true, false} {
 		t.Run(fmt.Sprint(noHash), func(t *testing.T) {
-			st, dsn := storetest.NewNamed(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			write(t, root, "blocked/archive.zip", zipOf(t, map[string]string{"hidden.txt": "hidden"}))
 			scanAt(t, st, root, testVolume, func(o *Options) { o.NoHash = noHash })
@@ -146,11 +141,7 @@ func TestUnreadableFolderDoesNotProcessQueuedContent(t *testing.T) {
 }
 
 func TestFolderDepthUpgradesIdenticalArchiveCopies(t *testing.T) {
-	eachTransport(t, testFolderDepthUpgradesIdenticalArchiveCopies)
-}
-
-func testFolderDepthUpgradesIdenticalArchiveCopies(t *testing.T, catalogue newCatalogue) {
-	st, dsn := catalogue(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	data := zipOf(t, map[string]string{"fake.zip": "ordinary bytes", "nested.zip": zipOf(t, map[string]string{"deep.txt": "content"})})
 	write(t, root, "a/copy.zip", data)
@@ -175,7 +166,7 @@ func TestFolderPoliciesKeepCaseSensitiveSiblingsSeparate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "a")); err == nil {
 		t.Skip("this directory is case-insensitive")
 	}
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	write(t, root, "A/.bank.toml", "[archives]\ndepth = 0\n")
 	write(t, root, "a/.bank.toml", "[archives]\ndepth = 2\n")
 	write(t, root, "A/closed.zip", zipOf(t, map[string]string{"hidden.txt": "hidden"}))
@@ -188,7 +179,7 @@ func TestFolderPoliciesKeepCaseSensitiveSiblingsSeparate(t *testing.T) {
 }
 
 func TestArchiveDepthUpgradeRetainsCacheAfterNestedSkip(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	deepest := zipOf(t, map[string]string{"deep.txt": "content", "closed.zip": zipOf(t, map[string]string{"unopened.txt": "content"})})
 	nested := zipOf(t, map[string]string{"cached.txt": "cached", "deeper.zip": deepest})
@@ -213,14 +204,15 @@ func TestArchiveDepthUpgradeRetainsCacheAfterNestedSkip(t *testing.T) {
 }
 
 func TestSatisfiedFolderDepthSkipsArchiveTransaction(t *testing.T) {
-	r := run{rules: config.Default().Rules("", "")}
-	if err := r.listArchive(t.Context(), store.PendingArchive{Path: "/copy.zip", Depth: r.rules.ArchiveDepth}); err != nil {
+	rules := config.Default().Rules("", "")
+	r := run{folders: config.NewFolders("", rules)}
+	if err := r.listArchive(t.Context(), store.PendingArchive{Path: "/copy.zip", Depth: rules.ArchiveDepth}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestArchiveDepthUpgradeRemembersUnchangedUnpackLimit(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	small := zipOf(t, map[string]string{"small.txt": "cached"})
 	large := zipOf(t, map[string]string{"large.txt": strings.Repeat("larger", 10000)})
@@ -255,10 +247,6 @@ func TestArchiveDepthUpgradeRemembersUnchangedUnpackLimit(t *testing.T) {
 }
 
 func TestArchiveUpgradeRemembersPermanentFailuresAtEachDepth(t *testing.T) {
-	eachTransport(t, testArchiveUpgradeRemembersPermanentFailuresAtEachDepth)
-}
-
-func testArchiveUpgradeRemembersPermanentFailuresAtEachDepth(t *testing.T, catalogue newCatalogue) {
 	encrypted, err := os.ReadFile(filepath.Join("..", "unpack", "testdata", "encrypted.7z"))
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +259,7 @@ func testArchiveUpgradeRemembersPermanentFailuresAtEachDepth(t *testing.T, catal
 		{"damaged", whole[:len(whole)-10], "damaged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, dsn := catalogue(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			data := zipOf(t, map[string]string{"nested.zip": zipOf(t, map[string]string{"cached.txt": "cached", "closed.zip": tc.nested})})
 			for _, name := range []string{"a/first.zip", "a/second.zip", "b/copy.zip"} {
@@ -312,7 +300,7 @@ func testArchiveUpgradeRemembersPermanentFailuresAtEachDepth(t *testing.T, catal
 func TestArchiveUpgradeRetriesUnverifiedCopies(t *testing.T) {
 	for _, failure := range []string{"missing", "changed"} {
 		t.Run(failure, func(t *testing.T) {
-			st, dsn := storetest.NewNamed(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			data := zipOf(t, map[string]string{"nested.zip": zipOf(t, map[string]string{"deep.txt": "content"})})
 			write(t, root, "a.zip", data)
@@ -345,11 +333,7 @@ func TestArchiveUpgradeRetriesUnverifiedCopies(t *testing.T) {
 }
 
 func TestArchiveListingRetriesCopiesWithMissingVolumes(t *testing.T) {
-	eachTransport(t, testArchiveListingRetriesCopiesWithMissingVolumes)
-}
-
-func testArchiveListingRetriesCopiesWithMissingVolumes(t *testing.T, catalogue newCatalogue) {
-	st, dsn := catalogue(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	for _, folder := range []string{"a", "b"} {
 		write(t, root, folder+"/test.part01.rar", rarFixture(t, "test.part01.rar"))
@@ -366,7 +350,7 @@ func testArchiveListingRetriesCopiesWithMissingVolumes(t *testing.T, catalogue n
 }
 
 func TestArchiveUpgradeRetriesCopiesWithDamagedVolumes(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	for _, folder := range []string{"a", "b"} {
 		for _, name := range []string{"test.part01.rar", "test.part02.rar"} {

@@ -1,32 +1,20 @@
 import AppKit
 import NotchCore
 
-/// The inputs that determine the notch's visible content rect, captured as one
-/// value so the geometry can be computed away from the live `AppEnvironment`.
-/// `NotchWindowController` reads the ~10 fields off `state`/`settings`/`tray`/
-/// `media`/`activities` once to build this; everything downstream is pure.
 struct LayoutSnapshot: Equatable {
     var presentation: NotchState.Presentation
     var notch: CGSize
     var expandedWidth: CGFloat = NotchMetrics.expandedWidth
-    /// The full panel frame; the content rect is centered in it, pinned to the top.
     var panelFrame: CGRect
     var tab: NotchState.ExpandedTab
-    /// Weather and/or calendar widget showing — taller home tab.
     var hasInfoRow: Bool
     var trayEmpty: Bool
     var compact: NotchLayout.CompactContent
     var dropActive: Bool
-    /// Where the tab bar renders. The floating capsule sits below the blob, so
-    /// the clickable region must extend down to cover it or the tabs are
-    /// click-through; the other styles stay inside the blob's own rect.
+    /// The floating capsule sits below the blob, so the clickable region must extend down to cover it.
     var tabBarStyle: TabBarStyle = .inside
 }
 
-/// Pure geometry: the visible content's rect in screen coordinates for a given
-/// layout snapshot — centered on the notch, pinned to the top, sized by
-/// `NotchLayout`. Pulled out of the controller so the sizing/positioning is a
-/// table-test instead of something only observable through a fully-wired window.
 enum HitRegion {
     static func rect(_ snapshot: LayoutSnapshot) -> CGRect {
         let size = NotchLayout.contentSize(

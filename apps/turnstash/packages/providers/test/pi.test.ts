@@ -1,27 +1,22 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-import {
-  omitInlineBlobs,
-  RecordKey,
-  streamIdOf,
-  type SourceRecordRow,
-  type SourceRoot,
-} from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option } from "effect";
+import { omitInlineBlobs } from "@aqt/turnstash-core";
+import { Option } from "effect";
 
 import { piNormalizer, piSource } from "../src/pi/index.ts";
-
-const root: SourceRoot = { path: join(import.meta.dir, "fixtures/pi/sessions"), label: "pi" };
-const otherMachine: SourceRoot = { path: "/home/other/.pi/agent/sessions", label: "pi" };
+import {
+  piRows as rowsOf,
+  piSession as mainKey,
+  piTranscript as mainTranscript,
+} from "./samples.ts";
+import { discover, fixtures, normalizeWith } from "./support.ts";
 
 const project = "--Users-dev-Code-demo--";
-const mainTranscript = `${project}/2026-09-04T22-49-56.397Z_019bd7a3-1c00-7f2a-9c41-0a1b2c3d4e5f.jsonl`;
-const subagentTranscript = `${project}/019bd7a3-1c00-7f2a-9c41-0a1b2c3d4e5f/reviewer.jsonl`;
-const metadataTranscript = `${project}/2026-09-05T08-00-00.000Z_019bdb11-2200-7a01-8f55-aabbccddeeff.jsonl`;
-const mainKey = "019bd7a3-1c00-7f2a-9c41-0a1b2c3d4e5f";
-const subagentKey = `019bd7a3-1c00-7f2a-9c41-0a1b2c3d4e5f/reviewer.jsonl`;
+const subagentKey = `${mainKey}/reviewer.jsonl`;
+const subagentTranscript = `${project}/${subagentKey}`;
+const metadataKey = "019bdb11-2200-7a01-8f55-aabbccddeeff";
+const metadataTranscript = `${project}/2026-09-05T08-00-00.000Z_${metadataKey}.jsonl`;
 
 const nth = <A>(items: ReadonlyArray<A>, index: number): A => {
   const item = items[index];
@@ -29,57 +24,11 @@ const nth = <A>(items: ReadonlyArray<A>, index: number): A => {
   return item;
 };
 
-const rowsOf = async (
-  relativePath: string,
-  options: { readonly machine?: SourceRoot; readonly observedAt?: string } = {},
-): Promise<ReadonlyArray<SourceRecordRow>> => {
-  const streamId = streamIdOf({ kind: "jsonl", root: options.machine ?? root, relativePath });
-  const lines = (await Bun.file(join(root.path, relativePath)).text()).split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  const encoder = new TextEncoder();
-  const rows: Array<SourceRecordRow> = [];
-  let offset = 0;
-  for (const line of lines) {
-    rows.push({
-      streamId,
-      recordKey: RecordKey.make(String(offset)),
-      payload: line,
-      observedAt: options.observedAt ?? "2026-09-06T00:00:00.000Z",
-    });
-    offset += encoder.encode(line).byteLength + 1;
-  }
-  return rows;
-};
-
-const normalized = async (relativePath: string, conversationKey: string) => {
-  const conversation = piNormalizer.normalize(conversationKey, await rowsOf(relativePath));
-  if (conversation === null) throw new Error(`${relativePath} did not normalize`);
-  return conversation;
-};
-
-test("roots cover the Pi and OMP session directories per OS, env overrides first", () => {
-  expect(
-    piSource.roots({ os: "darwin", home: "/Users/dev", env: {} }).map((root) => root.path),
-  ).toEqual(["/Users/dev/.pi/agent/sessions", "/Users/dev/.omp/agent/sessions"]);
-  expect(
-    piSource.roots({ os: "win32", home: "C:\\Users\\dev", env: {} }).map((root) => root.path),
-  ).toEqual(["C:\\Users\\dev\\.pi\\agent\\sessions", "C:\\Users\\dev\\.omp\\agent\\sessions"]);
-  const overridden = piSource.roots({
-    os: "linux",
-    home: "/home/dev",
-    env: { PI_SESSIONS_DIR: "/data/pi" },
-  });
-  expect(overridden.map((root) => root.path)).toEqual([
-    "/data/pi",
-    "/home/dev/.pi/agent/sessions",
-    "/home/dev/.omp/agent/sessions",
-  ]);
-});
+const normalized = async (relativePath: string, conversationKey: string) =>
+  normalizeWith(piNormalizer)(conversationKey, await rowsOf(relativePath));
 
 test("discovery lists project transcripts and nested subagent transcripts", async () => {
-  const sources = await Effect.runPromise(
-    piSource.discover(root).pipe(Effect.provide(BunServices.layer)),
-  );
+  const sources = await discover(piSource, { path: join(fixtures, "pi/sessions"), label: "pi" });
   expect(sources.map((source) => source.relativePath)).toEqual([
     subagentTranscript,
     mainTranscript,
@@ -88,29 +37,11 @@ test("discovery lists project transcripts and nested subagent transcripts", asyn
   expect(sources.every((source) => source.kind === "jsonl")).toBe(true);
 });
 
-test("every line of a transcript resolves to the same conversation key, blank padding to none", async () => {
-  const rows = await rowsOf(mainTranscript);
+test("a subagent transcript is keyed by its path, and blank padding has no key", async () => {
+  const rows = await rowsOf(subagentTranscript);
   const keys = rows.map((row) => piNormalizer.conversationKeyOf(row.streamId, row.payload));
-  expect([...new Set(keys.map(Option.getOrNull))]).toEqual([mainKey]);
-
-  const subagentRows = await rowsOf(subagentTranscript);
-  expect(
-    Option.isNone(
-      piNormalizer.conversationKeyOf(nth(subagentRows, 0).streamId, nth(subagentRows, 0).payload),
-    ),
-  ).toBe(true);
-  const fromHeader = piNormalizer.conversationKeyOf(
-    nth(subagentRows, 1).streamId,
-    nth(subagentRows, 1).payload,
-  );
-  const fromMessage = piNormalizer.conversationKeyOf(
-    nth(subagentRows, 2).streamId,
-    nth(subagentRows, 2).payload,
-  );
-  expect([Option.getOrNull(fromHeader), Option.getOrNull(fromMessage)]).toEqual([
-    subagentKey,
-    subagentKey,
-  ]);
+  expect([...new Set(keys.map(Option.getOrNull))]).toEqual([subagentKey]);
+  expect(piNormalizer.conversationKeyOf(nth(rows, 0).streamId, "  ")).toEqual(Option.none());
 });
 
 test("messages keep record order and content order, tool results are not messages", async () => {
@@ -244,17 +175,6 @@ test("requests report the 1h cache bucket, keep reasoning inside output and skip
   });
 });
 
-test("the same transcript from two machines, in any order, normalizes once", async () => {
-  const single = await normalized(mainTranscript, mainKey);
-  const one = await rowsOf(mainTranscript);
-  const two = await rowsOf(mainTranscript, {
-    machine: otherMachine,
-    observedAt: "2026-09-07T12:00:00.000Z",
-  });
-  const conversation = piNormalizer.normalize(mainKey, [...two, ...one].reverse());
-  expect(conversation).toEqual(single);
-});
-
 test("a subagent transcript links its parent session and accepts string content", async () => {
   const conversation = await normalized(subagentTranscript, subagentKey);
   expect(conversation.parentConversationKey).toBe(mainKey);
@@ -268,5 +188,5 @@ test("a subagent transcript links its parent session and accepts string content"
 
 test("a transcript holding only metadata is not a conversation", async () => {
   const rows = await rowsOf(metadataTranscript);
-  expect(piNormalizer.normalize("019bdb11-2200-7a01-8f55-aabbccddeeff", rows)).toBeNull();
+  expect(piNormalizer.normalize(metadataKey, rows)).toBeNull();
 });

@@ -22,89 +22,38 @@ struct DisplaySelectionPolicyTests {
         )
     }
 
-    @Test func builtInPlacementIgnoresInputOrdering() {
-        let external = display("external", main: true)
-        let builtIn = display("built-in", x: -1512, builtIn: true)
-
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [external, builtIn], placement: .builtIn
-        )
-
-        #expect(result.targets.map(\.key) == ["built-in"])
-        #expect(result.reason == .requested)
+    struct Placement: Sendable {
+        let placement: DisplayPlacement
+        /// Left to right; `*` marks the main screen and `+` the built-in one.
+        let screens: [String]
+        var following: String?
+        let expected: [String]
     }
 
-    @Test func builtInPlacementFallsBackToMainWhenLidIsClosed() {
-        let secondary = display("secondary", x: -1920)
-        let main = display("main", main: true)
-
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [secondary, main], placement: .builtIn
-        )
-
-        #expect(result.targets.map(\.key) == ["main"])
-        #expect(result.reason == .builtInUnavailable)
-    }
-
-    @Test func mainPlacementFallsBackToBuiltInWhenMainFlagIsMissing() {
-        let external = display("external", x: 1512)
-        let builtIn = display("built-in", builtIn: true)
-
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [external, builtIn], placement: .main
-        )
-
-        #expect(result.targets.map(\.key) == ["built-in"])
-        #expect(result.reason == .mainUnavailable)
-    }
-
-    @Test func allPlacementIsDeterministicAndPutsMainFirst() {
-        let right = display("right", x: 1920)
-        let builtInMain = display("built-in", builtIn: true, main: true)
-        let left = display("left", x: -1920)
-
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [right, builtInMain, left], placement: .all
-        )
-
-        #expect(result.targets.map(\.key) == ["built-in", "left", "right"])
-    }
-
-    @Test func noDisplaysReturnsExplicitEmptySelection() {
-        let result = DisplaySelectionPolicy.resolve(displays: [], placement: .main)
-        #expect(result.targets.isEmpty)
-        #expect(result.reason == .noDisplays)
-    }
-
-    @Test func followActiveDisplayOverridesSinglePlacement() {
-        let builtIn = display("built-in", builtIn: true, main: true)
-        let external = display("external", x: 1512)
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [builtIn, external], placement: .builtIn,
-            followActiveDisplay: true, activeDisplayKey: "external"
-        )
-        #expect(result.targets.map(\.key) == ["external"])
-        #expect(result.reason == .activeDisplay)
-    }
-
-    @Test func followActiveFallsBackWhenPointerTargetDisappears() {
-        let builtIn = display("built-in", builtIn: true, main: true)
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [builtIn], placement: .builtIn,
-            followActiveDisplay: true, activeDisplayKey: "disconnected"
-        )
-        #expect(result.targets.map(\.key) == ["built-in"])
-        #expect(result.reason == .activeDisplayUnavailable)
-    }
-
-    @Test func allPlacementIgnoresFollowActiveDisplay() {
-        let main = display("main", main: true)
-        let other = display("other", x: 1920)
-        let result = DisplaySelectionPolicy.resolve(
-            displays: [main, other], placement: .all,
-            followActiveDisplay: true, activeDisplayKey: "other"
-        )
-        #expect(result.targets.map(\.key) == ["main", "other"])
+    @Test(arguments: [
+        Placement(placement: .builtIn, screens: ["b+", "x*"], expected: ["b"]),
+        Placement(placement: .builtIn, screens: ["y", "x*"], expected: ["x"]), // lid closed
+        Placement(placement: .main, screens: ["b+", "x"], expected: ["b"]), // no screen reports itself as main
+        Placement(placement: .main, screens: [], expected: []),
+        Placement(placement: .all, screens: ["y", "b*+", "x"], expected: ["b", "y", "x"]),
+        Placement(placement: .builtIn, screens: ["b*+", "x"], following: "x", expected: ["x"]),
+        Placement(placement: .builtIn, screens: ["b*+"], following: "unplugged", expected: ["b"]),
+        Placement(placement: .all, screens: ["x*", "y"], following: "y", expected: ["x", "y"]),
+    ])
+    func placementPicksTargets(_ row: Placement) {
+        let displays = row.screens.enumerated().map { index, name in
+            display(
+                String(name.prefix(1)), x: CGFloat(index) * 1920,
+                builtIn: name.contains("+"), main: name.contains("*")
+            )
+        }
+        for input in [displays, displays.reversed()] {
+            let targets = DisplaySelectionPolicy.resolve(
+                displays: input, placement: row.placement,
+                followActiveDisplay: row.following != nil, activeDisplayKey: row.following
+            )
+            #expect(targets.map(\.key) == row.expected)
+        }
     }
 
     @Test func displayProfileClampsEveryAdjustment() {
@@ -162,56 +111,31 @@ struct DisplaySelectionPolicyTests {
         #expect(first != second)
     }
 
-    @Test func hostInteractionOwnerSurvivesActiveDisplayChanges() {
-        let key = DisplayHostPolicy.interactionKey(
-            availableKeys: ["left", "right"], current: "left", active: "right"
-        )
-        #expect(key == "left")
+    @Test func hostKeepsItsWantedDisplayWhileConnected() {
+        #expect(DisplayHostPolicy.key(preferring: "left", "right", in: ["left", "right"]) == "left")
+        #expect(DisplayHostPolicy.key(preferring: "left", "right", in: ["right"]) == "right")
+        #expect(DisplayHostPolicy.key(preferring: nil, "gone", in: ["right", "left"]) == "left")
     }
 
-    @Test func hostInteractionFallsBackWhenOwnerDisconnects() {
-        let key = DisplayHostPolicy.interactionKey(
-            availableKeys: ["right"], current: "left", active: "right"
-        )
-        #expect(key == "right")
+    struct Migration: Sendable {
+        var connected = false
+        var expanded = false
+        var hovering = false
+        var interacting = false
+        let expected: DisplayHostMigrationInstruction
     }
 
-    @Test func sharedRenderingPrimaryFollowsActiveDisplay() {
-        let key = DisplayHostPolicy.primaryKey(
-            availableKeys: ["left", "right"], active: "right", interaction: "left"
-        )
-        #expect(key == "right")
-    }
-
-    @Test func migrationKeepsPresentationWhenInteractionDisplayRemains() {
-        let instruction = DisplayHostMigrationPolicy.instruction(
-            targetStillAvailable: true, wasExpanded: true,
-            wasHovering: true, hasTransientInteraction: true
-        )
-        #expect(instruction == .keepPresentation)
-    }
-
-    @Test func migrationCollapsesHoverExpansionWhenDisplayDisappears() {
-        let instruction = DisplayHostMigrationPolicy.instruction(
-            targetStillAvailable: false, wasExpanded: true,
-            wasHovering: true, hasTransientInteraction: false
-        )
-        #expect(instruction == .collapse)
-    }
-
-    @Test func migrationRestoresProgrammaticExpansionOnReplacement() {
-        let instruction = DisplayHostMigrationPolicy.instruction(
-            targetStillAvailable: false, wasExpanded: true,
-            wasHovering: false, hasTransientInteraction: false
-        )
-        #expect(instruction == .restoreProgrammaticExpansion)
-    }
-
-    @Test func migrationEndsTransientInteractionBeforeRemovingHost() {
-        let instruction = DisplayHostMigrationPolicy.instruction(
-            targetStillAvailable: false, wasExpanded: true,
-            wasHovering: false, hasTransientInteraction: true
-        )
-        #expect(instruction == .endTransientInteractionAndCollapse)
+    @Test(arguments: [
+        Migration(connected: true, expanded: true, hovering: true, interacting: true, expected: .keepPresentation),
+        Migration(expanded: true, hovering: true, expected: .collapse),
+        Migration(expanded: true, expected: .restoreProgrammaticExpansion),
+        Migration(expanded: true, interacting: true, expected: .endTransientInteractionAndCollapse),
+        Migration(expected: .keepPresentation),
+    ])
+    func migrationWhenTheHostDisplayChanges(_ row: Migration) {
+        #expect(DisplayHostMigrationPolicy.instruction(
+            targetStillAvailable: row.connected, wasExpanded: row.expanded,
+            wasHovering: row.hovering, hasTransientInteraction: row.interacting
+        ) == row.expected)
     }
 }

@@ -2,67 +2,55 @@ import { env } from "@aqt/gallery-env/web";
 import { Badge } from "@aqt/ui/components/badge";
 import { Button } from "@aqt/ui/components/button";
 import { Input } from "@aqt/ui/components/input";
-import { Label } from "@aqt/ui/components/label";
+import { NativeSelect, NativeSelectOption } from "@aqt/ui/components/native-select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { ConfirmDialog } from "@/components/gallery/confirm-dialog";
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
-import { getUser } from "@/functions/get-user";
+import { FormField } from "@/components/gallery/form-field";
+import { SectionLabel } from "@/components/gallery/section-label";
+import { requireUser } from "@/functions/require-user";
 import { useTRPC } from "@/utils/trpc";
 
 export const Route = createFileRoute("/connect")({
   component: RouteComponent,
-  beforeLoad: async () => {
-    const session = await getUser();
-    return { session };
-  },
-  loader: async ({ context }) => {
-    if (!context.session) {
-      throw redirect({ to: "/login" });
-    }
-  },
+  beforeLoad: requireUser,
 });
 
 function RouteComponent() {
-  const [search, setSearch] = useState("");
   return (
-    <CosmosShell active="connect" search={search} onSearch={setSearch}>
+    <CosmosShell active="connect">
       <ConnectBody />
     </CosmosShell>
   );
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return <p className="text-xs font-medium text-muted-foreground">{children}</p>;
-}
-
 const ENDPOINT = `${env.VITE_SERVER_URL}/mcp`;
 
-async function copy(text: string, label = "Copied") {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(label);
-  } catch {
-    toast.error("Couldn't copy to clipboard");
-  }
-}
-
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({ text }: { text: string }) {
   const [done, setDone] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      toast.error("Couldn't copy to clipboard");
+      return;
+    }
+    toast.success("Copied");
+    setDone(true);
+    setTimeout(() => setDone(false), 1200);
+  };
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-sm"
       aria-label="Copy"
-      onClick={async () => {
-        await copy(text, label);
-        setDone(true);
-        setTimeout(() => setDone(false), 1200);
-      }}
+      onClick={() => void copy()}
     >
       {done ? <Check className="text-foreground" /> : <Copy />}
     </Button>
@@ -91,46 +79,26 @@ function ConnectBody() {
   const [expiresInDays, setExpiresInDays] = useState(90);
   // The plaintext token is returned exactly once on creation; we hold it in
   // memory only until the user navigates away.
-  const [fresh, setFresh] = useState<{ name: string; token: string } | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<{ id: string; name: string } | null>(null);
 
   const busy = createToken.isPending || revokeToken.isPending;
-  const tokenForSnippets = fresh?.token ?? "YOUR_TOKEN";
+  const tokenForSnippets = fresh ?? "YOUR_TOKEN";
 
+  const refresh = () => queryClient.invalidateQueries(trpc.apiTokens.pathFilter());
+  const trimmed = name.trim();
   const create = async () => {
-    const trimmed = name.trim();
     if (!trimmed) return;
-    try {
-      const result = await createToken.mutateAsync({
-        name: trimmed,
-        expiresInDays,
-      });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.apiTokens.list.queryKey(),
-      });
-      setName("");
-      if (result.token) {
-        setFresh({ name: result.name ?? trimmed, token: result.token });
-      }
-    } catch {
-      // The global mutation handler shows the error toast; catch here so the
-      // rejection doesn't escape as an unhandled promise and the success-only
-      // steps above don't run on failure.
-    }
+    const { token } = await createToken.mutateAsync({ name: trimmed, expiresInDays });
+    setName("");
+    setFresh(token);
+    await refresh();
   };
-
-  const revoke = async (id: string, label: string) => {
-    if (!window.confirm(`Revoke "${label}"? Any agent using it loses access.`)) {
-      return;
-    }
-    try {
-      await revokeToken.mutateAsync({ id });
-      await queryClient.invalidateQueries({
-        queryKey: trpc.apiTokens.list.queryKey(),
-      });
-      toast.success("Token revoked");
-    } catch {
-      // Surfaced by the global mutation handler; swallow so it isn't unhandled.
-    }
+  const revoke = async (id: string) => {
+    await revokeToken.mutateAsync({ id });
+    setRevoking(null);
+    toast.success("Token revoked");
+    await refresh();
   };
 
   const cliCommand = `claude mcp add --transport http aqt-gallery ${ENDPOINT} \\\n  --header "Authorization: Bearer ${tokenForSnippets}"`;
@@ -162,8 +130,7 @@ function ConnectBody() {
         </div>
 
         <div className="flex items-end gap-2">
-          <div className="flex flex-1 flex-col gap-1.5">
-            <Label htmlFor="token-name">Token name</Label>
+          <FormField id="token-name" label="Token name" className="flex-1">
             <Input
               id="token-name"
               placeholder="e.g. Claude on my laptop"
@@ -175,26 +142,20 @@ function ConnectBody() {
                 if (e.key === "Enter") void create();
               }}
             />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="token-expiry">Expires</Label>
-            <select
+          </FormField>
+          <FormField id="token-expiry" label="Expires">
+            <NativeSelect
               id="token-expiry"
               value={expiresInDays}
               disabled={busy}
               onChange={(e) => setExpiresInDays(Number(e.target.value))}
-              className="h-9 rounded-lg border border-input bg-transparent px-3 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/20"
             >
-              <option value={30}>30 days</option>
-              <option value={90}>90 days</option>
-              <option value={365}>1 year</option>
-            </select>
-          </div>
-          <Button
-            type="button"
-            disabled={busy || name.trim().length === 0}
-            onClick={() => void create()}
-          >
+              <NativeSelectOption value={30}>30 days</NativeSelectOption>
+              <NativeSelectOption value={90}>90 days</NativeSelectOption>
+              <NativeSelectOption value={365}>1 year</NativeSelectOption>
+            </NativeSelect>
+          </FormField>
+          <Button type="button" disabled={busy || !trimmed} onClick={() => void create()}>
             <Plus data-icon="inline-start" />
             Create token
           </Button>
@@ -206,7 +167,7 @@ function ConnectBody() {
               <TriangleAlert className="size-4" />
               Copy this token now. It will not be shown again.
             </div>
-            <CodeBlock text={fresh.token} />
+            <CodeBlock text={fresh} />
           </div>
         ) : null}
 
@@ -240,7 +201,7 @@ function ConnectBody() {
                   aria-label={`Revoke ${t.name}`}
                   className="hover:text-destructive"
                   disabled={busy}
-                  onClick={() => void revoke(t.id, t.name)}
+                  onClick={() => setRevoking(t)}
                 >
                   <Trash2 />
                 </Button>
@@ -279,6 +240,15 @@ function ConnectBody() {
           Then ask your agent: “import these paintings and build me an exhibition”.
         </p>
       </section>
+      <ConfirmDialog
+        open={revoking !== null}
+        onOpenChange={() => setRevoking(null)}
+        title={`Revoke "${revoking?.name ?? ""}"?`}
+        description="Any agent using it loses access."
+        confirmLabel="Revoke"
+        pending={revokeToken.isPending}
+        onConfirm={() => revoking && void revoke(revoking.id)}
+      />
     </div>
   );
 }

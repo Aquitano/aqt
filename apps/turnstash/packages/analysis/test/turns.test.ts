@@ -3,6 +3,7 @@ import {
   type NormalizedConversation,
   type NormalizedMessage,
 } from "@aqt/turnstash-core";
+import type { Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 
 import { analyzeConversation } from "../src/turns.ts";
@@ -21,6 +22,13 @@ const message = (
   parts,
   text,
 });
+const says = (seq: number, text: string) => message(seq, "user", [{ type: "text", text }], text);
+const call = (toolKey: string, name: string, input: Schema.Json) =>
+  ({ type: "tool_call", toolKey, name, input }) as const;
+const under = (parentMessageKey: string, child: NormalizedMessage) => ({
+  ...child,
+  parentMessageKey,
+});
 const request = (requestKey: string, requestedAt: string, messageKey?: string) => ({
   requestKey,
   modelRaw: "claude-opus-5",
@@ -36,31 +44,17 @@ const conversation: NormalizedConversation = {
   endedAt: at(9),
   toolExecutions: [],
   messages: [
-    message(0, "user", [{ type: "text", text: "add a login page" }], "add a login page"),
+    says(0, "add a login page"),
     message(1, "assistant", [
-      { type: "tool_call", toolKey: "t1", name: "Edit", input: { file_path: "login.tsx" } },
-      {
-        type: "tool_call",
-        toolKey: "t2",
-        name: "Bash",
-        input: { command: "bun test && git status" },
-      },
-      { type: "tool_call", toolKey: "t3", name: "mcp__linear__create_issue", input: {} },
+      call("t1", "Edit", { file_path: "login.tsx" }),
+      call("t2", "Bash", { command: "bun test && git status" }),
+      call("t3", "mcp__linear__create_issue", {}),
     ]),
     message(2, "tool", [{ type: "tool_result", toolKey: "t1", output: "ok" }], "ok"),
     message(3, "user", [{ type: "tool_result", toolKey: "t2", output: "ok" }], "ok"),
-    message(4, "assistant", [
-      { type: "tool_call", toolKey: "t4", name: "Skill", input: { skill: "review" } },
-    ]),
-    message(
-      5,
-      "user",
-      [{ type: "text", text: "why does the test fail?" }],
-      "why does the test fail?",
-    ),
-    message(6, "assistant", [
-      { type: "tool_call", toolKey: "t5", name: "Read", input: { file_path: "login.tsx" } },
-    ]),
+    message(4, "assistant", [call("t4", "Skill", { skill: "review" })]),
+    says(5, "why does the test fail?"),
+    message(6, "assistant", [call("t5", "Read", { file_path: "login.tsx" })]),
   ],
   requests: [
     request("r1", at(1), "m1"),
@@ -103,42 +97,20 @@ test("turns start at user text, absorb tool results, and own their requests by m
 });
 
 test("Codex command arrays retain argument boundaries between edits", () => {
+  const edit = (toolKey: string) => call(toolKey, "edit", { path: "src/a.ts" });
+  const shell = (toolKey: string, script: string) =>
+    call(toolKey, "shell", { command: ["bash", "-lc", script] });
   const analysis = analyzeConversation({
     ...conversation,
     requests: [],
     messages: [
-      message(0, "user", [{ type: "text", text: "edit the file" }], "edit the file"),
+      says(0, "edit the file"),
       message(1, "assistant", [
-        {
-          type: "tool_call",
-          toolKey: "edit1",
-          name: "edit",
-          input: { path: "src/a.ts" },
-        },
-        {
-          type: "tool_call",
-          toolKey: "read",
-          name: "shell",
-          input: { command: ["bash", "-lc", "sed -n '1,2p' src/a.ts"] },
-        },
-        {
-          type: "tool_call",
-          toolKey: "edit2",
-          name: "edit",
-          input: { path: "src/a.ts" },
-        },
-        {
-          type: "tool_call",
-          toolKey: "check",
-          name: "shell",
-          input: { command: ["bash", "-lc", "bun test && git status"] },
-        },
-        {
-          type: "tool_call",
-          toolKey: "edit3",
-          name: "edit",
-          input: { path: "src/a.ts" },
-        },
+        edit("edit1"),
+        shell("read", "sed -n '1,2p' src/a.ts"),
+        edit("edit2"),
+        shell("check", "bun test && git status"),
+        edit("edit3"),
       ]),
     ],
   });
@@ -150,62 +122,22 @@ test("Codex command arrays retain argument boundaries between edits", () => {
 });
 
 test("subagent threads fold into the spawning turn, repeated prompts merge, and patches name their file", () => {
+  const patch = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** End Patch";
   const spawned: NormalizedConversation = {
     ...conversation,
     messages: [
-      message(
-        0,
-        "user",
-        [{ type: "text", text: "<command-name>/clear</command-name>" }],
-        "<command-name>/clear</command-name>",
+      says(0, "<command-name>/clear</command-name>"),
+      says(1, "delegate the search"),
+      under("m1", message(2, "assistant", [call("a1", "Agent", { prompt: "find it" })])),
+      under(
+        "m2",
+        message(3, "user", [{ type: "tool_result", toolKey: "a1", output: "done" }], "done"),
       ),
-      message(1, "user", [{ type: "text", text: "delegate the search" }], "delegate the search"),
-      {
-        ...message(2, "assistant", [
-          { type: "tool_call", toolKey: "a1", name: "Agent", input: { prompt: "find it" } },
-        ]),
-        parentMessageKey: "m1",
-      },
-      {
-        ...message(3, "user", [{ type: "tool_result", toolKey: "a1", output: "done" }], "done"),
-        parentMessageKey: "m2",
-      },
-      {
-        ...message(4, "user", [{ type: "text", text: "find it" }], "find it"),
-        parentMessageKey: "m2",
-      },
-      {
-        ...message(5, "assistant", [
-          {
-            type: "tool_call",
-            toolKey: "p1",
-            name: "apply_patch",
-            input: "*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** End Patch",
-          },
-        ]),
-        parentMessageKey: "m4",
-      },
-      {
-        ...message(6, "assistant", [
-          { type: "tool_call", toolKey: "s1", name: "shell", input: { command: ["bun", "test"] } },
-        ]),
-        parentMessageKey: "m5",
-      },
-      {
-        ...message(7, "assistant", [
-          {
-            type: "tool_call",
-            toolKey: "p2",
-            name: "apply_patch",
-            input: "*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** End Patch",
-          },
-        ]),
-        parentMessageKey: "m6",
-      },
-      {
-        ...message(8, "user", [{ type: "text", text: "now ship it" }], "now ship it"),
-        parentMessageKey: "m3",
-      },
+      under("m2", says(4, "find it")),
+      under("m4", message(5, "assistant", [call("p1", "apply_patch", patch)])),
+      under("m5", message(6, "assistant", [call("s1", "shell", { command: ["bun", "test"] })])),
+      under("m6", message(7, "assistant", [call("p2", "apply_patch", patch)])),
+      under("m3", says(8, "now ship it")),
     ],
     requests: [request("r1", at(2), "m2"), request("r2", at(5), "m5"), request("r3", at(8), "m8")],
   };

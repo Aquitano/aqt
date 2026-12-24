@@ -1,7 +1,7 @@
-import { Cause, Clock, Effect, Layer, Metric, Ref, Schedule } from "effect";
+import { Clock, Effect, Layer, Metric, Ref } from "effect";
 
+import { repeatInBackground } from "./background.ts";
 import { ServerConfig } from "./config.ts";
-import { failureSummary } from "./db/errors.ts";
 import { hasDueConversations, normalizeDirty, queueStale } from "./normalize.ts";
 import { deleteUnreferencedSegments, sealIdle } from "./segments.ts";
 import { workerItems, workerPassMillis } from "./telemetry.ts";
@@ -55,13 +55,10 @@ export const WorkerLive = Layer.effectDiscard(
     const pruned = yield* pruneValuations();
     if (pruned > 0) yield* Effect.logInfo("pruned valuations of old catalogs", { count: pruned });
     const settled = yield* Ref.make(false);
-    yield* drain(settled).pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterrupts(cause),
-        (cause) => Effect.logError("worker pass failed", failureSummary(cause)),
-      ),
-      Effect.repeat(Schedule.spaced(`${config.workerIntervalMillis} millis`)),
-      Effect.forkScoped,
+    yield* repeatInBackground(
+      drain(settled),
+      `${config.workerIntervalMillis} millis`,
+      "worker pass failed",
     );
   }),
 );
@@ -71,20 +68,14 @@ export const SealingLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const { sealAfterDays } = yield* ServerConfig;
     if (sealAfterDays === 0) return;
-    yield* Effect.gen(function* () {
+    const seal = Effect.gen(function* () {
       const sealed = yield* sealIdle(sealAfterDays);
       if (sealed.records > 0) yield* releaseMemory;
       const dropped = yield* deleteUnreferencedSegments();
       if (sealed.conversations > 0 || dropped > 0)
         yield* Effect.logInfo("sealed idle conversations", { ...sealed, dropped });
-    }).pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterrupts(cause),
-        (cause) => Effect.logError("sealing failed", failureSummary(cause)),
-      ),
-      Effect.repeat(Schedule.spaced("1 hour")),
-      Effect.forkScoped,
-    );
+    });
+    yield* repeatInBackground(seal, "1 hour", "sealing failed");
   }),
 );
 
@@ -95,7 +86,7 @@ export const PricingRefreshLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const { pricingRefreshHours } = yield* ServerConfig;
     if (pricingRefreshHours === 0) return;
-    yield* autoRefreshPricing().pipe(
+    const refresh = autoRefreshPricing().pipe(
       Effect.tap((repriced) =>
         repriced.length === 0
           ? Effect.void
@@ -106,12 +97,7 @@ export const PricingRefreshLive = Layer.effectDiscard(
         SchemaError: logUpstreamFailure,
         TimeoutError: logUpstreamFailure,
       }),
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterrupts(cause),
-        (cause) => Effect.logError("pricing refresh failed", failureSummary(cause)),
-      ),
-      Effect.repeat(Schedule.spaced(`${pricingRefreshHours} hours`)),
-      Effect.forkScoped,
     );
+    yield* repeatInBackground(refresh, `${pricingRefreshHours} hours`, "pricing refresh failed");
   }),
 );

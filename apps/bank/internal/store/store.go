@@ -166,7 +166,7 @@ func (s *Store) WriteMessages(ctx context.Context, records []Record) ([]Written,
 				skipped = append(skipped, cleaned[i])
 			}
 		}
-		if err := refCollisions(ctx, tx.Query, skipped); err != nil {
+		if err := refCollisions(ctx, tx, skipped); err != nil {
 			return err
 		}
 		if err := threadMail(ctx, tx, cleaned, records, out); err != nil {
@@ -181,7 +181,7 @@ func insertMessages(ctx context.Context, tx pgx.Tx, messages []Message, out []Wr
 	var batch pgx.Batch
 	for _, m := range messages {
 		batch.Queue(insertMessageSQL, m.Source, m.ExternalID, m.MessageID, m.ThreadID, m.Sender, m.Recipients, m.Subject, m.Body,
-			nullTime(m.SentAt), nullID(m.RawInput), m.RawLocator, m.ParentExternalID, m.BranchID, m.AlternativeIndex, m.Ref)
+			timePtr(m.SentAt), nullIDPtr(m.RawInput), m.RawLocator, m.ParentExternalID, m.BranchID, m.AlternativeIndex, m.Ref)
 	}
 	results := tx.SendBatch(ctx, &batch)
 	for i := range messages {
@@ -202,10 +202,11 @@ func insertMessages(ctx context.Context, tx pgx.Tx, messages []Message, out []Wr
 		if out[i].Inserted {
 			continue
 		}
-		err := tx.QueryRow(ctx, existingMessageSQL, m.Source, m.ExternalID, m.MessageID).Scan(&out[i].ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		id, err := value[int64](ctx, tx, existingMessageSQL, m.Source, m.ExternalID, m.MessageID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		out[i].ID = id
 	}
 	return nil
 }
@@ -231,32 +232,14 @@ func insertAttachments(ctx context.Context, tx pgx.Tx, records []Record, out []W
 	return queueText(ctx, tx, contentIDs)
 }
 
-// InsertMessages writes messages without attachments and returns one id per
-// input, zero for one that was already stored or retired.
-func (s *Store) InsertMessages(ctx context.Context, messages []Message) ([]int64, error) {
-	records := make([]Record, len(messages))
-	for i, m := range messages {
-		records[i] = Record{Message: m}
-	}
-	written, err := s.WriteMessages(ctx, records)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(written))
-	for i, w := range written {
-		if w.Inserted {
-			ids[i] = w.ID
-		}
-	}
-	return ids, nil
-}
-
+// InsertMessage writes a message without attachments and returns its id, zero
+// for one that was already stored or retired.
 func (s *Store) InsertMessage(ctx context.Context, m Message) (int64, error) {
-	ids, err := s.InsertMessages(ctx, []Message{m})
-	if err != nil {
+	written, err := s.WriteMessages(ctx, []Record{{Message: m}})
+	if err != nil || !written[0].Inserted {
 		return 0, err
 	}
-	return ids[0], nil
+	return written[0].ID, nil
 }
 
 // InsertAttachment writes one attachment at its position, unless the message
@@ -275,7 +258,7 @@ func (s *Store) InsertAttachment(ctx context.Context, a Attachment) error {
 // different message. The bare "on conflict do nothing" that skips duplicates
 // would otherwise skip the collision too, and a citation would name a message
 // that is not the one cited.
-func refCollisions(ctx context.Context, query func(context.Context, string, ...any) (pgx.Rows, error), skipped []Message) error {
+func refCollisions(ctx context.Context, tx pgx.Tx, skipped []Message) error {
 	if len(skipped) == 0 {
 		return nil
 	}
@@ -283,16 +266,12 @@ func refCollisions(ctx context.Context, query func(context.Context, string, ...a
 	for i, m := range skipped {
 		refs[i], sources[i], externalIDs[i], messageIDs[i] = m.Ref, m.Source, m.ExternalID, m.MessageID
 	}
-	rows, err := query(ctx, `
+	collided, err := values[string](ctx, tx, `
 		select k.ref from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as k(ref, source, external_id, message_id)
 		join messages m on m.ref = k.ref
 		where m.source <> k.source or m.message_id <> k.message_id
 		   or (k.message_id = '' and m.external_id <> k.external_id)`,
 		refs, sources, externalIDs, messageIDs)
-	if err != nil {
-		return err
-	}
-	collided, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return err
 	}
@@ -339,71 +318,22 @@ func CleanText(s string) string {
 	return strings.ReplaceAll(s, "\x00", "")
 }
 
-// nullTime writes an unknown date as null.
-func nullTime(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return t
-}
-
-func nullID(id int64) any {
-	if id == 0 {
-		return nil
-	}
-	return id
-}
-
-// optionalTime scans a nullable timestamptz, leaving the zero time for null.
-type optionalTime struct{ t *time.Time }
-
-func (o optionalTime) Scan(src any) error {
-	switch v := src.(type) {
-	case nil:
-		*o.t = time.Time{}
-	case time.Time:
-		*o.t = v
-	default:
-		return fmt.Errorf("cannot scan %T into a time", src)
-	}
-	return nil
-}
-
 // FindMessageID returns the row id for (source, external_id), or 0 if absent.
 func (s *Store) FindMessageID(ctx context.Context, source, externalID string) (int64, error) {
-	var id int64
-	err := s.pool.QueryRow(ctx,
-		`select id from messages where source = $1 and external_id = $2`, source, CleanText(externalID)).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
+	return value[int64](ctx, s.pool, `select coalesce(max(id), 0) from messages where source = $1 and external_id = $2`, source, CleanText(externalID))
 }
 
 // FindByEmailMessageID returns the row id of a mail already archived for the
 // source under this RFC 822 Message-ID, regardless of which id scheme keyed
 // it, or 0 if absent.
 func (s *Store) FindByEmailMessageID(ctx context.Context, source, messageID string) (int64, error) {
-	messageID = CleanText(messageID)
-	if messageID == "" {
-		return 0, nil
-	}
-	var id int64
-	err := s.pool.QueryRow(ctx,
-		`select id from messages where source = $1 and message_id = $2 order by id limit 1`,
-		source, messageID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
+	return value[int64](ctx, s.pool, `select coalesce(max(id), 0) from messages where source = $1 and message_id = $2 and message_id <> ''`, source, CleanText(messageID))
 }
 
 // GetSyncState returns the stored JSON state for a source, or nil if none.
 func (s *Store) GetSyncState(ctx context.Context, source string) ([]byte, error) {
-	var state []byte
-	err := s.pool.QueryRow(ctx,
-		`select state from sync_state where source = $1`, source).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
+	state, err := value[[]byte](ctx, s.pool, `select state from sync_state where source = $1`, source)
+	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
 	return state, err
@@ -438,62 +368,45 @@ func (s *Store) SetNote(ctx context.Context, source, text string) error {
 	return err
 }
 
-// GetMessageDetail is GetMessage in the shape `bank show --json` prints and
-// the HTTP API serves.
-func (s *Store) GetMessageDetail(ctx context.Context, id int64) (MessageDetail, error) {
-	m, atts, err := s.GetMessage(ctx, id)
-	return MessageDetail{Message: m, Attachments: atts}, err
-}
-
-// GetMessageDetailByRef is GetMessageDetail addressed by the ref a citation
-// carries.
-func (s *Store) GetMessageDetailByRef(ctx context.Context, r ref.Message) (MessageDetail, error) {
-	m, atts, err := s.GetMessageByRef(ctx, r)
-	return MessageDetail{Message: m, Attachments: atts}, err
-}
-
-// messageColumns is the full row every single-message read returns.
+// messageColumns is a message's whole row.
 const messageColumns = `m.id, m.ref, m.source, m.external_id, m.message_id, m.thread_id,
-	m.sender, m.recipients, m.subject, m.body, m.sent_at, coalesce(m.raw_input_id, 0), m.raw_locator, m.parent_external_id, m.branch_id, m.alternative_index`
+	m.sender, m.recipients, m.subject, m.body, coalesce(m.sent_at, ` + noTime + `) as sent_at,
+	coalesce(m.raw_input_id, 0) as raw_input, m.raw_locator, m.parent_external_id, m.branch_id, m.alternative_index`
 
-func (m *Message) scanFull(row pgx.Row) error {
-	return row.Scan(&m.ID, &m.Ref, &m.Source, &m.ExternalID, &m.MessageID, &m.ThreadID,
-		&m.Sender, &m.Recipients, &m.Subject, &m.Body, optionalTime{&m.SentAt}, &m.RawInput, &m.RawLocator, &m.ParentExternalID, &m.BranchID, &m.AlternativeIndex)
+// detailColumns adds what other tables hold about the message.
+const detailColumns = messageColumns + `,
+	(select json_agg(json_build_object('position', a.position, 'filename', a.filename, 'mime_type', a.mime_type,
+			'size_bytes', c.size_bytes, 'blake3', encode(c.blake3, 'hex'),
+			'text_status', coalesce(t.status, '` + StatusPending + `'), 'text_chars', coalesce(t.chars, 0)) order by a.position)
+		from attachments a join contents c on c.id = a.content_id left join texts t on t.content_id = a.content_id
+		where a.message_id = m.id) as attachments,
+	(select json_agg(json_build_object('id', b.id, 'source', b.source, 'kind', b.kind, 'path', b.path) order by b.kind, b.path, b.id)
+		from mailbox_messages seen join mailboxes b on b.id = seen.mailbox_id where seen.message_id = m.id) as mailboxes,
+	(select json_build_object('message_id', d.header_id, 'in_reply_to', d.in_reply_to, 'references', d.reference_ids, 'native', d.native)
+		from mail_details d where d.message_id = m.id) as mail`
+
+func (s *Store) GetMessageDetail(ctx context.Context, id int64) (MessageDetail, error) {
+	return one[MessageDetail](ctx, s.pool, `select `+detailColumns+` from messages m where m.id = $1`, id)
 }
 
+// GetMessage is GetMessageDetail in two parts.
 func (s *Store) GetMessage(ctx context.Context, id int64) (Message, []Attachment, error) {
-	var m Message
-	err := m.scanFull(s.pool.QueryRow(ctx,
-		`select `+messageColumns+` from messages m where m.id = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return m, nil, ErrNotFound
-	}
-	if err != nil {
-		return m, nil, err
-	}
-	details := []MessageDetail{{Message: m}}
-	err = s.loadAttachments(ctx, details)
-	return details[0].Message, details[0].Attachments, err
+	d, err := s.GetMessageDetail(ctx, id)
+	return d.Message, d.Attachments, err
 }
 
 // GetMessageByRef resolves a citation. A ref whose message was retired
 // returns a *RetiredError, which still matches ErrNotFound.
-func (s *Store) GetMessageByRef(ctx context.Context, r ref.Message) (Message, []Attachment, error) {
-	var m Message
-	err := m.scanFull(s.pool.QueryRow(ctx, `select `+messageColumns+` from messages m where m.ref = $1`, r.String()))
-	if errors.Is(err, pgx.ErrNoRows) {
-		retired, err := s.RetiredByRef(ctx, r)
-		if err != nil {
-			return m, nil, err
-		}
-		return m, nil, &RetiredError{Retired: retired}
+func (s *Store) GetMessageByRef(ctx context.Context, r ref.Message) (MessageDetail, error) {
+	m, err := one[MessageDetail](ctx, s.pool, `select `+detailColumns+` from messages m where m.ref = $1`, r.String())
+	if !errors.Is(err, ErrNotFound) {
+		return m, err
 	}
+	retired, err := s.RetiredByRef(ctx, r)
 	if err != nil {
-		return m, nil, err
+		return m, err
 	}
-	details := []MessageDetail{{Message: m}}
-	err = s.loadAttachments(ctx, details)
-	return details[0].Message, details[0].Attachments, err
+	return m, &RetiredError{Retired: retired}
 }
 
 type SourceStats struct {
@@ -518,35 +431,14 @@ const StaleAfter = 30 * 24 * time.Hour
 func (s *Store) Stats(ctx context.Context) ([]SourceStats, error) {
 	// A row that only carries a note is not a sync checkpoint, so it must not
 	// report a last_sync: `bank note` writes into the same blob.
-	// The type check keeps a state blob that is not an object (nothing writes
-	// one today) from failing the whole of `bank stats` on the `-` operator.
-	rows, err := s.pool.Query(ctx, `
-		select m.source, count(*), count(*) filter (where m.sent_at is null), min(m.sent_at), max(m.sent_at), max(m.ingested_at),
-		       coalesce(max(ss.updated_at) filter (
-		           where jsonb_typeof(ss.state) <> 'object' or ss.state - 'note' <> '{}'::jsonb),
-		           'epoch'::timestamptz),
-		       coalesce(max(ss.state ->> 'note'), '')
+	return collect[SourceStats](ctx, s.pool, `
+		select m.source, count(*) as messages, count(*) filter (where m.sent_at is null) as undated,
+		       coalesce(min(m.sent_at), `+noTime+`) as earliest, coalesce(max(m.sent_at), `+noTime+`) as latest,
+		       max(m.ingested_at) as last_ingest,
+		       max(ss.updated_at) filter (where ss.state - 'note' <> '{}'::jsonb) as last_sync,
+		       coalesce(max(ss.state ->> 'note'), '') as note,
+		       max(m.ingested_at) < now() - make_interval(secs => $1) as stale
 		from messages m
 		left join sync_state ss on ss.source = m.source
-		group by m.source order by m.source`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []SourceStats{}
-	now := time.Now()
-	for rows.Next() {
-		var st SourceStats
-		var lastSync time.Time
-		if err := rows.Scan(&st.Source, &st.Messages, &st.Undated, optionalTime{&st.Earliest}, optionalTime{&st.Latest}, &st.LastIngest,
-			&lastSync, &st.Note); err != nil {
-			return nil, err
-		}
-		if lastSync.Unix() != 0 {
-			st.LastSync = &lastSync
-		}
-		st.Stale = now.Sub(st.LastIngest) > StaleAfter
-		out = append(out, st)
-	}
-	return out, rows.Err()
+		group by m.source order by m.source`, StaleAfter.Seconds())
 }

@@ -848,7 +848,7 @@ async function seed() {
         title: a.title,
         artist: seedArtist.name,
         artistId: artistId(a.artistSlug),
-        artworkType: "painting",
+        artworkType: "painting" as const,
         year: a.year,
         medium: a.medium,
         dimensions: a.dimensions,

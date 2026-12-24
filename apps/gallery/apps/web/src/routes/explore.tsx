@@ -1,15 +1,10 @@
 import { Button } from "@aqt/ui/components/button";
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { CheckSquare, Plus } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
-import {
-  ArchiveControls,
-  type ArchiveFilterId,
-  type ArchiveScope,
-  type ArchiveSort,
-} from "@/components/gallery/archive-controls";
+import { ArchiveControls, type ArchiveFilters } from "@/components/gallery/archive-controls";
 import { ArtworkTile } from "@/components/gallery/artwork-tile";
 import { BulkActionBar } from "@/components/gallery/bulk-action-bar";
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
@@ -18,14 +13,9 @@ import { ExploreSwitch } from "@/components/gallery/explore-switch";
 import { useImportController } from "@/components/gallery/import-provider";
 import { MasonryWall, WallEmptyState } from "@/components/gallery/masonry-wall";
 import { SpaceTile, type SpaceTileData } from "@/components/gallery/space-tile";
-import {
-  type ArtworkCard,
-  type ArtworkType,
-  type ExploreView,
-  isExploreView,
-} from "@/components/gallery/types";
+import { type ExploreView, isExploreView } from "@/components/gallery/types";
 import { type CuratedExhibition, isCurated } from "@/components/gallery/use-exhibition-curation";
-import { getUser } from "@/functions/get-user";
+import { requireUser } from "@/functions/require-user";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useTRPC } from "@/utils/trpc";
 
@@ -35,15 +25,7 @@ export const Route = createFileRoute("/explore")({
   component: RouteComponent,
   validateSearch: (search: Record<string, unknown>): ExploreSearch =>
     isExploreView(search.view) && search.view !== "artworks" ? { view: search.view } : {},
-  beforeLoad: async () => {
-    const session = await getUser();
-    return { session };
-  },
-  loader: async ({ context }) => {
-    if (!context.session) {
-      throw redirect({ to: "/login" });
-    }
-  },
+  beforeLoad: requireUser,
 });
 
 const PAGE_SIZE = 60;
@@ -75,11 +57,7 @@ function ArtworksWall({ search }: { search: string }) {
   // Debounce the value that feeds the query key so typing doesn't fire a
   // request per keystroke; keepPreviousData avoids a loading flash between them.
   const debouncedSearch = useDebouncedValue(search);
-  const [scope, setScope] = useState<ArchiveScope>("all");
-  const [sort, setSort] = useState<ArchiveSort>("newest");
-  const [artworkType, setArtworkType] = useState<ArtworkType | "all">("all");
-  const [tagId, setTagId] = useState<ArchiveFilterId>("all");
-  const [artistId, setArtistId] = useState<ArchiveFilterId>("all");
+  const [filters, setFilters] = useState<ArchiveFilters>({ scope: "all", sort: "newest" });
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -88,12 +66,8 @@ function ArtworksWall({ search }: { search: string }) {
   const artworks = useInfiniteQuery({
     ...trpc.artworks.list.infiniteQueryOptions(
       {
-        scope,
+        ...filters,
         query: debouncedSearch,
-        sort,
-        artworkType: artworkType === "all" ? undefined : artworkType,
-        tagId: tagId === "all" ? undefined : tagId,
-        artistId: artistId === "all" ? undefined : artistId,
         limit: PAGE_SIZE,
       },
       {
@@ -104,46 +78,29 @@ function ArtworksWall({ search }: { search: string }) {
     ),
     placeholderData: keepPreviousData,
   });
-  const cards: ArtworkCard[] = artworks.data?.pages.flat() ?? [];
+  const cards = artworks.data?.pages.flat() ?? [];
 
-  // Stable identity (functional updater) so memoized ArtworkTiles don't all
-  // re-render when one selection toggles.
-  const toggleSelect = useCallback((id: string) => {
+  const toggleSelect = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
+      if (!next.delete(id)) next.add(id);
       return next;
     });
-  }, []);
 
   const toggleSelectMode = () => {
-    setSelectMode((prev) => {
-      if (prev) setSelected(new Set());
-      return !prev;
-    });
+    setSelectMode(!selectMode);
+    setSelected(new Set());
   };
 
   // Only act on selections still present in the current (filtered) view.
-  const selectedInView = cards.map((card) => card.id).filter((id) => selected.has(id));
+  const selectedInView = cards.filter((card) => selected.has(card.id));
 
   return (
     <>
       <ArchiveControls
         lead={<ExploreSwitch active="artworks" />}
-        scope={scope}
-        onScope={setScope}
-        sort={sort}
-        onSort={setSort}
-        artworkType={artworkType}
-        onArtworkType={setArtworkType}
-        tagId={tagId}
-        onTagId={setTagId}
-        artistId={artistId}
-        onArtistId={setArtistId}
+        filters={filters}
+        onFilters={setFilters}
         count={artworks.hasNextPage ? undefined : cards.length}
         action={
           <Button variant={selectMode ? "secondary" : "ghost"} size="sm" onClick={toggleSelectMode}>
@@ -194,11 +151,7 @@ function ArtworksWall({ search }: { search: string }) {
         </>
       )}
       {selectMode && selectedInView.length > 0 ? (
-        <BulkActionBar
-          selected={selectedInView}
-          cards={cards}
-          onClear={() => setSelected(new Set())}
-        />
+        <BulkActionBar selected={selectedInView} onClear={() => setSelected(new Set())} />
       ) : null}
     </>
   );

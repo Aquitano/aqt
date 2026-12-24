@@ -8,7 +8,7 @@ export function Minimap() {
   const entered = useMuseumStore((s) => s.entered);
   const player = useMuseumStore((s) => s.player);
   const roomIndex = useMuseumStore((s) => s.roomIndex);
-  const teleport = useMuseumStore((s) => s.teleport);
+  const controller = useMuseumStore((s) => s.controller);
 
   if (!world || !entered) return null;
 
@@ -18,7 +18,7 @@ export function Minimap() {
         world={world}
         activeRoom={roomIndex}
         player={player}
-        onPick={teleport}
+        onPick={controller?.teleport}
         className="pointer-events-auto cursor-pointer rounded-lg border border-white/10 bg-black/45 backdrop-blur-sm"
       />
     </div>

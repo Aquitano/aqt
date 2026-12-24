@@ -1,24 +1,17 @@
 import { Button } from "@aqt/ui/components/button";
 import { Input } from "@aqt/ui/components/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { addContactAlias, getContacts, getStats, removeContactAlias } from "@/lib/api";
+import { Choice } from "@/components/form";
+import { addContactAlias, removeContactAlias, useContacts, useStats } from "@/lib/api";
 
 const ALL_SOURCES = "__all__";
 
 export function refreshContacts(client: QueryClient) {
   return Promise.all([
     client.resetQueries({ queryKey: ["detail", { kind: "contact" }] }),
-    ...["contacts", "contact-suggestions", "search", "browse", "library"].map((key) =>
+    ...["contacts", "contact-suggestions", "find", "browse", "library"].map((key) =>
       client.invalidateQueries({ queryKey: [key] }),
     ),
   ]);
@@ -35,37 +28,24 @@ export function AliasScope({
   onChange: (source: string) => void;
   disabled?: boolean;
 }) {
-  const items = [
-    { value: ALL_SOURCES, label: "All sources" },
-    ...sources.map((value) => ({ value, label: value })),
-  ];
   return (
-    <Select
-      items={items}
+    <Choice
+      label="Identity source"
       value={source || ALL_SOURCES}
-      onValueChange={(value) => onChange(value === null || value === ALL_SOURCES ? "" : value)}
+      onChange={(value) => onChange(value === ALL_SOURCES ? "" : value)}
       disabled={disabled}
-    >
-      <SelectTrigger aria-label="Identity source" className="w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+      options={[
+        { value: ALL_SOURCES, label: "All sources" },
+        ...sources.map((value) => ({ value, label: value })),
+      ]}
+    />
   );
 }
 
 export function ContactEditor({ name }: { name: string }) {
   const client = useQueryClient();
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: getContacts });
-  const stats = useQuery({ queryKey: ["stats"], queryFn: getStats });
+  const contacts = useContacts();
+  const stats = useStats();
   const contact = contacts.data?.find((c) => c.name === name);
   const [value, setValue] = useState("");
   const [source, setSource] = useState("");

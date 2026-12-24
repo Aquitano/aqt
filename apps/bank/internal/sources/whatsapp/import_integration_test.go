@@ -1,7 +1,6 @@
 package whatsapp
 
 import (
-	"archive/zip"
 	"context"
 	"os"
 	"path/filepath"
@@ -25,21 +24,6 @@ const (
 
 var kind = importer.Register(Source{}, "WhatsApp")
 
-func writeExport(t *testing.T, dir, chat, mediaName string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "WhatsApp Chat with Alice.txt"), []byte(chat), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if mediaName != "" {
-		if err := os.WriteFile(filepath.Join(dir, mediaName), []byte("JPEGBYTES"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // A directory is packed into one raw input, so its media is still there when
 // the input is replayed into an empty archive.
 func TestDirectoryExportReplaysWithItsMedia(t *testing.T) {
@@ -52,7 +36,8 @@ func TestDirectoryExportReplaysWithItsMedia(t *testing.T) {
 			st, dsn := storetest.NewNamed(t)
 			target := importtest.On(t, st, kind)
 			dir := filepath.Join(t.TempDir(), "WhatsApp Chat with Alice")
-			writeExport(t, dir, tc.chat, tc.media)
+			importtest.Write(t, dir, "WhatsApp Chat with Alice.txt", tc.chat)
+			importtest.Write(t, dir, tc.media, "JPEGBYTES")
 			got := importtest.MustImport(t, target, "whatsapp", dir, nil)
 			if got.Name != "WhatsApp Chat with Alice.zip" || got.Report.Inserted != 2 || got.Report.Attachments != 1 || got.Status != "complete" {
 				t.Fatalf("import: %+v", got)
@@ -83,15 +68,13 @@ func TestDirectoryExportReplaysWithItsMedia(t *testing.T) {
 func TestUnsafeAttachmentNamesStayMissing(t *testing.T) {
 	st, dsn := storetest.NewNamed(t)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("SECRET"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	importtest.Write(t, root, "secret.txt", "SECRET")
 	// Attachment names are transcript text, so anyone in the chat writes them.
 	chat := "13/05/2024, 21:08 - Mallory: ../secret.txt (file attached)\n" +
 		"[13.05.2024, 21:09:00] Mallory: <attached: /etc/passwd>\n" +
 		"13/05/2024, 21:10 - Mallory: hello\n"
 	dir := filepath.Join(root, "export")
-	writeExport(t, dir, chat, "")
+	importtest.Write(t, dir, "WhatsApp Chat with Alice.txt", chat)
 	got := importtest.MustImport(t, importtest.On(t, st, kind), "whatsapp", dir, nil)
 	if got.Report.Attachments != 0 || got.Report.Issues[ingest.MissingMedia] != 2 || got.Status != "gaps" {
 		t.Fatalf("unsafe names should be missing media: %+v", got)
@@ -105,31 +88,10 @@ func TestZipExportStaysInsideTheArchive(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "IMG-20240513-WA0001.jpg"), []byte("HOST BYTES"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	zipPath := filepath.Join(dir, "WhatsApp Chat with Alice.zip")
-	f, err := os.Create(zipPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	add := func(name, content string) {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add("_chat.txt", androidChat)
-	add("IMG-20240513-WA0001.jpg", "ZIP BYTES")
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-
+	importtest.Write(t, dir, "IMG-20240513-WA0001.jpg", "HOST BYTES")
+	zipPath := importtest.Zip(t, dir, "WhatsApp Chat with Alice.zip", map[string]string{
+		"_chat.txt": androidChat, "IMG-20240513-WA0001.jpg": "ZIP BYTES",
+	})
 	target := importtest.On(t, st, kind)
 	got := importtest.MustImport(t, target, "whatsapp", zipPath, nil)
 	if got.Report.Attachments != 1 {

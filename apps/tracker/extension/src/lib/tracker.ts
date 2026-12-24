@@ -1,4 +1,5 @@
 import { type } from "arktype";
+import { v7 as uuidv7 } from "uuid";
 import { browser, type Browser } from "wxt/browser";
 
 import {
@@ -8,7 +9,6 @@ import {
   postCapture,
   postEvents,
   postForget,
-  type Result,
 } from "./api.ts";
 import { authState } from "./auth.ts";
 import { errorMessage } from "./errors.ts";
@@ -38,11 +38,14 @@ import {
   pendingCounts,
   purge,
   removeRows,
+  type CaptureRow,
+  type EventRow,
+  type StoreName,
 } from "./outbox.ts";
 import { isNewPageView, navigationTypeFor, spaNavigationType } from "./page-view.ts";
 import { forgets, isPrivateHost, privateUrl, type ForgetTarget } from "./privacy.ts";
 import { describeVisits } from "./recall.ts";
-import { isPermanentFailure } from "./result.ts";
+import { type Result, isPermanentFailure } from "./result.ts";
 import { matchRule, type Rule } from "./rules.ts";
 import { isPaused } from "./settings.ts";
 import {
@@ -60,7 +63,6 @@ import {
   type OpenSpan,
   type PageViewState,
 } from "./storage.ts";
-import { uuidv7 } from "./uuid.ts";
 
 const HEARTBEAT_ALARM = "heartbeat";
 const RULES_ALARM = "rules";
@@ -212,6 +214,25 @@ async function emit(event: TrackerEvent): Promise<void> {
   else scheduleFlush();
 }
 
+// Rows the server took or will never take leave the outbox; the rest wait out
+// their backoff.
+async function settleRows(
+  name: StoreName,
+  rows: readonly (EventRow | CaptureRow)[],
+  result: Result<unknown>,
+): Promise<void> {
+  const rejected = !result.ok && isPermanentFailure(result.status);
+  const ids = rows.map((row) => row.id);
+  if (result.ok || rejected) await removeRows(name, ids);
+  else await markFailed(name, rows);
+  if (result.ok) return updateSync({ lastSyncAt: now() });
+  if (rejected) {
+    await countDropped(rows.length);
+    await diag(`dropped ${rows.length} ${name}: ${result.error}`);
+  }
+  await updateSync({ lastError: result.error });
+}
+
 export async function flushEvents(): Promise<void> {
   const batch = await dueEvents(FLUSH_BATCH);
   if (batch.length === 0) return;
@@ -224,24 +245,10 @@ export async function flushEvents(): Promise<void> {
     batch.map((row) => row.payload),
   );
   await serialized(async () => {
-    const ids = batch.map((row) => row.id);
-    if (!result.ok) {
-      if (isPermanentFailure(result.status)) {
-        await removeRows("events", ids);
-        await countDropped(batch.length);
-        await diag(`events batch dropped (${batch.length} events): ${result.error}`);
-      } else {
-        await markFailed("events", batch);
-      }
-      await updateSync({ lastError: result.error });
-      return;
-    }
-    await removeRows("events", ids);
-    if (result.value.dropped > 0) {
-      await countDropped(result.value.dropped);
-      await diag(`server dropped ${result.value.dropped} events`);
-    }
-    await updateSync({ lastSyncAt: now() });
+    await settleRows("events", batch, result);
+    if (!result.ok || result.value.dropped === 0) return;
+    await countDropped(result.value.dropped);
+    await diag(`server dropped ${result.value.dropped} events`);
   });
   if (result.ok && batch.length === FLUSH_BATCH) return flushEvents();
 }
@@ -256,23 +263,13 @@ export async function uploadCaptures(): Promise<void> {
   const settings = await loadSettings();
   const result = await postCapture(settings.serverUrl, head.payload);
   await serialized(async () => {
+    await settleRows("captures", [head], result);
     if (!result.ok) {
-      if (isPermanentFailure(result.status)) {
-        await removeRows("captures", [head.id]);
-        await countDropped(1);
-        await diag(`capture dropped ${head.payload.meta.extractor}: ${result.error}`);
-      } else {
-        await markFailed("captures", [head]);
-        await diag(`capture upload failed: ${result.error}`);
-      }
-      await updateSync({ lastError: result.error });
+      if (!isPermanentFailure(result.status)) await diag(`capture upload failed: ${result.error}`);
       return;
     }
-    await removeRows("captures", [head.id]);
-    await updateSync({ lastSyncAt: now() });
-    await diag(
-      `capture uploaded ${head.payload.meta.extractor}${result.value.deduplicated ? " (dedup)" : ""}`,
-    );
+    const dedup = result.value.deduplicated ? " (dedup)" : "";
+    await diag(`capture uploaded ${head.payload.meta.extractor}${dedup}`);
   });
   if (result.ok) return uploadCaptures();
 }
@@ -636,12 +633,9 @@ export async function captureTab(tabId: number, reason: CaptureReason): Promise<
   const state = await store.get();
   const pageView = state?.pageView;
   if (!state || !pageView) return failure("no page view for this tab");
-  if (pageView.event.private) return failure("private host");
+  if (await isPrivateNow(pageView.event)) return failure("private host");
   const settings = await loadSettings();
   if (isPaused(settings, Date.now())) return failure("tracking is paused");
-  const pageURL = URL.parse(pageView.event.url);
-  if (!pageURL) return failure("invalid page URL");
-  if (isPrivateHost(pageURL.hostname, settings.privateHosts)) return failure("private host");
   if (!settings.captureEnabled) return failure("capture is disabled in options");
   const rule = ruleFor(await cachedRules(), pageView.event.url);
   if (!rule) return failure("no capture rule matches this page");

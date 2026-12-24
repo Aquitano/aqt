@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
 	"github.com/aquitano/aqt/apps/bank/internal/sources/eml"
 )
@@ -19,15 +20,10 @@ type importMailTreeCmd struct {
 
 // Run imports each mail file of the tree as its own raw input, with its
 // folder as the input's mailbox.
-func (c *importMailTreeCmd) Run(ctx context.Context) error {
+func (c *importMailTreeCmd) Run(ctx context.Context, api *client.Client) error {
 	if err := ingest.ValidSource(c.Source); err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return eml.WalkMailTree(filepath.Clean(c.Root), c.Layout, func(kind, path, mailbox string) error {
 		var options any = eml.EMLOptions{Source: c.Source, Mailbox: mailbox}
 		if kind == "mbox" {

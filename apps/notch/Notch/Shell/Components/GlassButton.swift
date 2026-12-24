@@ -1,9 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// Reusable circular control for the expanded chrome (transport, tray actions,
-/// tab bar). Glass sits on content only, never on the black pill, so callers
-/// must keep it inside expanded surfaces.
+/// Glass sits on content only, never on the black pill.
 struct GlassButton: View {
     let systemName: String
     var size: CGFloat = 34

@@ -4,13 +4,9 @@
 package stackexchange
 
 import (
-	"bytes"
-	"context"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
@@ -18,8 +14,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "stackexchange"
 
 type Data struct {
 	Post
@@ -49,19 +43,15 @@ type Comment struct {
 	CreatedAt string `json:"created_at"`
 }
 
-type Extractor struct{}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "stackexchange",
+	Version:   1,
+	Hosts:     []string{"stackoverflow.com", "superuser.com", "serverfault.com", "askubuntu.com", "*.stackexchange.com"},
+	PathRegex: `^/questions/\d+(/|$)`,
+	Recapture: extractor.RecaptureAfterChange,
+}}
 
-func init() { extractor.Register(Extractor{}) }
-
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   1,
-		Hosts:     []string{"stackoverflow.com", "superuser.com", "serverfault.com", "askubuntu.com", "*.stackexchange.com"},
-		PathRegex: `^/questions/\d+(/|$)`,
-		Recapture: extractor.RecaptureAfterChange,
-	}
-}
+const stampLayout = "2006-01-02 15:04:05Z"
 
 var questionPath = regexp.MustCompile(`^/questions/(\d+)(/|$)`)
 
@@ -79,14 +69,10 @@ var (
 	commentDate = cascadia.MustCompile(".comment-date [title]")
 )
 
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	m := questionPath.FindStringSubmatch(pageURL.Path)
 	if m == nil {
 		return extractor.Record{}, extractor.ErrNoMatch
-	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
 	}
 	q := question.MatchFirst(doc)
 	switch {
@@ -100,16 +86,16 @@ func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extra
 	if data.Title == "" {
 		return extractor.Record{}, extractor.ErrNoMatch
 	}
-	data.ID, _ = strconv.Atoi(m[1])
+	data.ID = dom.Int(m[1])
 	// The question's own timestamp sits in the page header, above its post.
-	data.CreatedAt = createdAt(dom.Attr(dateCreated.MatchFirst(doc), "datetime"))
+	data.CreatedAt = dom.UTC(stampLayout, dom.Attr(dateCreated.MatchFirst(doc), "datetime"))
 	for _, t := range tag.MatchAll(q) {
 		data.Tags = append(data.Tags, dom.Text(t))
 	}
 	for _, a := range answer.MatchAll(doc) {
 		p := post(a)
-		p.ID, _ = strconv.Atoi(dom.Attr(a, "data-answerid"))
-		p.CreatedAt = createdAt(dom.Attr(dateCreated.MatchFirst(a), "datetime"))
+		p.ID = dom.Int(dom.Attr(a, "data-answerid"))
+		p.CreatedAt = dom.UTC(stampLayout, dom.Attr(dateCreated.MatchFirst(a), "datetime"))
 		data.Answers = append(data.Answers, Answer{Post: p, Accepted: accepted.Match(a)})
 	}
 
@@ -129,19 +115,18 @@ func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extra
 func post(n *html.Node) Post {
 	p := Post{
 		Author:   dom.Attr(n, "data-author-username"),
+		Score:    dom.Int(dom.Attr(n, "data-score")),
 		Body:     dom.Text(postBody.MatchFirst(n)),
 		Comments: []Comment{},
 	}
-	p.Score, _ = strconv.Atoi(dom.Attr(n, "data-score"))
 	for _, c := range comment.MatchAll(n) {
-		score, _ := strconv.Atoi(dom.Attr(c, "data-comment-score"))
 		// The title reads "2024-11-08 11:09:41Z, License: CC BY-SA 4.0".
 		stamp, _, _ := strings.Cut(dom.Attr(commentDate.MatchFirst(c), "title"), ",")
 		p.Comments = append(p.Comments, Comment{
 			Author:    dom.Text(commentUser.MatchFirst(c)),
 			Body:      dom.Text(commentText.MatchFirst(c)),
-			Score:     score,
-			CreatedAt: createdAt(stamp),
+			Score:     dom.Int(dom.Attr(c, "data-comment-score")),
+			CreatedAt: dom.UTC(stampLayout, stamp),
 		})
 	}
 	return p
@@ -153,12 +138,4 @@ func (p Post) searchText() []string {
 		words = append(words, c.Author, c.Body)
 	}
 	return words
-}
-
-func createdAt(stamp string) string {
-	t, err := time.Parse("2006-01-02 15:04:05Z", stamp)
-	if err != nil {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
 }

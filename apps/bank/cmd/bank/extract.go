@@ -34,7 +34,7 @@ type extractCmd struct {
 	JSON   bool     `help:"JSON output."`
 }
 
-func (c *extractCmd) Run(ctx context.Context) error {
+func (c *extractCmd) Run(ctx context.Context, api *client.Client) error {
 	statuses := c.Status
 	for _, s := range statuses {
 		if err := extraction.ValidRunStatus(s); err != nil {
@@ -55,12 +55,6 @@ func (c *extractCmd) Run(ctx context.Context) error {
 			fmt.Fprintf(os.Stderr, "%-12s %8s  %s\n", r.Status, humanSize(b.SizeBytes), excerpt(b.Filename, 60))
 		}
 	}
-
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 
 	sum, err := extraction.Run(ctx, apiArchive{api}, sel, o, progress)
 	if err != nil {
@@ -125,8 +119,7 @@ func stagingDir() string {
 		return ""
 	}
 	// Every command that stages here also sweeps the debris of commands that
-	// were killed before their own cleanup — an interrupted reimport leaves a
-	// full copy of a source's archive behind.
+	// were killed before their own cleanup.
 	pruneStagingOnce.Do(func() { pruneStaging(dir, stagingMaxAge) })
 	return dir
 }
@@ -137,8 +130,8 @@ func stagingDir() string {
 // worker, is using entries far younger than this.
 const stagingMaxAge = 24 * time.Hour
 
-// pruneStaging removes rasterized pages, downloaded blobs and reimport
-// staging left behind when a run was killed before its own cleanup could run.
+// pruneStaging removes rasterized pages and downloaded blobs left behind when
+// a run was killed before its own cleanup could run.
 // Best effort: a failure here is not worth a command that refuses to start.
 func pruneStaging(dir string, maxAge time.Duration) {
 	entries, err := os.ReadDir(dir)
@@ -147,14 +140,7 @@ func pruneStaging(dir string, maxAge time.Duration) {
 	}
 	cutoff := time.Now().Add(-maxAge)
 	for _, e := range entries {
-		known := false
-		for _, prefix := range []string{"ocr-", "blob-", "reimport-", "ai-import-", "remote-import-"} {
-			if strings.HasPrefix(e.Name(), prefix) {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if !strings.HasPrefix(e.Name(), "ocr-") && !strings.HasPrefix(e.Name(), "blob-") {
 			continue
 		}
 		info, err := e.Info()
@@ -213,12 +199,7 @@ type attachmentStatsCmd struct {
 	JSON bool `help:"JSON output."`
 }
 
-func (c *attachmentStatsCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *attachmentStatsCmd) Run(ctx context.Context, api *client.Client) error {
 	stats, err := client.Call(ctx, api, server.GetAttachmentStats, struct{}{})
 	if err != nil {
 		return err
@@ -254,12 +235,7 @@ type attachmentListCmd struct {
 	JSON   bool     `help:"JSON output."`
 }
 
-func (c *attachmentListCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *attachmentListCmd) Run(ctx context.Context, api *client.Client) error {
 	blobs, err := client.Call(ctx, api, server.ListAttachments, server.AttachmentsInput{Status: c.Status, Source: c.Source,
 		PageSize: httpapi.PageSize{Limit: c.Limit}})
 	if err != nil {
@@ -289,7 +265,7 @@ type attachmentTextCmd struct {
 	JSON   bool           `help:"JSON output."`
 }
 
-func (c *attachmentTextCmd) Run(ctx context.Context) error {
+func (c *attachmentTextCmd) Run(ctx context.Context, api *client.Client) error {
 	sum := c.BLAKE3
 	if c.Set != "" && c.Clear {
 		return fmt.Errorf("--set and --clear do the opposite of each other")
@@ -301,12 +277,6 @@ func (c *attachmentTextCmd) Run(ctx context.Context) error {
 			return err
 		}
 	}
-
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 
 	switch {
 	case c.Clear:

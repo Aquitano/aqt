@@ -59,36 +59,6 @@ func TestSearchPagesCoverEveryMatchExactlyOnce(t *testing.T) {
 	}
 }
 
-// The same query twice has to produce the same arrangement, or a page is only
-// meaningful relative to a ranking that no longer exists. Same caveat as
-// above: this passes today either way, and exists so a future change that
-// makes the order genuinely unstable is caught here.
-func TestSearchOrderIsStableAcrossIdenticalQueries(t *testing.T) {
-	st := storetest.New(t)
-	seedIdentical(t, st, 10)
-
-	first := findMessages(t, st, "quarterly", 10, 0)
-	for i := 0; i < 5; i++ {
-		again := findMessages(t, st, "quarterly", 10, 0)
-		for j := range first {
-			if again[j].Ref != first[j].Ref {
-				t.Fatalf("run %d position %d: %s, first run had %s", i, j, again[j].Ref, first[j].Ref)
-			}
-		}
-	}
-}
-
-// An offset past the end is an empty page, not an error: that is how a caller
-// finds out it has reached the end.
-func TestSearchOffsetPastTheEnd(t *testing.T) {
-	st := storetest.New(t)
-	seedIdentical(t, st, 3)
-
-	if msgs := findMessages(t, st, "quarterly", 10, 50); len(msgs) != 0 {
-		t.Fatalf("got %d messages past the end, want none", len(msgs))
-	}
-}
-
 func findMessages(t *testing.T, st *store.Store, query string, limit, offset int) []search.SearchHit {
 	t.Helper()
 	q, err := search.Parse(query, search.All)

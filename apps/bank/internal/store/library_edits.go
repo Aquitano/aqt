@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,73 +11,33 @@ import (
 )
 
 func (s *Store) SetLibraryState(ctx context.Context, id string, edit library.StateEdit) (library.State, error) {
-	var state library.State
 	if err := edit.Validate(); err != nil {
-		return state, err
+		return library.State{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return state, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	var itemID string
-	if err = tx.QueryRow(ctx, `select id from library_items where id=$1 for update`, id).Scan(&itemID); errors.Is(err, pgx.ErrNoRows) {
-		return state, ErrNotFound
-	} else if err != nil {
-		return state, err
-	}
-	var revision int64
-	err = tx.QueryRow(ctx, `select revision from library_state where item_id=$1`, id).Scan(&revision)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return state, err
-	}
-	if revision != edit.ExpectedRevision {
-		return state, library.ErrConflict
-	}
-	state = library.State{Revision: revision + 1, Status: edit.Status, Favorite: edit.Favorite, Progress: edit.Progress, ProgressUnit: edit.ProgressUnit, Rating: edit.Rating, Notes: edit.Notes, Tags: libraryStrings(edit.Tags)}
-	_, err = tx.Exec(ctx, `insert into library_state(item_id,revision,status,favorite,progress,progress_unit,rating,notes,tags) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
+	return inTx(ctx, s, func(tx pgx.Tx) (library.State, error) {
+		var state library.State
+		if _, err := value[string](ctx, tx, `select id from library_items where id=$1 for update`, id); err != nil {
+			return state, err
+		}
+		revision, err := value[int64](ctx, tx, `select revision from library_state where item_id=$1`, id)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return state, err
+		}
+		if revision != edit.ExpectedRevision {
+			return state, library.ErrConflict
+		}
+		state = library.State{Revision: revision + 1, Status: edit.Status, Favorite: edit.Favorite, Progress: edit.Progress, ProgressUnit: edit.ProgressUnit, Rating: edit.Rating, Notes: edit.Notes, Tags: nonNil(edit.Tags)}
+		var batch pgx.Batch
+		batch.Queue(`insert into library_state(item_id,revision,status,favorite,progress,progress_unit,rating,notes,tags) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
   on conflict(item_id) do update set revision=excluded.revision,status=excluded.status,favorite=excluded.favorite,progress=excluded.progress,progress_unit=excluded.progress_unit,rating=excluded.rating,notes=excluded.notes,tags=excluded.tags`, id, state.Revision, state.Status, state.Favorite, state.Progress, state.ProgressUnit, state.Rating, state.Notes, state.Tags)
-	if err != nil {
-		return library.State{}, err
-	}
-	if _, err = tx.Exec(ctx, `insert into library_state_edits(item_id,revision,state) values($1,$2,$3)`, id, state.Revision, state); err != nil {
-		return library.State{}, err
-	}
-	if _, err = tx.Exec(ctx, `update library_items set state_notes=$2,state_tags=$3 where id=$1`, id, state.Notes, state.Tags); err != nil {
-		return library.State{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return library.State{}, err
-	}
-	return state, nil
+		batch.Queue(`insert into library_state_edits(item_id,revision,state) values($1,$2,$3)`, id, state.Revision, state)
+		batch.Queue(`update library_items set state_notes=$2,state_tags=$3 where id=$1`, id, state.Notes, state.Tags)
+		return state, tx.SendBatch(ctx, &batch).Close()
+	})
 }
 
 func (s *Store) LibraryStateHistory(ctx context.Context, id string) ([]library.State, error) {
-	out := []library.State{}
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `select exists(select 1 from library_items where id=$1)`, id).Scan(&exists); err != nil {
-		return out, err
-	}
-	if !exists {
-		return out, ErrNotFound
-	}
-	rows, err := s.pool.Query(ctx, `select state from library_state_edits where item_id=$1 order by revision desc`, id)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var v library.State
-		if err = rows.Scan(&raw); err != nil {
-			return out, err
-		}
-		if err = json.Unmarshal(raw, &v); err != nil {
-			return out, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return libraryHistory[library.State](ctx, s, "library_items", id, `select state from library_state_edits where item_id=$1 order by revision desc`)
 }
 
 func (s *Store) CreateLibraryCollection(ctx context.Context, value library.Collection) (library.Collection, error) {
@@ -100,89 +59,53 @@ func (s *Store) CreateLibraryCollection(ctx context.Context, value library.Colle
 	if err != nil {
 		return library.Collection{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return library.Collection{}, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	tag, err := tx.Exec(ctx, `insert into library_collections(id,source,account,external_id,kind,title,description,personal,revision) values($1,$2,$3,$4,$5,$6,$7,true,1) on conflict do nothing`, id, value.Source, value.Account, value.ExternalID, value.Kind, value.Title, value.Description)
-	if err != nil {
-		return library.Collection{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return library.Collection{}, library.ErrConflict
-	}
-	snapshot, err := writeLibraryCollectionEdit(ctx, tx, id, 1, edit)
-	if err != nil {
-		return library.Collection{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return library.Collection{}, err
-	}
-	value.ID = id
-	value.Personal = true
-	value.Revision = 1
-	value.Snapshot = &snapshot
-	return value, nil
+	return inTx(ctx, s, func(tx pgx.Tx) (library.Collection, error) {
+		tag, err := tx.Exec(ctx, `insert into library_collections(id,source,account,external_id,kind,title,description,personal,revision) values($1,$2,$3,$4,$5,$6,$7,true,1) on conflict do nothing`, id, value.Source, value.Account, value.ExternalID, value.Kind, value.Title, value.Description)
+		if err != nil {
+			return value, err
+		}
+		if tag.RowsAffected() == 0 {
+			return value, library.ErrConflict
+		}
+		value.ID, value.Personal, value.Revision = id, true, 1
+		value.Snapshot, err = writeLibraryCollectionEdit(ctx, tx, id, 1, edit)
+		return value, err
+	})
 }
 
 func (s *Store) EditLibraryCollection(ctx context.Context, id string, edit library.CollectionEdit) (library.Collection, error) {
-	var value library.Collection
 	if err := edit.Validate(); err != nil {
-		return value, err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return value, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	var raw []byte
-	err = tx.QueryRow(ctx, `select to_jsonb(r)-'seq' from library_collections r where id=$1 for update`, id).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return value, ErrNotFound
-	}
-	if err != nil {
-		return value, err
-	}
-	if err = json.Unmarshal(raw, &value); err != nil {
-		return value, err
-	}
-	if !value.Personal {
-		return value, library.ErrReadOnly
-	}
-	if value.Revision != edit.ExpectedRevision {
-		return value, library.ErrConflict
-	}
-	value.Revision++
-	value.Title = edit.Title
-	value.Description = edit.Description
-	if _, err = tx.Exec(ctx, `update library_collections set revision=$2,title=$3,description=$4 where id=$1`, id, value.Revision, value.Title, value.Description); err != nil {
 		return library.Collection{}, err
 	}
-	snapshot, err := writeLibraryCollectionEdit(ctx, tx, id, value.Revision, edit)
-	if err != nil {
-		return library.Collection{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return library.Collection{}, err
-	}
-	value.Snapshot = &snapshot
-	return value, nil
+	return inTx(ctx, s, func(tx pgx.Tx) (library.Collection, error) {
+		collection, err := value[library.Collection](ctx, tx, `select to_jsonb(r)-'seq' from library_collections r where id=$1 for update`, id)
+		switch {
+		case err != nil:
+			return collection, err
+		case !collection.Personal:
+			return collection, library.ErrReadOnly
+		case collection.Revision != edit.ExpectedRevision:
+			return collection, library.ErrConflict
+		}
+		collection.Revision++
+		collection.Title, collection.Description = edit.Title, edit.Description
+		if _, err = tx.Exec(ctx, `update library_collections set revision=$2,title=$3,description=$4 where id=$1`, id, collection.Revision, collection.Title, collection.Description); err != nil {
+			return collection, err
+		}
+		collection.Snapshot, err = writeLibraryCollectionEdit(ctx, tx, id, collection.Revision, edit)
+		return collection, err
+	})
 }
 
-func writeLibraryCollectionEdit(ctx context.Context, tx pgx.Tx, id string, revision int64, edit library.CollectionEdit) (library.Snapshot, error) {
-	snapshot := library.Snapshot{ExternalID: fmt.Sprintf("revision:%d", revision), Captured: libraryDate(library.Date{Precision: "instant", Value: time.Now().UTC().Format(time.RFC3339Nano)}), Completeness: "complete", Entries: edit.Entries}
-	if snapshot.Entries == nil {
-		snapshot.Entries = []library.Entry{}
-	}
+func writeLibraryCollectionEdit(ctx context.Context, tx pgx.Tx, id string, revision int64, edit library.CollectionEdit) (*library.Snapshot, error) {
+	snapshot := library.Snapshot{ExternalID: fmt.Sprintf("revision:%d", revision), Captured: libraryDate(library.Date{Precision: "instant", Value: time.Now().UTC().Format(time.RFC3339Nano)}), Completeness: "complete", Entries: nonNil(edit.Entries)}
 	for i := range snapshot.Entries {
 		snapshot.Entries[i].Added = libraryDate(snapshot.Entries[i].Added)
 	}
-	snapshotID, err := insertLibrarySnapshot(ctx, tx, id, snapshot)
-	if err != nil {
-		return library.Snapshot{}, err
+	var err error
+	if snapshot.ID, err = insertLibrarySnapshot(ctx, tx, id, snapshot); err != nil {
+		return nil, err
 	}
-	snapshot.ID = snapshotID
-	_, err = tx.Exec(ctx, `insert into library_collection_edits(collection_id,revision,title,description,snapshot_id) values($1,$2,$3,$4,$5)`, id, revision, edit.Title, edit.Description, snapshotID)
-	return snapshot, err
+	_, err = tx.Exec(ctx, `insert into library_collection_edits(collection_id,revision,title,description,snapshot_id) values($1,$2,$3,$4,$5)`, id, revision, edit.Title, edit.Description, snapshot.ID)
+	return &snapshot, err
 }

@@ -1,7 +1,7 @@
 import type { Theme } from "@aqt/gallery-db/schema/theme";
 import sharp, { type OverlayOptions } from "sharp";
 
-import { servePublicImage, serveStoredImage } from "./public-image";
+import { coverImage, servePublicImage, serveStoredImage } from "./public-image";
 import type { MediaRows } from "./rows";
 import type { MediaStore } from "./store";
 
@@ -23,44 +23,14 @@ import type { MediaStore } from "./store";
 const CARD_WIDTH = 1200;
 const CARD_HEIGHT = 630;
 
-/** Bumped when the card layout/encoding changes so stale files are re-derived
- * instead of served (mirrors public-image's CACHE_VERSION). */
-const CACHE_VERSION = "v1";
-
 const DEFAULT_BG = "#14110d";
 
-/** The card's cache key for one exhibition, sans extension:
- * `public-image-cache/exhibition-<safeId>-og-<version>`. Shares the
- * proxied-image cache prefix; the `-og-` segment keeps it from ever colliding
- * with a `public-image` variant. The id is sanitised so a crafted id can't
- * escape the cache prefix. Single source of truth for both the serve path and
- * the purge path so they can't drift. */
-function cacheBaseFor(id: string, version: string = CACHE_VERSION): string {
-  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const suffix = version ? `-${version}` : "";
-  return `public-image-cache/exhibition-${safeId}-og${suffix}`;
+/** The card's cache key, sharing the proxied-image prefix. The version is bumped
+ * when the layout changes, and the id is sanitised so a crafted one can't escape
+ * the prefix. */
+export function ogCardKey(id: string): string {
+  return `public-image-cache/exhibition-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}-og-v1.png`;
 }
-
-/** Every OG-card object that could exist for an exhibition, across cache-scheme
- * versions. Used by the cover-cache purge paths so a card doesn't linger with
- * stale imagery after a delete/unpublish/cover change. */
-export function ogCardCacheTargets(id: string): string[] {
-  const versions = [CACHE_VERSION];
-  return versions.map((v) => `${cacheBaseFor(id, v)}.png`);
-}
-
-type EntityCard = {
-  id: string;
-  name: string;
-  tagline: string | null;
-  description: string | null;
-  theme: Theme | null;
-  coverImageUrl: string | null;
-  coverArtworkId: string | null;
-  kicker: string;
-  counts: string;
-  firstArtworkId: string | undefined;
-};
 
 const KIND_LABEL: Record<string, string> = {
   exhibition: "Exhibition",
@@ -69,77 +39,8 @@ const KIND_LABEL: Record<string, string> = {
   custom: "Collection",
 };
 
-/** Load a published exhibition by slug plus its room/artwork counts, or null
- * when missing, unpublished or personal (there is no owner preview for share
- * cards). */
-async function loadExhibition(rows: MediaRows, slug: string): Promise<EntityCard | null> {
-  const e = await rows.exhibitionBySlug(slug);
-  if (!e?.isPublished || e.kind === "personal") return null;
-
-  const roomIds = await rows.roomIds(e.id);
-  const artworkIds = await rows.placedArtworkIds(roomIds);
-
-  const artworkCount = `${artworkIds.length} ${plural(artworkIds.length, "artwork")}`;
-  return {
-    id: e.id,
-    name: e.name,
-    tagline: e.tagline,
-    description: e.description,
-    theme: e.theme,
-    coverImageUrl: e.coverImageUrl,
-    coverArtworkId: e.coverArtworkId,
-    kicker: e.tagline?.trim() || KIND_LABEL[e.kind] || "Exhibition",
-    counts:
-      roomIds.length > 1
-        ? `${roomIds.length} ${plural(roomIds.length, "room")} · ${artworkCount}`
-        : artworkCount,
-    firstArtworkId: artworkIds[0],
-  };
-}
-
-function plural(n: number, word: string): string {
-  return n === 1 ? word : `${word}s`;
-}
-
-/** Where the card's cover pixels come from, mirroring the display cover
- * resolution in the exhibitions router (chosen member artwork, then a stored
- * remote cover, then the first hung artwork). Returned as a public-image
- * reference so the fetch reuses that module's cache, SSRF guard, and resize
- * cap. */
-function coverRef(card: EntityCard): {
-  entity: "artwork" | "exhibition";
-  id: string;
-  variant: "thumb" | "cover";
-} | null {
-  if (card.coverArtworkId) {
-    return { entity: "artwork", id: card.coverArtworkId, variant: "thumb" };
-  }
-  if (card.coverImageUrl) {
-    return { entity: "exhibition", id: card.id, variant: "cover" };
-  }
-  if (card.firstArtworkId) {
-    return { entity: "artwork", id: card.firstArtworkId, variant: "thumb" };
-  }
-  return null;
-}
-
-async function loadCoverBytes(
-  store: MediaStore,
-  rows: MediaRows,
-  ref: ReturnType<typeof coverRef>,
-  checkUpstreamBudget?: () => { ok: boolean; retryAfterMs: number },
-): Promise<Buffer | null> {
-  if (!ref) return null;
-  const res = await servePublicImage({
-    store,
-    rows,
-    entity: ref.entity,
-    id: ref.id,
-    variant: ref.variant,
-    checkUpstreamBudget,
-  });
-  if (!res.ok) return null;
-  return Buffer.from(await res.arrayBuffer());
+function count(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -224,8 +125,11 @@ function buildOverlaySvg(kicker: string, nameLines: string[], counts: string) {
 </svg>`);
 }
 
-async function composeCard(card: EntityCard, coverBytes: Buffer | null): Promise<Buffer> {
-  const overlay = buildOverlaySvg(card.kicker, wrapName(card.name), card.counts);
+async function composeCard(
+  overlay: Buffer,
+  background: string,
+  coverBytes: Buffer | null,
+): Promise<Buffer> {
   const composites: OverlayOptions[] = [];
 
   if (coverBytes) {
@@ -248,7 +152,7 @@ async function composeCard(card: EntityCard, coverBytes: Buffer | null): Promise
       width: CARD_WIDTH,
       height: CARD_HEIGHT,
       channels: 3,
-      background: bgColorFor(card.theme),
+      background,
     },
   })
     .composite(composites)
@@ -262,71 +166,65 @@ async function composeCard(card: EntityCard, coverBytes: Buffer | null): Promise
  * next fetch after max-age expiry re-derives a fresh card. */
 const OG_CARD_CACHE_CONTROL = "public, max-age=3600";
 
-function serveCachedCard(
-  store: MediaStore,
-  key: string,
-  ifNoneMatch: string | undefined,
-): Promise<Response | null> {
-  return serveStoredImage({
-    store,
-    key,
-    contentType: "image/png",
-    cacheControl: OG_CARD_CACHE_CONTROL,
-    ifNoneMatch,
+function pngResponse(png: Buffer, cacheControl: string): Response {
+  return new Response(new Uint8Array(png), {
+    headers: {
+      "Content-Type": "image/png",
+      "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 }
 
-export async function serveOgCard(options: {
+export async function serveOgCard({
+  store,
+  rows,
+  slug,
+  ifNoneMatch,
+  checkUpstreamBudget,
+}: {
   store: MediaStore;
   rows: MediaRows;
   slug: string;
   ifNoneMatch?: string;
   checkUpstreamBudget?: () => { ok: boolean; retryAfterMs: number };
 }): Promise<Response> {
-  const { store, rows, slug, ifNoneMatch, checkUpstreamBudget } = options;
+  const e = await rows.exhibitionBySlug(slug);
+  if (!e?.isPublished || e.kind === "personal") return new Response("Not found", { status: 404 });
 
-  const card = await loadExhibition(rows, slug);
-  if (!card) {
-    return new Response("Not found", { status: 404 });
-  }
-
-  const cacheKey = `${cacheBaseFor(card.id)}.png`;
-  const cached = await serveCachedCard(store, cacheKey, ifNoneMatch);
+  const key = ogCardKey(e.id);
+  const serveCached = () =>
+    serveStoredImage({
+      store,
+      key,
+      contentType: "image/png",
+      cacheControl: OG_CARD_CACHE_CONTROL,
+      ifNoneMatch,
+    });
+  const cached = await serveCached();
   if (cached) return cached;
 
-  const ref = coverRef(card);
-  const coverBytes = await loadCoverBytes(store, rows, ref, checkUpstreamBudget);
-  const png = await composeCard(card, coverBytes);
+  const roomIds = await rows.roomIds(e.id);
+  const artworkIds = await rows.placedArtworkIds(roomIds);
+  const works = count(artworkIds.length, "artwork");
+  const overlay = buildOverlaySvg(
+    e.tagline?.trim() || KIND_LABEL[e.kind] || "Exhibition",
+    wrapName(e.name),
+    roomIds.length > 1 ? `${count(roomIds.length, "room")} · ${works}` : works,
+  );
 
-  // A cover ref that resolved to no bytes is a transient fetch failure (upstream
-  // 5xx/429, or main's short-lived negative cache). Serve this coverless card
-  // for the current request but don't persist it — otherwise a brief blip bakes
-  // a coverless card into the cache that survives until the next edit. `no-store`
-  // keeps crawlers/CDNs from pinning it too, so the cover reappears as soon as
-  // upstream recovers. When no cover ref exists at all, the coverless card is
-  // correct and caches normally below.
-  if (ref && !coverBytes) {
-    return new Response(new Uint8Array(png), {
-      headers: {
-        "Content-Type": "image/png",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
-  }
+  // Through the public-image route, for its cache, SSRF guard and resize cap.
+  const cover = coverImage(e, artworkIds[0]);
+  const coverResponse =
+    cover && (await servePublicImage({ store, rows, ...cover, checkUpstreamBudget }));
+  const coverBytes = coverResponse?.ok ? Buffer.from(await coverResponse.arrayBuffer()) : null;
+  const png = await composeCard(overlay, bgColorFor(e.theme), coverBytes);
 
-  await store.put(cacheKey, png, "image/png");
+  // A cover that exists but resolved to no bytes is a transient fetch failure.
+  // Storing or pinning this card would keep it coverless until the next edit.
+  if (cover && !coverBytes) return pngResponse(png, "no-store");
 
-  // Serve back through the same cache path so the freshly-written bytes carry
-  // the exact validator a later revalidating request would compute. Fall back
-  // to the in-memory bytes if the read somehow fails.
-  const served = await serveCachedCard(store, cacheKey, ifNoneMatch);
-  if (served) return served;
-  return new Response(new Uint8Array(png), {
-    headers: {
-      "Content-Type": "image/png",
-      "Cache-Control": OG_CARD_CACHE_CONTROL,
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  await store.put(key, png, "image/png");
+  // Read back so the first response carries the validator later ones will.
+  return (await serveCached()) ?? pngResponse(png, OG_CARD_CACHE_CONTROL);
 }

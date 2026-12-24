@@ -1,10 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// Ordered priority queue of live activities. The top entry renders in the
-/// compact pill; the rest cycle (swipe-down / middle-click). TTLs are one-shot
-/// `Task.sleep`s — never repeating timers. Knows nothing about any feature:
-/// producers publish `Activity` values and address them by id or channel.
+/// The top entry renders in the compact pill; the rest cycle.
 @MainActor
 @Observable
 final class ActivityManager {
@@ -22,7 +19,6 @@ final class ActivityManager {
         self.clock = clock
     }
 
-    /// Highest priority first; newest breaks ties.
     var ordered: [Activity] {
         activities.sorted {
             $0.priority != $1.priority ? $0.priority > $1.priority : $0.createdAt > $1.createdAt
@@ -47,8 +43,6 @@ final class ActivityManager {
         activities.contains { $0.channel == channel }
     }
 
-    // MARK: - Mutation
-
     func publish(_ activity: Activity) {
         // Resetting the cycle and firing the attention pop only on a genuinely new
         // entry keeps an in-place channel update (e.g. an agent's running -> editing,
@@ -63,8 +57,7 @@ final class ActivityManager {
         notch.showCompact()
     }
 
-    /// Push a generic Quick Peek from any internal source. Peeks have no channel,
-    /// so they stack rather than replace, and always auto-expire.
+    /// Peeks have no channel, so they stack, and they always expire.
     func peek(
         title: String,
         message: String = "",
@@ -93,27 +86,20 @@ final class ActivityManager {
         activities.filter { $0.channel == channel }.forEach { remove(id: $0.id) }
     }
 
-    /// Rotate which queued activity the compact pill shows.
     func cycle(forward: Bool = true) {
         let count = pillCandidates.count
         guard count > 1 else { return }
         cycleOffset = ((cycleOffset + (forward ? 1 : -1)) % count + count) % count
     }
 
-    /// Open the panel on a tab on a producer's behalf (for example when an agent
-    /// needs attention and the user opted into auto-expand). The tab is set
-    /// before the expand: flipping the presentation first mounts the expanded
-    /// body inside that transaction, and a body first evaluated there does not
-    /// pick up a tab written later in the same turn.
+    /// The tab is set before the expand: a body first evaluated inside the expand transaction does not pick up a tab
+    /// written later in the same turn.
     func requestExpand(tab: NotchState.ExpandedTab) {
         notch.select(tab: tab)
         notch.expand()
     }
 
-    // MARK: - Helpers
-
-    /// Returns true when it replaced an existing entry on the same channel (vs.
-    /// inserting a brand-new activity).
+    /// True when it replaced the entry on the same channel.
     @discardableResult
     private func replaceOrInsert(_ activity: Activity) -> Bool {
         var replaced = false

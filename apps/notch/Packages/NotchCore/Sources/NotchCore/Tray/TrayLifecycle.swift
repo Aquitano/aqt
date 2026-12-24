@@ -5,50 +5,6 @@ package enum TrayCollectionDeletionPolicy: Equatable, Sendable {
     case deleteItems
 }
 
-package struct TrayCollectionDeletionResult: Equatable, Sendable {
-    package var collections: [TrayCollection]
-    package var items: [TrayItem]
-    package var itemIDsToDelete: Set<UUID>
-}
-
-package enum TrayCollectionPolicy {
-    package static func deleting(
-        collectionID: UUID,
-        policy: TrayCollectionDeletionPolicy,
-        collections: [TrayCollection],
-        items: [TrayItem]
-    ) -> TrayCollectionDeletionResult? {
-        guard collectionID != TrayCollection.shelfID,
-              collections.contains(where: { $0.id == collectionID }) else { return nil }
-        let affected = Set(items.filter { $0.collectionID == collectionID }.map(\.id))
-        let remainingCollections = collections.filter { $0.id != collectionID }
-            .enumerated().map { offset, collection in
-                var copy = collection
-                copy.sortOrder = offset
-                return copy
-            }
-        switch policy {
-        case .moveItemsToShelf:
-            return TrayCollectionDeletionResult(
-                collections: remainingCollections,
-                items: items.map { item in
-                    guard affected.contains(item.id) else { return item }
-                    var copy = item
-                    copy.collectionID = TrayCollection.shelfID
-                    return copy
-                },
-                itemIDsToDelete: []
-            )
-        case .deleteItems:
-            return TrayCollectionDeletionResult(
-                collections: remainingCollections,
-                items: items.filter { !affected.contains($0.id) },
-                itemIDsToDelete: affected
-            )
-        }
-    }
-}
-
 package struct TrayExpiryPresentation: Equatable, Sendable {
     package var label: String
     package var fractionRemaining: Double
@@ -92,43 +48,5 @@ package enum TrayExpiryPolicy {
             copy.cleanupError = nil
             return copy
         }
-    }
-}
-
-package struct TrayMoveSourceDescriptor: Equatable, Sendable {
-    package var isFileURL: Bool
-    package var isWritable: Bool
-    package var volumeIsReadOnly: Bool
-    package var isUbiquitous: Bool
-    package var isDownloaded: Bool
-
-    package init(isFileURL: Bool, isWritable: Bool, volumeIsReadOnly: Bool, isUbiquitous: Bool, isDownloaded: Bool) {
-        self.isFileURL = isFileURL
-        self.isWritable = isWritable
-        self.volumeIsReadOnly = volumeIsReadOnly
-        self.isUbiquitous = isUbiquitous
-        self.isDownloaded = isDownloaded
-    }
-}
-
-package enum TrayMoveEligibility: Equatable, Sendable {
-    case eligible
-    case copyOnly
-
-    package static func evaluate(_ source: TrayMoveSourceDescriptor) -> Self {
-        guard source.isFileURL, source.isWritable, !source.volumeIsReadOnly,
-              !source.isUbiquitous || source.isDownloaded else { return .copyOnly }
-        return .eligible
-    }
-}
-
-package enum TrayMoveOutcome: Equatable, Sendable {
-    case moved
-    case copiedOriginalRetained
-    case failed
-
-    package static func resolve(destinationVerified: Bool, sourceRemoved: Bool) -> Self {
-        guard destinationVerified else { return .failed }
-        return sourceRemoved ? .moved : .copiedOriginalRetained
     }
 }

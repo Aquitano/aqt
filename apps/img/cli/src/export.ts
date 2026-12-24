@@ -1,6 +1,6 @@
 import { chromium } from "playwright";
 
-import type { Client } from "./client";
+import { errorMessage, type Client } from "./client";
 
 /**
  * Prints `/print/:albumId` to a PDF with headless Chromium. The page sizes
@@ -30,7 +30,7 @@ async function launchChromium() {
     return await chromium.launch();
   } catch (cause) {
     throw new Error(
-      `Could not start Chromium. Run \`bunx playwright install chromium\` once.\n${cause instanceof Error ? cause.message : String(cause)}`,
+      `Could not start Chromium. Run \`bunx playwright install chromium\` once.\n${errorMessage(cause)}`,
       { cause },
     );
   }

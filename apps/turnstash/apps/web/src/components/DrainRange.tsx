@@ -5,7 +5,6 @@ import { Option, Schema } from "effect";
 import { useId, useState, useEffect } from "react";
 
 import { hourMs, type LimitSpan } from "../limits-model";
-import type { LimitSelection } from "./LimitChart";
 
 const decodeField = Schema.decodeUnknownOption(Schema.String);
 
@@ -22,8 +21,8 @@ export const DrainRange = ({
 }: {
   readonly span: LimitSpan;
   readonly nowMs: number;
-  readonly selection: LimitSelection | null;
-  readonly onSelect: (selection: LimitSelection) => void;
+  readonly selection: LimitSpan | null;
+  readonly onSelect: (selection: LimitSpan) => void;
 }) => {
   const id = useId();
   const [error, setError] = useState<string | null>(null);

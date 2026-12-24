@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
@@ -27,7 +27,7 @@ type fakeArchive struct {
 func (f *fakeArchive) ListBlobs(_ context.Context, o store.ListBlobsOpts) ([]store.BlobRef, error) {
 	var out []store.BlobRef
 	for _, r := range f.refs {
-		if len(o.Statuses) > 0 && !contains(o.Statuses, r.Status) {
+		if len(o.Statuses) > 0 && !slices.Contains(o.Statuses, r.Status) {
 			continue
 		}
 		out = append(out, r)
@@ -36,15 +36,6 @@ func (f *fakeArchive) ListBlobs(_ context.Context, o store.ListBlobsOpts) ([]sto
 		out = out[:o.Limit]
 	}
 	return out, nil
-}
-
-func contains(ss []string, s string) bool {
-	for _, v := range ss {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 func (f *fakeArchive) PutBlobText(_ context.Context, bt store.BlobText) error {
@@ -189,7 +180,7 @@ func TestOCRImpliesTheNeedsOCRQueue(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := defaultStatuses(c.named, c.ocr)
-		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+		if !slices.Equal(got, c.want) {
 			t.Errorf("defaultStatuses(%v, %v) = %v, want %v", c.named, c.ocr, got, c.want)
 		}
 	}

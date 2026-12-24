@@ -65,9 +65,6 @@ func TestDisabledAcceptsEverything(t *testing.T) {
 	if err := a.Verify(ctx, request(t, "")); err != nil {
 		t.Fatalf("auth is off, an unauthenticated request should pass: %v", err)
 	}
-	if Off().Enabled() {
-		t.Fatal("Off should leave auth off")
-	}
 }
 
 func TestIssuerWithoutAudienceIsRefused(t *testing.T) {

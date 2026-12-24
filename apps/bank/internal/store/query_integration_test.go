@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 )
@@ -20,7 +21,6 @@ func TestQueryIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var bad *store.BadQueryError
 	for _, sql := range []string{
 		"insert into messages (source, sender, body, sent_at) values ('x', 'a', 'b', now())",
 		"update messages set body = 'gone'",
@@ -29,8 +29,8 @@ func TestQueryIsReadOnly(t *testing.T) {
 		"create table sneaky (id int)",
 	} {
 		_, err := st.Query(ctx, sql, 10)
-		if !errors.As(err, &bad) {
-			t.Fatalf("%q: err = %v, want BadQueryError from the read-only transaction", sql, err)
+		if !errors.Is(err, fail.ErrInvalid) {
+			t.Fatalf("%q: err = %v, want invalid input from the read-only transaction", sql, err)
 		}
 	}
 
@@ -65,9 +65,8 @@ func TestQueryTruncatesAtLimit(t *testing.T) {
 		t.Fatalf("got %d rows, truncated=%v; want 5 rows, not truncated", len(res.Rows), res.Truncated)
 	}
 
-	var bad *store.BadQueryError
-	if _, err := st.Query(ctx, "select 1", 100001); !errors.As(err, &bad) {
-		t.Fatalf("oversized limit: err = %v, want BadQueryError", err)
+	if _, err := st.Query(ctx, "select 1", 100001); !errors.Is(err, fail.ErrInvalid) {
+		t.Fatalf("oversized limit: err = %v, want invalid input", err)
 	}
 }
 
@@ -102,9 +101,8 @@ func TestQueryStopsReadingAtItsCaps(t *testing.T) {
 		t.Fatalf("a large result: %d rows, truncated=%v", len(res.Rows), res.Truncated)
 	}
 
-	var bad *store.BadQueryError
-	if _, err := st.Query(ctx, "select 1; select 2", 10); !errors.As(err, &bad) {
-		t.Fatalf("two statements: err = %v, want BadQueryError", err)
+	if _, err := st.Query(ctx, "select 1; select 2", 10); !errors.Is(err, fail.ErrInvalid) {
+		t.Fatalf("two statements: err = %v, want invalid input", err)
 	}
 }
 
@@ -112,12 +110,8 @@ func TestQueryErrorsAndShapes(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 
-	var bad *store.BadQueryError
-	if _, err := st.Query(ctx, "select * from no_such_table", 10); !errors.As(err, &bad) {
-		t.Fatalf("bad relation: err = %v, want BadQueryError", err)
-	}
-	if _, err := st.Query(ctx, "select 1; select 2", 10); !errors.As(err, &bad) {
-		t.Fatalf("multi-statement: err = %v, want BadQueryError", err)
+	if _, err := st.Query(ctx, "select * from no_such_table", 10); !errors.Is(err, fail.ErrInvalid) {
+		t.Fatalf("bad relation: err = %v, want invalid input", err)
 	}
 
 	res, err := st.Query(ctx, "select 'a' as s, 2::numeric as n, null as missing", 10)

@@ -19,7 +19,7 @@ const retryPolicy = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 // want a fast answer (doctor) turn it off.
 export const apiClientFor = (
   serverUrl: string,
-  token: Redacted.Redacted<string>,
+  token: Redacted.Redacted,
   options: { readonly retry?: boolean } = {},
 ) =>
   HttpApiClient.make(Api, {

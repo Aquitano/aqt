@@ -1,6 +1,6 @@
 # Museum renderer
 
-The walkable 3D museum behind `/museum/<kind>/<slug>` and the private
+The walkable 3D museum behind `/museum/<slug>` and the private
 collection view, built on three.js and React Three Fiber. React renders only
 the 2D chrome (enter overlay, HUD, minimap, tour overlay, inspect panel); the
 simulation lives in `player-rig.tsx` and the scene in `scene.tsx`.

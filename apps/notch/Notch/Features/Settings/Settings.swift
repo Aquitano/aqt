@@ -3,9 +3,7 @@ import KeyboardShortcuts
 import NotchCore
 import Observation
 
-/// Live, observable preferences. Each group is its own tracked property so a
-/// view or observer that reads only `display` is not invalidated by an agent
-/// toggle. Every mutation persists the whole document.
+/// Each group is its own tracked property, so a view reading only `display` is not invalidated by an agent toggle.
 @MainActor
 @Observable
 final class Settings {
@@ -63,21 +61,17 @@ final class Settings {
         importLegacyHotkey(legacyHotkey)
     }
 
-    var snapshot: Preferences {
-        Preferences(
-            general: general,
-            notch: notch,
-            display: display,
-            hud: hud,
-            media: media,
-            tray: tray,
-            widgets: widgets,
-            agents: agents
-        )
-    }
-
     private func persist() {
-        store.save(snapshot)
+        var document = Preferences()
+        document.general = general
+        document.notch = notch
+        document.display = display
+        document.hud = hud
+        document.media = media
+        document.tray = tray
+        document.widgets = widgets
+        document.agents = agents
+        store.save(document)
     }
 
     /// Runs once: saving the document drops the chord from it.
@@ -112,14 +106,13 @@ final class Settings {
         launchesAtLogin = LoginItem.isEnabled
     }
 
-    // MARK: - Tabs
+    /// The tabs a user can open: the chosen layout without Agents while agent watching is off.
+    var openableTabs: [NotchState.ExpandedTab] {
+        notch.tabLayout.filter { $0 != .agents || agents.enabled }
+    }
 
-    /// The tab the panel actually opens on: the configured default, unless it is
-    /// hidden or the agents feature backing it is off.
     var resolvedDefaultTab: NotchState.ExpandedTab {
-        let tab = notch.defaultTab
-        guard notch.tabLayout.contains(tab), tab != .agents || agents.enabled else { return .home }
-        return tab
+        openableTabs.contains(notch.defaultTab) ? notch.defaultTab : .home
     }
 
     func isTabVisible(_ tab: NotchState.ExpandedTab) -> Bool {
@@ -139,10 +132,7 @@ final class Settings {
         }
     }
 
-    // MARK: - Widgets
-
-    /// Widgets occupying the expanded home's info row. Drives both the grid and
-    /// the panel height, so the two can never disagree about an empty row.
+    /// Drives both the grid and the panel height.
     var hasInfoRowWidgets: Bool {
         notch.widgetLayout.contains { $0.row == .info }
     }
@@ -155,8 +145,6 @@ final class Settings {
         notch.widgetLayout = Self.applying(kind, enabled: enabled, to: notch.widgetLayout)
     }
 
-    /// Shifts a widget by whole slots within its own row, leaving the other
-    /// row's ordering untouched.
     func moveWidget(_ kind: WidgetKind, by slots: Int) {
         notch.widgetLayout = Self.moving(kind, by: slots, in: notch.widgetLayout)
     }
@@ -183,10 +171,6 @@ final class Settings {
         return kind.row == .status ? row + other : other + row
     }
 
-    // MARK: - Per-display overrides
-
-    /// The widget layout a given display renders: its override when one exists,
-    /// otherwise the global layout. An unknown/empty key resolves globally.
     func widgetLayout(for displayKey: String) -> [WidgetKind] {
         overrideWidgetLayout(for: displayKey) ?? notch.widgetLayout
     }
@@ -199,8 +183,6 @@ final class Settings {
         display.profiles.first { $0.displayKey == displayKey }?.widgetLayout != nil
     }
 
-    /// Fork the current global layout into a display override, or drop the
-    /// override so the display follows the global layout again.
     func setCustomWidgetLayout(_ custom: Bool, for displayKey: String) {
         var profile = displayProfile(for: displayKey)
         profile.widgetLayout = custom ? notch.widgetLayout.map(\.rawValue) : nil
@@ -223,12 +205,10 @@ final class Settings {
         }
     }
 
-    /// The tab a given display's panel opens on: its override when set and
-    /// still visible, otherwise the global resolution.
     func resolvedDefaultTab(for displayKey: String) -> NotchState.ExpandedTab {
         guard let raw = display.profiles.first(where: { $0.displayKey == displayKey })?.defaultTab,
               let tab = NotchState.ExpandedTab(rawValue: raw),
-              notch.tabLayout.contains(tab), tab != .agents || agents.enabled
+              openableTabs.contains(tab)
         else { return resolvedDefaultTab }
         return tab
     }
@@ -255,8 +235,7 @@ final class Settings {
         display.profiles.append(profile)
     }
 
-    /// Resets a display's geometry adjustments while keeping its widget/tab
-    /// overrides (the Settings button only promises size and position).
+    /// Keeps the widget and tab overrides: the Settings button only promises size and position.
     func resetDisplayProfile(for displayKey: String) {
         guard let existing = display.profiles.first(where: { $0.displayKey == displayKey }) else { return }
         var profile = DisplayProfile.standard(for: displayKey)

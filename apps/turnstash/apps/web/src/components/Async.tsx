@@ -8,6 +8,20 @@ import type { ReactNode } from "react";
 import { failureMessage, isUnauthorized } from "../api";
 import { dashboardSessionQuery } from "../queries";
 
+export const RetryAction = ({
+  retrying,
+  onRetry,
+}: {
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}) => (
+  <AlertAction>
+    <Button size="sm" variant="outline" disabled={retrying} onClick={onRetry}>
+      {retrying ? "Retrying…" : "Retry"}
+    </Button>
+  </AlertAction>
+);
+
 export const RequestFailure = ({
   error,
   onRetry,
@@ -49,13 +63,7 @@ export const RequestFailure = ({
         {stale && "Showing the last loaded data. "}
         {failureMessage(error)}
       </AlertDescription>
-      {onRetry !== undefined && (
-        <AlertAction>
-          <Button size="sm" variant="outline" disabled={retrying} onClick={onRetry}>
-            {retrying ? "Retrying…" : "Retry"}
-          </Button>
-        </AlertAction>
-      )}
+      {onRetry !== undefined && <RetryAction retrying={retrying} onRetry={onRetry} />}
     </Alert>
   );
 };

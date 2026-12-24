@@ -31,24 +31,23 @@ import {
   type WallId,
 } from "./core";
 
-export const MIN_AUTO_ROOM_WIDTH = 13;
-export const MAX_AUTO_ROOM_WIDTH = 24;
+const MIN_AUTO_ROOM_WIDTH = 13;
+const MAX_AUTO_ROOM_WIDTH = 24;
 /** Added to a wall's load when sizing an auto room: both end margins plus
  * breathing room. */
 const ROOM_SIZE_SLACK = 2 * WALL_END_MARGIN + 0.8;
 /** Most one door-free wall of an auto wing may carry. A wing's unassigned works
  * land on whichever two walls stay door-free, so the budget is the tighter
  * (width-bound) figure and a full wing still sizes with slack to spare. */
-export const MAX_AUTO_WALL_SPAN = MAX_AUTO_ROOM_WIDTH - ROOM_SIZE_SLACK;
+const MAX_AUTO_WALL_SPAN = MAX_AUTO_ROOM_WIDTH - ROOM_SIZE_SLACK;
 /** Gap kept between a doorway edge and the nearest painting slot. */
-export const DOOR_CLEARANCE = 0.8;
+const DOOR_CLEARANCE = 0.8;
 
 export type WorldArtworkInput = LayoutArtwork & { id: string };
 
 export type WorldRoomInput = {
   id: string;
   name: string;
-  description: string | null;
   layout: { width?: number; depth?: number; height?: number } | null;
   /** Curated hang order (placement position order). */
   artworks: WorldArtworkInput[];
@@ -81,7 +80,6 @@ export type RoomLayout3D = Rect & {
   /** Source room id before wing splitting (equals `id` for unsplit rooms). */
   sourceId: string;
   name: string;
-  description: string | null;
   width: number;
   depth: number;
   height: number;
@@ -119,7 +117,6 @@ export type Doorway = {
 
 export type WorldLayout = {
   bounds: Rect;
-  maxHeight: number;
   rooms: RoomLayout3D[];
   /** Every wall segment (including lintels above doors). */
   walls: Box[];
@@ -239,7 +236,6 @@ function splitToCapacity(room: WorldRoomInput): GeneratedRoom[] {
           ...whole,
           id: `${room.id}__wing-${i + 1}`,
           name: `${room.name} · ${WING_NUMERALS[i] ?? String(i + 1)}`,
-          description: null,
           artworks,
         },
   );
@@ -353,7 +349,6 @@ function planWorld(input: WorldInput): PlannedWorld {
       id: plan.room.id,
       sourceId: plan.room.sourceId,
       name: plan.room.name,
-      description: plan.room.description,
       width: maxX - minX,
       depth: maxZ - minZ,
       height: plan.height,
@@ -508,37 +503,20 @@ function placeSlots(room: RoomLayout3D, wall: WallId, slots: Slot[]): { slot: Sl
 }
 
 function placeOnWall(room: RoomLayout3D, wall: WallId, slots: Slot[]): PaintingLayout[] {
-  const placed = placeSlots(room, wall, slots);
-
   const inset = WALL_THICKNESS / 2;
-  return placed.map(({ slot, at }) => {
+  const faces: Record<WallId, Pick<PaintingLayout, "rotationY" | "normal"> & { at: number }> = {
+    east: { at: room.maxX - inset, rotationY: -Math.PI / 2, normal: [-1, 0, 0] },
+    west: { at: room.minX + inset, rotationY: Math.PI / 2, normal: [1, 0, 0] },
+    north: { at: room.maxZ - inset, rotationY: Math.PI, normal: [0, 0, -1] },
+    south: { at: room.minZ + inset, rotationY: 0, normal: [0, 0, 1] },
+  };
+  const { at: face, rotationY, normal } = faces[wall];
+  return placeSlots(room, wall, slots).map(({ slot, at }) => {
     const y = Math.max(HANG_HEIGHT, slot.height / 2 + 0.55);
-    const face: Pick<PaintingLayout, "position" | "rotationY" | "normal"> =
-      wall === "east"
-        ? {
-            position: [room.maxX - inset, y, at],
-            rotationY: -Math.PI / 2,
-            normal: [-1, 0, 0],
-          }
-        : wall === "west"
-          ? {
-              position: [room.minX + inset, y, at],
-              rotationY: Math.PI / 2,
-              normal: [1, 0, 0],
-            }
-          : wall === "north"
-            ? {
-                position: [at, y, room.maxZ - inset],
-                rotationY: Math.PI,
-                normal: [0, 0, -1],
-              }
-            : {
-                position: [at, y, room.minZ + inset],
-                rotationY: 0,
-                normal: [0, 0, 1],
-              };
     return {
-      ...face,
+      position: wall === "east" || wall === "west" ? [face, y, at] : [at, y, face],
+      rotationY,
+      normal,
       artworkId: slot.artwork.id,
       roomIndex: room.index,
       wall,
@@ -689,17 +667,11 @@ export function buildWorldLayout(input: WorldInput): WorldLayout {
     paintingsByRoom.push(indices);
   }
 
-  const tourOrder: number[] = [];
-  const visited = new Set<number>();
-  for (const [i, plan] of plans.entries()) {
-    const inRoom = paintingsByRoom[i] ?? [];
-    for (const artwork of plan.room.artworks) {
-      const idx = inRoom.find((p) => !visited.has(p) && paintings[p]?.artworkId === artwork.id);
-      if (idx == null) continue;
-      visited.add(idx);
-      tourOrder.push(idx);
-    }
-  }
+  const tourOrder = plans.flatMap((plan, i) =>
+    plan.room.artworks.flatMap(
+      ({ id }) => paintingsByRoom[i]?.find((p) => paintings[p]?.artworkId === id) ?? [],
+    ),
+  );
 
   const doorways: Doorway[] = rooms.flatMap((room) =>
     room.doors
@@ -726,7 +698,6 @@ export function buildWorldLayout(input: WorldInput): WorldLayout {
       minZ: rowZ[0] ?? 0,
       maxZ: rowZ[rowZ.length - 1] ?? 0,
     },
-    maxHeight: rooms.reduce((acc, r) => Math.max(acc, r.height), 0),
     rooms,
     walls,
     colliders,
@@ -744,9 +715,9 @@ export function buildWorldLayout(input: WorldInput): WorldLayout {
  * the linter and the wall editor warn about exactly what would overflow. */
 export function analyzeWorld(input: WorldInput): RoomAnalysis[] {
   const { plans, rooms } = planWorld(input);
-  return plans.flatMap((plan, i) => {
-    const room = rooms[i];
-    if (!room) return [];
+  return rooms.flatMap((room, i) => {
+    const plan = plans[i];
+    if (!plan) return [];
     const walls = WALL_ORDER.map((wall): WallLoad => {
       const slots = plan.wallSlots[wall];
       const required = sum(slots.map((s) => s.slot));
@@ -760,18 +731,8 @@ export function analyzeWorld(input: WorldInput): RoomAnalysis[] {
         hasDoor: plan.doorWalls.includes(wall),
       };
     });
-    return [
-      {
-        roomId: room.id,
-        sourceId: room.sourceId,
-        roomName: room.name,
-        width: room.width,
-        depth: room.depth,
-        height: room.height,
-        curated: plan.curated,
-        walls,
-      },
-    ];
+    const { id: roomId, sourceId, name: roomName, width, depth, height } = room;
+    return { roomId, sourceId, roomName, width, depth, height, curated: plan.curated, walls };
   });
 }
 

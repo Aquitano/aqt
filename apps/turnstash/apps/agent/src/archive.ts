@@ -425,13 +425,15 @@ const describeSearch = ({ hits, nextCursor }: SearchResult) =>
 const topRows = 10;
 
 const ranked = <A>(
+  title: string,
   rows: ReadonlyArray<A>,
   describe: (row: A) => ReadonlyArray<string>,
   align: ReadonlyArray<"left" | "right">,
-) => [
-  ...table(rows.slice(0, topRows).map(describe), align),
-  rows.length > topRows ? dim(`and ${formatNumber(rows.length - topRows)} more in --json`) : null,
-];
+) =>
+  section(title, [
+    ...table(rows.slice(0, topRows).map(describe), align),
+    rows.length > topRows ? dim(`and ${formatNumber(rows.length - topRows)} more in --json`) : null,
+  ]);
 
 const windowOf = ({ from, to }: StatsFilter) =>
   from === undefined && to === undefined
@@ -449,42 +451,34 @@ const describeStats = (
   overall.unpricedRequests > 0
     ? `${mark.warn} ${count(overall.unpricedRequests, "request")} could not be priced`
     : null,
-  ...section(
+  ...ranked(
     "Providers",
-    ranked(
-      byProvider,
-      (row) => [
-        providerLabels[row.provider],
-        count(row.conversations, "session"),
-        count(row.requests, "request"),
-        formatUsd(row.costUsd),
-      ],
-      ["left", "right", "right", "right"],
-    ),
+    byProvider,
+    (row) => [
+      providerLabels[row.provider],
+      count(row.conversations, "session"),
+      count(row.requests, "request"),
+      formatUsd(row.costUsd),
+    ],
+    ["left", "right", "right", "right"],
   ),
-  ...section(
+  ...ranked(
     "Models",
-    ranked(
-      byModel,
-      (row) => [modelLabel(row), count(row.requests, "request"), formatUsd(row.costUsd)],
-      ["left", "right", "right"],
-    ),
+    byModel,
+    (row) => [modelLabel(row), count(row.requests, "request"), formatUsd(row.costUsd)],
+    ["left", "right", "right"],
   ),
-  ...section(
+  ...ranked(
     "Projects",
-    ranked(
-      byProject,
-      (row) => [row.projectKey, count(row.conversations, "session"), formatUsd(row.costUsd)],
-      ["left", "right", "right"],
-    ),
+    byProject,
+    (row) => [row.projectKey, count(row.conversations, "session"), formatUsd(row.costUsd)],
+    ["left", "right", "right"],
   ),
-  ...section(
+  ...ranked(
     "Machines",
-    ranked(
-      byMachine.filter((row) => row.conversations > 0).toSorted((a, b) => b.costUsd - a.costUsd),
-      (row) => [row.name, count(row.conversations, "session"), formatUsd(row.costUsd), dim(row.id)],
-      ["left", "right", "right", "left"],
-    ),
+    byMachine.filter((row) => row.conversations > 0).toSorted((a, b) => b.costUsd - a.costUsd),
+    (row) => [row.name, count(row.conversations, "session"), formatUsd(row.costUsd), dim(row.id)],
+    ["left", "right", "right", "left"],
   ),
   ...section("Most expensive sessions", sessionRows(topConversations)),
 ];
@@ -492,13 +486,11 @@ const describeStats = (
 const allocation = (title: string, rows: ReadonlyArray<AllocationRow>) =>
   rows.length === 0
     ? []
-    : section(
+    : ranked(
         title,
-        ranked(
-          rows,
-          (row) => [row.name, count(row.turns, "turn"), `~${formatUsd(row.estimatedCostUsd)}`],
-          ["left", "right", "right"],
-        ),
+        rows,
+        (row) => [row.name, count(row.turns, "turn"), `~${formatUsd(row.estimatedCostUsd)}`],
+        ["left", "right", "right"],
       );
 
 const describeAnalysis = (analysis: Analysis) => [
@@ -515,21 +507,19 @@ const describeAnalysis = (analysis: Analysis) => [
       ["left", "right", "right", "right", "right"],
     ),
   ),
-  ...section(
+  ...ranked(
     "Models",
-    ranked(
-      analysis.byModel,
-      (row) => [
-        row.modelId,
-        count(row.turns, "turn"),
-        count(row.retries, "retry", "retries"),
-        row.cacheHitRate === null
-          ? dim("no cache data")
-          : `${(row.cacheHitRate * 100).toFixed(1)}% cached`,
-        formatUsd(row.costUsd),
-      ],
-      ["left", "right", "right", "right", "right"],
-    ),
+    analysis.byModel,
+    (row) => [
+      row.modelId,
+      count(row.turns, "turn"),
+      count(row.retries, "retry", "retries"),
+      row.cacheHitRate === null
+        ? dim("no cache data")
+        : `${(row.cacheHitRate * 100).toFixed(1)}% cached`,
+      formatUsd(row.costUsd),
+    ],
+    ["left", "right", "right", "right", "right"],
   ),
   ...allocation("Tools", analysis.byTool),
   ...allocation("Shell commands", analysis.byCommand),

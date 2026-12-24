@@ -1,59 +1,40 @@
 # Turnstash benchmark
 
-Measures the agent's sync, the server's ingest and normalize drain, and read latency against a generated archive on the production database image. Nothing here talks to a deployed server.
+Shows whether syncing, normalizing or a page got slower or larger, and which SQL statement is responsible. It runs the agent and the server from source against the deployment's database image. Nothing here talks to a deployed server or reads your own transcripts.
 
 ## Run it
 
-From `apps/turnstash`, on the devbox:
+From `apps/turnstash`, on a Linux machine with Docker:
 
 ```sh
-Q_TIMEOUT=600 q bun bench/run.ts
+Q_POOL=docker Q_TIMEOUT=600 q bun bench/run.ts
 ```
 
-The first run writes 1.6 GB of Claude Code and Codex transcripts to `/tmp/claude-1001/turnstash-bench/home`, and later runs reuse them after cutting the lines earlier runs appended. Each run writes `results/<timestamp>/summary.md` and `results.json` under that directory, next to the agent and server output, the memory trace, `pg_stat_statements` dumps per phase and the analyzed plans in `explain/`.
+The default takes about a minute and prints the path of its `summary.md`. The server's log is next to it.
 
-A 30 MB dataset checks that the runner works in about two minutes:
+| Flag          | Default                                     | Meaning                                                           |
+| ------------- | ------------------------------------------- | ----------------------------------------------------------------- |
+| `--size`      | `30m`                                       | Transcripts to generate, in `m` or `g`                            |
+| `--runs`      | `5`                                         | Timed requests per page, after one that is reported on its own    |
+| `--root`      | `turnstash-bench` in the system temp folder | Where each run gets its own folder                                |
+| `--db-memory` | unlimited                                   | Memory limit of the database container, for example `1500m`       |
+| `--keep`      | off                                         | Keep the database and the transcripts, to look at a query by hand |
 
-```sh
-bun bench/dataset.ts --root /tmp/claude-1001/turnstash-bench-small --size 30m --giant-size 4m
-q bun bench/run.ts --root /tmp/claude-1001/turnstash-bench-small --runs 3
-```
-
-| Flag                                                     | Default                            | Meaning                                                                                                                  |
-| -------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `--root`                                                 | `/tmp/claude-1001/turnstash-bench` | Dataset, manifest and results                                                                                            |
-| `--agent-state`                                          | `/var/tmp/turnstash-bench-agent`   | Agent config and outbox. Disk-backed, because `/tmp` is RAM and SQLite fsyncs are free there                             |
-| `--generate`                                             | off                                | Write a new dataset even when a manifest exists                                                                          |
-| `--size`, `--giants`, `--giant-size`, `--days`, `--seed` | `1.6g`, `2`, `110m`, `180`, `1`    | Dataset scale, used when generating                                                                                      |
-| `--runs`                                                 | `10`                               | Timed requests per read, after one untimed first request                                                                 |
-| `--db-memory`                                            | unlimited                          | `docker run --memory` for Postgres, to keep the database out of the host's page cache                                    |
-| `--keep`                                                 | off                                | Leave the database container running afterwards                                                                          |
-| `--skip-vacuum`                                          | off                                | Read straight after the bulk load, without `VACUUM (ANALYZE)`                                                            |
-| `--profile`                                              | off                                | Write a CPU profile of the server to `profiles/`                                                                         |
-| `--profile-agent`                                        | off                                | Write a CPU profile of each agent run. Bun's profiler grows by about 40 MB/s of agent work, so use it on a small dataset |
+If the temp folder is in memory, set `--root` to a folder on disk. SQLite and the transcripts are otherwise faster than on a real machine.
 
 ## What a run does
 
-1. Starts `turnstash-bench-db` from the deployment's pinned ParadeDB image with `shared_buffers=64MB` and a 1 GB `/dev/shm`, on port 55491.
-2. Starts the server from source on port 4391 with production worker settings and the LiteLLM refresh off.
-3. Enrolls the agent from source. The agent gets a fake `HOME` holding only the generated trees, so no real transcripts, Claude state file or T3 Code database reach the run.
-4. First sync, then waits until `dirty_conversations` is empty and every request has an active valuation. It checks the archive's record, conversation and request counts against the manifest, records autovacuum state and runs `VACUUM (ANALYZE)`. Production tables have been vacuumed many times, and reading straight after a bulk load measures stale statistics and heap fetches instead.
-5. Reads each endpoint and the `turnstash stats` CLI for the windows 30m, today, 7d, 30d and all time. The windows end at the dataset's anchor time, so a 30-minute window holds the generated recent activity even when the data was written hours earlier.
-6. Incremental round A appends about 200 lines to the largest Claude conversation and four short ones, syncs and times how long until `/api/stats` shows the new requests. Round B repeats the append and loops the 30-minute reads while the worker drains.
-7. Runs every read once more with `auto_explain` logging analyzed plans with buffers, then removes the container.
+1. Replays one turn of the Claude Code and Codex [test fixtures](../packages/providers/test/fixtures) with new ids, times and texts until it has written `--size`. Two sessions hold a quarter of the data. The same size gives the same sessions, and only the times follow the clock.
+2. Starts the database container `turnstash-bench-db` with the image, command and shared memory of `deploy/docker-compose.yml`, and the server with its production worker settings, both on free ports.
+3. Runs `turnstash sync` and waits until every conversation is normalized and every request has a price. It stops with an error when the database holds other numbers of records, conversations or requests than it wrote.
+4. Runs `VACUUM (ANALYZE)`, because production tables have been vacuumed many times. Then it records sizes on disk, requests every page and records the memory in use.
+5. Adds a few turns to the largest session and four small ones, and syncs again.
+6. Deletes the container and the transcripts, and keeps the summary.
 
-A profiled run is slower, so use its timings to find hot spots and the unprofiled run as the baseline. Each profile comes with a Markdown summary next to it.
+## Reading the summary
 
-Peak RSS per phase comes from `VmHWM` after resetting it through `/proc/<pid>/clear_refs`, so short spikes between samples still count. Postgres memory is the container's anonymous and shared memory, without page cache.
+Run it on both commits with the same flags and compare the two summaries. Look at buffers, calls, rows and sizes first, because they hardly depend on how busy the machine is. The exception is `/limits/drain`: Postgres picks a different plan for it from run to run, and its buffers jump with the plan. Timings vary a lot on a busy machine, so treat a change as real only when it repeats, and prefer processor seconds to elapsed seconds. Every drain includes the 10 seconds the server waits after the last record.
 
-## Generated data
+Some problems need more data. The worker prices 2,000 requests at a time, so use at least `--size 100m` to see how it handles a conversation larger than that.
 
-`dataset.ts` writes transcripts in the shapes of the provider fixtures: Claude Code assistant messages that span several records with one usage block, tool results stored twice as Claude Code does, and Codex rollouts with reasoning, function calls and `token_count` events that carry plan usage. Conversation sizes follow a log-normal tail capped at 60 MB, plus the giants, which end a few minutes before the anchor. Timestamps cover the last 180 days and thin out toward the start, and eight sessions end within the last hour. The same seed writes the same records; only the anchor time changes.
-
-`bun bench/dataset.ts append --root <dir>` appends one round of recent activity by hand.
-
-## Baseline
-
-`baseline/summary.md` is the default-scale run on 2026-12-07, with the product code at `4ea085a1`. Its full results, analyzed plans and CPU profile rankings are attached to the pull request that added this benchmark rather than kept here.
-
-Compare a later run against the baseline by plan shape, buffers, and calls and rows per statement first, because those do not depend on the machine. The baseline ran with `shared_buffers=256MB` and later runs use 64 MB, so more of their buffers count as `shared read` instead of `shared hit`. Timings and RSS moved a lot between three full runs on this shared devbox, with load averages of 8 to 16: `/api/stats` for all time took 2487, 1765 and 1410 ms at p50, and server peak RSS during the first sync was 787, 533 and 575 MB. Treat a timing change as real only when it is well outside that spread.
+The run does not seal old records, because the server does that only days after they arrive. It also does not measure reads while the worker is busy.

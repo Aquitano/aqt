@@ -3,8 +3,6 @@
 package reddit
 
 import (
-	"bytes"
-	"context"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -17,8 +15,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "reddit"
 
 type Data struct {
 	ID        string    `json:"id"`
@@ -41,32 +37,22 @@ type Comment struct {
 	Depth     int    `json:"depth"`
 }
 
-type Extractor struct{}
-
-func init() { extractor.Register(Extractor{}) }
-
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   2,
-		Hosts:     []string{"www.reddit.com", "old.reddit.com"},
-		PathRegex: `^/r/[^/]+/comments/[a-z0-9]+(/|$)`,
-		Recapture: extractor.RecaptureAfterChange,
-	}
-}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "reddit",
+	Version:   2,
+	Hosts:     []string{"www.reddit.com", "old.reddit.com"},
+	PathRegex: `^/r/[^/]+/comments/[a-z0-9]+(/|$)`,
+	Recapture: extractor.RecaptureAfterChange,
+}}
 
 // threadPath also takes a comment permalink, /comments/<id>/comment/<cid>/
 // on www and /comments/<id>/<slug>/<cid>/ on old.reddit.com.
 var threadPath = regexp.MustCompile(`^/r/([^/]+)/comments/([a-z0-9]+)(?:/[^/]+/([a-z0-9]+))?(/|$)`)
 
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	m := threadPath.FindStringSubmatch(pageURL.Path)
 	if m == nil {
 		return extractor.Record{}, extractor.ErrNoMatch
-	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
 	}
 	data, err := thread(doc, "t3_"+m[2])
 	if err != nil {
@@ -130,8 +116,8 @@ func shredditThread(doc, post *html.Node, fullname string) Data {
 		Title:     dom.Attr(post, "post-title"),
 		URL:       linkURL(dom.Attr(post, "domain"), dom.Attr(post, "content-href")),
 		Author:    dom.Attr(post, "author"),
-		Score:     atoi(dom.Attr(post, "score")),
-		CreatedAt: utc(shredditTime, dom.Attr(post, "created-timestamp")),
+		Score:     dom.Int(dom.Attr(post, "score")),
+		CreatedAt: dom.UTC(shredditTime, dom.Attr(post, "created-timestamp")),
 		Body:      dom.Text(shredditTextBody.MatchFirst(post)),
 		Comments:  []Comment{},
 	}
@@ -146,9 +132,9 @@ func shredditThread(doc, post *html.Node, fullname string) Data {
 			ID:        strings.TrimPrefix(dom.Attr(c, "thingid"), "t1_"),
 			Author:    dom.Attr(c, "author"),
 			Body:      dom.Text(body),
-			Score:     atoi(dom.Attr(c, "score")),
-			CreatedAt: utc(shredditTime, dom.Attr(c, "created")),
-			Depth:     atoi(dom.Attr(c, "depth")),
+			Score:     dom.Int(dom.Attr(c, "score")),
+			CreatedAt: dom.UTC(shredditTime, dom.Attr(c, "created")),
+			Depth:     dom.Int(dom.Attr(c, "depth")),
 		})
 	}
 	return d
@@ -169,7 +155,7 @@ func oldThread(doc, post *html.Node) Data {
 		Title:     dom.Text(oldTitle.MatchFirst(post)),
 		URL:       linkURL(dom.Attr(post, "data-domain"), dom.Attr(post, "data-url")),
 		Author:    dom.Attr(post, "data-author"),
-		Score:     atoi(dom.Attr(post, "data-score")),
+		Score:     dom.Int(dom.Attr(post, "data-score")),
 		Body:      dom.Text(oldBody.MatchFirst(post)),
 		Comments:  []Comment{},
 	}
@@ -190,8 +176,8 @@ func oldThread(doc, post *html.Node) Data {
 			ID:        strings.TrimPrefix(dom.Attr(c, "data-fullname"), "t1_"),
 			Author:    author,
 			Body:      dom.Text(oldBody.MatchFirst(entry)),
-			Score:     atoi(dom.Attr(oldScore.MatchFirst(entry), "title")),
-			CreatedAt: utc(time.RFC3339, dom.Attr(oldTime.MatchFirst(entry), "datetime")),
+			Score:     dom.Int(dom.Attr(oldScore.MatchFirst(entry), "title")),
+			CreatedAt: dom.UTC(time.RFC3339, dom.Attr(oldTime.MatchFirst(entry), "datetime")),
 			Depth:     oldDepth(c),
 		})
 	}
@@ -235,16 +221,3 @@ func oldDepth(comment *html.Node) int {
 }
 
 const shredditTime = "2006-01-02T15:04:05.999999-0700"
-
-func utc(layout, s string) string {
-	t, err := time.Parse(layout, s)
-	if err != nil {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
-
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
-}

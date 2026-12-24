@@ -1,8 +1,8 @@
 import { type } from "arktype";
 
-import { api, rawInput } from "@/lib/api";
+import { api, json, PAGE_SIZE, rawInput } from "@/lib/api";
 
-const identity = { source: "string", account: "string", external_id: "string" } as const;
+const record = { id: "string", kind: "string", title: "string", source: "string" } as const;
 const provenance = type({ raw_input: "number", locator: "string" });
 const date = type({ value: "string", precision: "string" });
 const state = type({
@@ -16,102 +16,71 @@ const state = type({
   "progress_unit?": "string",
 });
 const item = type({
-  ...identity,
-  id: "string",
-  kind: "string",
-  title: "string",
+  ...record,
+  account: "string",
+  external_id: "string",
   description: "string",
   url: "string",
   provider: "string",
   provider_id: "string",
   creators: "string[] | null",
   series: "string",
-  "album?": "string",
   "season?": "number",
   "episode?": "number",
   "year?": "number",
-  "duration_seconds?": "number",
   provenance,
   "evidence?": provenance.array(),
   state,
-  file_ids: "string[] | null",
 });
 const activity = type({
-  ...identity,
-  id: "string",
+  ...record,
+  account: "string",
   item_id: "string",
-  kind: "string",
-  title: "string",
   occurred: date,
-  "duration_seconds?": "number",
   provenance,
 });
 const entry = type({ item_id: "string", position: "number", external_id: "string", added: date });
-const snapshot = type({
-  id: "number",
-  external_id: "string",
-  captured: date,
-  completeness: "string",
-  provenance,
-  entries: entry.array().or("null"),
-});
-const snapshotSummary = type({
-  id: "number",
-  external_id: "string",
-  captured: date,
-  completeness: "string",
-  provenance,
-  entry_count: "number",
-});
-const collection = type({
-  ...identity,
-  id: "string",
-  kind: "string",
-  title: "string",
+const snapshotFields = { captured: date, completeness: "string" } as const;
+const snapshot = type({ ...snapshotFields, entries: entry.array().or("null") });
+const snapshotSummary = type({ ...snapshotFields, id: "number", entry_count: "number" });
+const collectionFields = {
+  ...record,
+  account: "string",
   description: "string",
   personal: "boolean",
   revision: "number",
-  "snapshot?": snapshot,
-});
-const collectionSummary = collection.omit("snapshot").and(type({ "snapshot?": snapshotSummary }));
-const itemSummary = item.pick("id", "title", "kind", "source");
-const mediaFileSchema = type({
-  ...identity,
+} as const;
+const collection = type({ ...collectionFields, "snapshot?": snapshot });
+const collectionSummary = type({ ...collectionFields, "snapshot?": snapshotSummary });
+const itemSummary = type(record);
+const mediaFile = type({
   id: "string",
+  source: "string",
+  account: "string",
   blake3: "string",
   filename: "string",
   mime_type: "string",
   size_bytes: "number",
-  item_ids: "string[] | null",
-  provenance,
-  text_status: "string",
 });
 const page = type({
-  ...identity,
-  id: "string",
+  source: "string",
   path: "string",
   title: "string",
   body: "string",
-  answers: "string[] | null",
-  tags: "string[] | null",
-  aliases: "string[] | null",
   content_hash: "string",
   revision: "string",
   sensitivity: "string",
-  provenance,
 });
 export type MediaItem = typeof item.infer;
 export type MediaState = typeof state.infer;
-export type Activity = typeof activity.infer;
 export type Collection = typeof collection.infer;
 export type CollectionEntry = typeof entry.infer;
 export type ItemSummary = typeof itemSummary.infer;
 export type SnapshotSummary = typeof snapshotSummary.infer;
-export type MediaFile = typeof mediaFileSchema.infer;
-export type KnowledgePage = typeof page.infer;
+export type MediaFile = typeof mediaFile.infer;
 export type RecordedDate = typeof date.infer;
-export type StateEdit = Omit<MediaState, "revision"> & { expected_revision: number };
-export type CollectionEdit = Pick<Collection, "title" | "description"> & {
+type StateEdit = Omit<MediaState, "revision"> & { expected_revision: number };
+type CollectionEdit = Pick<Collection, "title" | "description"> & {
   expected_revision: number;
   entries: CollectionEntry[];
 };
@@ -122,17 +91,11 @@ export interface LibraryFilters {
   kind?: string;
   item_id?: string;
 }
-export const LIBRARY_PAGE = 50;
 function query(filters: LibraryFilters, offset = 0) {
-  const params = new URLSearchParams({ limit: String(LIBRARY_PAGE), offset: String(offset) });
-  for (const key of ["q", "source", "account", "kind", "item_id"] as const) {
-    const value = filters[key];
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
+  for (const [key, value] of Object.entries<string | undefined>({ ...filters }))
     if (value) params.set(key, value);
-  }
   return params;
-}
-function json(method: string, body: unknown): RequestInit {
-  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 export function getItems(filters: LibraryFilters = {}, offset = 0) {
   return api(`/v1/library/items?${query(filters, offset)}`, item.array());
@@ -184,13 +147,13 @@ export function saveCollection(id: string, edit: CollectionEdit) {
   return api(`/v1/library/collections/${encodeURIComponent(id)}`, collection, json("PUT", edit));
 }
 export function getMediaFiles(filters: LibraryFilters = {}, offset = 0) {
-  return api(`/v1/library/files?${query(filters, offset)}`, mediaFileSchema.array());
+  return api(`/v1/library/files?${query(filters, offset)}`, mediaFile.array());
 }
 export function uploadFiles(files: File[], itemId?: string) {
   const body = new FormData();
   for (const file of files) body.append("file", file);
   const params = itemId ? `?${new URLSearchParams({ item_id: itemId })}` : "";
-  return api(`/v1/library/files${params}`, mediaFileSchema.array(), { method: "POST", body });
+  return api(`/v1/library/files${params}`, mediaFile.array(), { method: "POST", body });
 }
 export function getPage(id: string) {
   return api(`/v1/library/pages/${encodeURIComponent(id)}`, page);

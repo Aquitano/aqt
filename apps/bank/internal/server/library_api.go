@@ -43,11 +43,6 @@ var Search = httpapi.Op[SearchInput, find.Result]{Operation: httpapi.Operation{I
 	Tool: true,
 }}
 
-// registerSearchAPI serves the one search over every kind of record.
-func (s *Server) registerSearchAPI(api huma.API) {
-	httpapi.Register(api, Search, s.search)
-}
-
 var (
 	libraryNotFound = []httpapi.Kind{httpapi.NotFound}
 	libraryEdit     = []httpapi.Kind{httpapi.NotFound, errRevisionConflict}
@@ -146,26 +141,47 @@ var (
 
 // registerLibraryAPI serves the routes over the media library.
 func (s *Server) registerLibraryAPI(api huma.API) {
-	httpapi.Register(api, ListLibraryItems, s.libraryItems)
-	httpapi.Register(api, CreateLibraryItem, s.createLibraryItem, libraryBody(http.StatusCreated))
-	httpapi.Register(api, SummarizeLibraryItems, s.libraryItemSummaries, libraryBody(http.StatusOK))
-	httpapi.Register(api, GetLibraryItem, s.libraryItem)
-	httpapi.Register(api, SetLibraryItemState, s.setLibraryState, libraryBody(http.StatusOK))
-	httpapi.Register(api, ListLibraryItemStateHistory, s.libraryStateHistory)
+	serveLibrary(api, ListLibraryItems, filtered(s.db.ListLibraryItems))
+	serveLibrary(api, CreateLibraryItem, s.createLibraryItem, libraryBody(http.StatusCreated))
+	serveLibrary(api, SummarizeLibraryItems, func(ctx context.Context, in *SummarizeLibraryItemsInput) ([]library.ItemSummary, error) {
+		return s.db.LibraryItemSummaries(ctx, in.Body.Value.IDs)
+	}, libraryBody(http.StatusOK))
+	serveLibrary(api, GetLibraryItem, identified(s.db.LibraryItem))
+	serveLibrary(api, SetLibraryItemState, func(ctx context.Context, in *LibraryStateInput) (library.State, error) {
+		return s.db.SetLibraryState(ctx, in.ID, in.Body.Value)
+	}, libraryBody(http.StatusOK))
+	serveLibrary(api, ListLibraryItemStateHistory, identified(s.db.LibraryStateHistory))
 
-	httpapi.Register(api, ListLibraryActivity, s.libraryActivity)
-	httpapi.Register(api, GetLibraryActivity, s.libraryActivityRecord)
+	serveLibrary(api, ListLibraryActivity, filtered(s.db.ListLibraryActivity))
+	serveLibrary(api, GetLibraryActivity, identified(s.db.LibraryActivity))
 
-	httpapi.Register(api, ListLibraryCollections, s.libraryCollections, eitherList[library.CollectionSummary, library.Collection](api))
-	httpapi.Register(api, CreateLibraryCollection, s.createLibraryCollection, libraryBody(http.StatusCreated))
-	httpapi.Register(api, GetLibraryCollection, s.libraryCollection)
-	httpapi.Register(api, EditLibraryCollection, s.editLibraryCollection, libraryBody(http.StatusOK))
-	httpapi.Register(api, ListLibraryCollectionSnapshots, s.libraryCollectionSnapshots, eitherList[library.SnapshotSummary, library.Snapshot](api))
-	httpapi.Register(api, GetLibraryCollectionSnapshot, s.libraryCollectionSnapshot)
+	serveLibrary(api, ListLibraryCollections, s.libraryCollections, eitherList[library.CollectionSummary, library.Collection](api))
+	serveLibrary(api, CreateLibraryCollection, s.createLibraryCollection, libraryBody(http.StatusCreated))
+	serveLibrary(api, GetLibraryCollection, identified(s.db.LibraryCollection))
+	serveLibrary(api, EditLibraryCollection, func(ctx context.Context, in *CollectionEditInput) (library.Collection, error) {
+		return s.db.EditLibraryCollection(ctx, in.ID, in.Body.Value)
+	}, libraryBody(http.StatusOK))
+	serveLibrary(api, ListLibraryCollectionSnapshots, s.libraryCollectionSnapshots, eitherList[library.SnapshotSummary, library.Snapshot](api))
+	serveLibrary(api, GetLibraryCollectionSnapshot, func(ctx context.Context, in *SnapshotInput) (library.Snapshot, error) {
+		return s.db.LibraryCollectionSnapshot(ctx, in.ID, in.SnapshotID)
+	})
 
-	httpapi.Register(api, ListLibraryFiles, s.libraryFiles)
-	httpapi.Register(api, GetLibraryFile, s.libraryFile)
-	httpapi.Register(api, GetLibraryPage, s.libraryPage)
+	serveLibrary(api, ListLibraryFiles, filtered(s.db.ListLibraryFiles))
+	serveLibrary(api, GetLibraryFile, identified(s.db.LibraryFile))
+	serveLibrary(api, GetLibraryPage, identified(s.db.LibraryPage))
+}
+
+// serveLibrary is serve for the library's records.
+func serveLibrary[I, O any](api huma.API, op httpapi.Op[I, O], handler func(context.Context, *I) (O, error), adjust ...func(*huma.Operation)) *huma.Operation {
+	return serveAs(api, op, libraryError, handler, adjust...)
+}
+
+func identified[O any](get func(context.Context, string) (O, error)) func(context.Context, *LibraryIDInput) (O, error) {
+	return func(ctx context.Context, in *LibraryIDInput) (O, error) { return get(ctx, in.ID) }
+}
+
+func filtered[O any](list func(context.Context, library.ListOptions) ([]O, error)) func(context.Context, *LibraryFilters) ([]O, error) {
+	return func(ctx context.Context, in *LibraryFilters) ([]O, error) { return list(ctx, in.options()) }
 }
 
 // bulkBodyReadTimeout replaces Huma's 5 second default on routes whose body
@@ -213,15 +229,11 @@ func eitherList[Summary, Full any](api huma.API) func(*huma.Operation) {
 
 // projected is a list in the shape a projection picked, encoded here because
 // the route's two shapes have no one Go type.
-func projected[T any](v []T, err error) (*httpapi.Body[json.RawMessage], error) {
+func projected[T any](v []T, err error) (json.RawMessage, error) {
 	if err != nil {
-		return nil, libraryError(err)
+		return nil, err
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, internal(err)
-	}
-	return &httpapi.Body[json.RawMessage]{Body: b}, nil
+	return json.Marshal(v)
 }
 
 // libraryError is failure for the library's records, whose values reach
@@ -239,20 +251,6 @@ func libraryError(err error) error {
 		return httpapi.NotFound.New("library record not found")
 	}
 	return failure(err)
-}
-
-func libraryReply[T any](v T, err error) (*httpapi.Body[T], error) {
-	if err != nil {
-		return nil, libraryError(err)
-	}
-	return &httpapi.Body[T]{Body: v}, nil
-}
-
-func libraryList[T any](v []T, err error) (*httpapi.Body[[]T], error) {
-	if err != nil {
-		return nil, libraryError(err)
-	}
-	return list(v, nil)
 }
 
 // Matching is how a search's words must match, the same on every route that
@@ -277,10 +275,9 @@ type LibraryFilters struct {
 	httpapi.Page
 }
 
-func (f LibraryFilters) options() (library.ListOptions, error) {
-	o := library.ListOptions{Query: f.Q, Match: f.Match, Exact: f.Exact, Source: f.Source, Account: f.Account, Kind: f.Kind,
+func (f LibraryFilters) options() library.ListOptions {
+	return library.ListOptions{Query: f.Q, Match: f.Match, Exact: f.Exact, Source: f.Source, Account: f.Account, Kind: f.Kind,
 		ItemID: f.ItemID, Since: f.Since, Until: f.Until, Limit: f.Limit, Offset: f.Offset}
-	return o, o.Validate()
 }
 
 type LibraryIDInput struct {
@@ -305,7 +302,7 @@ type SearchInput struct {
 	httpapi.Page
 }
 
-func (s *Server) search(ctx context.Context, in *SearchInput) (*httpapi.Body[find.Result], error) {
+func (s *Server) search(ctx context.Context, in *SearchInput) (find.Result, error) {
 	f := search.Filters{Kind: in.Kind, Source: in.Source, Account: in.Account, Thread: in.Thread, From: in.From,
 		To: in.To, Person: in.Person, Subject: in.Subject, MailboxID: in.MailboxID}
 	if in.HasAttachment != "" {
@@ -313,64 +310,36 @@ func (s *Server) search(ctx context.Context, in *SearchInput) (*httpapi.Body[fin
 		f.HasAttachment = &has
 	}
 	var err error
-	for _, boundary := range []struct {
-		value string
-		at    *time.Time
-	}{{in.Since, &f.Since}, {in.Until, &f.Until}} {
-		if boundary.value == "" {
-			continue
-		}
-		if *boundary.at, err = store.ParseBoundary(boundary.value); err != nil {
-			return nil, httpapi.Invalid.New(err.Error())
-		}
+	if f.Since, err = store.ParseBoundary(in.Since); err != nil {
+		return find.Result{}, err
+	}
+	if f.Until, err = store.ParseBoundary(in.Until); err != nil {
+		return find.Result{}, err
 	}
 	q, err := search.Parse(in.Q, search.Mode(in.Match))
 	if err != nil {
-		return nil, failure(err)
+		return find.Result{}, err
 	}
 	q.Exact = in.Exact
-	return libraryReply(find.Find(ctx, s.read, q, f, in.Limit, in.Offset))
-}
-
-func (s *Server) libraryItems(ctx context.Context, in *LibraryFilters) (*httpapi.Body[[]library.Item], error) {
-	o, err := in.options()
-	if err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryList(s.db.ListLibraryItems(ctx, o))
+	return find.Find(ctx, s.db, q, f, in.Limit, in.Offset)
 }
 
 type CreateLibraryItemInput struct {
 	Body Strict[library.Item]
 }
 
-func (s *Server) createLibraryItem(ctx context.Context, in *CreateLibraryItemInput) (*httpapi.Body[library.Item], error) {
+func (s *Server) createLibraryItem(ctx context.Context, in *CreateLibraryItemInput) (library.Item, error) {
 	item := in.Body.Value
 	item.Identity = newManualIdentity()
 	item.ID = library.StableID("item", item.Identity)
-	batch := library.ImportBatch{Version: 1, Items: []library.Item{item}}
-	if err := batch.Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
+	if _, err := s.db.ImportLibrary(ctx, library.ImportBatch{Version: 1, Items: []library.Item{item}}); err != nil {
+		return library.Item{}, err
 	}
-	if _, err := s.db.ImportLibrary(ctx, batch); err != nil {
-		return nil, libraryError(err)
-	}
-	return libraryReply(s.db.LibraryItem(ctx, item.ID))
+	return s.db.LibraryItem(ctx, item.ID)
 }
 
 type SummarizeLibraryItemsInput struct {
 	Body Strict[library.ItemSummaryRequest]
-}
-
-func (s *Server) libraryItemSummaries(ctx context.Context, in *SummarizeLibraryItemsInput) (*httpapi.Body[[]library.ItemSummary], error) {
-	if err := in.Body.Value.Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryList(s.db.LibraryItemSummaries(ctx, in.Body.Value.IDs))
-}
-
-func (s *Server) libraryItem(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[library.Item], error) {
-	return libraryReply(s.db.LibraryItem(ctx, in.ID))
 }
 
 type LibraryStateInput struct {
@@ -378,84 +347,33 @@ type LibraryStateInput struct {
 	Body Strict[library.StateEdit]
 }
 
-func (s *Server) setLibraryState(ctx context.Context, in *LibraryStateInput) (*httpapi.Body[library.State], error) {
-	if err := in.Body.Value.Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryReply(s.db.SetLibraryState(ctx, in.ID, in.Body.Value))
-}
-
-func (s *Server) libraryStateHistory(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[[]library.State], error) {
-	return libraryList(s.db.LibraryStateHistory(ctx, in.ID))
-}
-
-func (s *Server) libraryActivity(ctx context.Context, in *LibraryFilters) (*httpapi.Body[[]library.Activity], error) {
-	o, err := in.options()
-	if err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryList(s.db.ListLibraryActivity(ctx, o))
-}
-
-func (s *Server) libraryActivityRecord(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[library.Activity], error) {
-	return libraryReply(s.db.LibraryActivity(ctx, in.ID))
-}
-
 type LibraryCollectionsInput struct {
 	LibraryFilters
 	Projection string `query:"projection" enum:"summary,full" doc:"full answers with every snapshot's entries, where the default has their count."`
 }
 
-func (s *Server) libraryCollections(ctx context.Context, in *LibraryCollectionsInput) (*httpapi.Body[json.RawMessage], error) {
-	o, err := in.options()
-	if err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
+func (s *Server) libraryCollections(ctx context.Context, in *LibraryCollectionsInput) (json.RawMessage, error) {
 	if in.Projection == "full" {
-		return projected(s.db.ListLibraryCollections(ctx, o))
+		return projected(s.db.ListLibraryCollections(ctx, in.options()))
 	}
-	return projected(s.db.ListLibraryCollectionSummaries(ctx, o))
+	return projected(s.db.ListLibraryCollectionSummaries(ctx, in.options()))
 }
 
 type CreateLibraryCollectionInput struct {
 	Body Strict[library.Collection]
 }
 
-func (s *Server) createLibraryCollection(ctx context.Context, in *CreateLibraryCollectionInput) (*httpapi.Body[library.Collection], error) {
+func (s *Server) createLibraryCollection(ctx context.Context, in *CreateLibraryCollectionInput) (library.Collection, error) {
 	collection := in.Body.Value
 	collection.Identity = newManualIdentity()
 	collection.ID = library.StableID("collection", collection.Identity)
 	collection.Personal = true
-	if strings.TrimSpace(collection.Title) == "" {
-		return nil, httpapi.Invalid.New("title is required")
-	}
-	if collection.Kind != "playlist" && collection.Kind != "watchlist" && collection.Kind != "library" && collection.Kind != "list" {
-		return nil, httpapi.Invalid.New("invalid collection kind")
-	}
-	entries := []library.Entry{}
-	if collection.Snapshot != nil {
-		entries = collection.Snapshot.Entries
-	}
-	if err := (library.CollectionEdit{Title: collection.Title, Entries: entries}).Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryReply(s.db.CreateLibraryCollection(ctx, collection))
-}
-
-func (s *Server) libraryCollection(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[library.Collection], error) {
-	return libraryReply(s.db.LibraryCollection(ctx, in.ID))
+	return s.db.CreateLibraryCollection(ctx, collection)
 }
 
 type CollectionEditInput struct {
 	ID   string `path:"id" doc:"The collection's ID."`
 	Body Strict[library.CollectionEdit]
-}
-
-func (s *Server) editLibraryCollection(ctx context.Context, in *CollectionEditInput) (*httpapi.Body[library.Collection], error) {
-	if err := in.Body.Value.Validate(); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryReply(s.db.EditLibraryCollection(ctx, in.ID, in.Body.Value))
 }
 
 type SnapshotsInput struct {
@@ -464,7 +382,7 @@ type SnapshotsInput struct {
 	httpapi.Page
 }
 
-func (s *Server) libraryCollectionSnapshots(ctx context.Context, in *SnapshotsInput) (*httpapi.Body[json.RawMessage], error) {
+func (s *Server) libraryCollectionSnapshots(ctx context.Context, in *SnapshotsInput) (json.RawMessage, error) {
 	if in.Projection == "full" {
 		return projected(s.db.LibraryCollectionSnapshots(ctx, in.ID))
 	}
@@ -474,24 +392,4 @@ func (s *Server) libraryCollectionSnapshots(ctx context.Context, in *SnapshotsIn
 type SnapshotInput struct {
 	ID         string `path:"id" doc:"The collection's ID."`
 	SnapshotID int64  `path:"snapshotId" minimum:"1" doc:"The snapshot's id, from the list of snapshots."`
-}
-
-func (s *Server) libraryCollectionSnapshot(ctx context.Context, in *SnapshotInput) (*httpapi.Body[library.Snapshot], error) {
-	return libraryReply(s.db.LibraryCollectionSnapshot(ctx, in.ID, in.SnapshotID))
-}
-
-func (s *Server) libraryFiles(ctx context.Context, in *LibraryFilters) (*httpapi.Body[[]library.File], error) {
-	o, err := in.options()
-	if err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
-	}
-	return libraryList(s.db.ListLibraryFiles(ctx, o))
-}
-
-func (s *Server) libraryFile(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[library.File], error) {
-	return libraryReply(s.db.LibraryFile(ctx, in.ID))
-}
-
-func (s *Server) libraryPage(ctx context.Context, in *LibraryIDInput) (*httpapi.Body[library.Page], error) {
-	return libraryReply(s.db.LibraryPage(ctx, in.ID))
 }

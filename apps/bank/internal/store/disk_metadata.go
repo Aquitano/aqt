@@ -13,7 +13,6 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/content"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/metadata"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
-	"github.com/jackc/pgx/v5"
 )
 
 // ContentFile identifies a catalogued copy and the bytes its derived results belong to.
@@ -29,33 +28,17 @@ type ContentFile struct {
 	Stamp Stamp `json:"-"`
 }
 
-const pendingMetadata = `from entries e join contents c on c.id = e.content_id
- where e.volume_id = $1 and e.kind = 'file' and e.hash_state = 'done' and e.missing_scan is null
- and e.ext = any($2) and not exists (select 1 from metadata m where m.content_id = c.id)
- and ($3 = '' or e.path collate "C" < $3)`
-
 func (sc *Scan) MetadataTotals(ctx context.Context) (int64, error) {
-	lower, upper := sc.subtree()
-	var n int64
-	err := sc.store.pool.QueryRow(ctx, `select count(distinct c.id) `+pendingMetadata+` and e.path collate "C" > $4`, sc.Volume.ID, metadata.Extensions, upper, lower).Scan(&n)
-	return n, err
+	return sc.unreadTotal(ctx, "metadata", metadata.Extensions)
 }
 
 func (sc *Scan) NextMetadata(ctx context.Context, after ContentFile, limit int) ([]ContentFile, error) {
-	lower, upper := sc.subtree()
-	if after.ID != 0 {
-		lower = after.Path
+	pending, err := sc.nextUnread(ctx, "metadata", after.ID, after.Path, metadata.Extensions, limit)
+	files := make([]ContentFile, len(pending))
+	for i, p := range pending {
+		files[i] = ContentFile{ID: p.ID, Path: p.Path, ContentID: p.ContentID, Size: p.Size, Stamp: p.Stamp}
 	}
-	rows, err := sc.store.pool.Query(ctx, `select e.id, e.path, c.id, c.size_bytes, `+stampColumns+` `+pendingMetadata+`
- and (e.path collate "C", e.id) > ($4, $5) order by e.path collate "C", e.id limit $6`, sc.Volume.ID, metadata.Extensions, upper, lower, after.ID, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ContentFile, error) {
-		var p ContentFile
-		err := row.Scan(append([]any{&p.ID, &p.Path, &p.ContentID, &p.Size}, p.Stamp.fields()...)...)
-		return p, err
-	})
+	return files, err
 }
 
 // MetadataDetail holds only embedded tags; path-dependent information lives on entries.
@@ -109,21 +92,15 @@ func cleanJSON(v any) any {
 }
 
 func (s *Store) Metadata(ctx context.Context, entryID int64, cited ref.Content) (MetadataDetail, error) {
-	var d MetadataDetail
-	lookup, err := s.newContentLookup(ctx, entryID, cited)
+	lookup, err := s.lookupContent(ctx, entryID, cited)
 	if err != nil {
-		return d, err
+		return MetadataDetail{}, err
 	}
-	err = s.pool.QueryRow(ctx, `select `+refSQL+`, m.status, m.detail, m.tags, m.extracted_at
+	d, err := one[MetadataDetail](ctx, s.pool, `select `+refSQL+` as ref, m.status, m.detail, m.tags, m.extracted_at as extracted
  from metadata m join contents c on c.id = m.content_id
- where `+contentLookupWhere, lookup.entryID, lookup.contentID).
-		Scan(&d.Ref, &d.Status, &d.Detail, &d.Tags, &d.Extracted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return d, fmt.Errorf("no metadata read for that file: %w", ErrNotFound)
+ where `+contentLookupWhere, lookup...)
+	if errors.Is(err, ErrNotFound) {
+		return d, fmt.Errorf("no metadata read for that file: %w", err)
 	}
 	return d, err
-}
-
-func (s *Store) SearchMetadata(ctx context.Context, o SearchOptions) ([]TextHit, error) {
-	return s.searchTextTable(ctx, o, "metadata")
 }

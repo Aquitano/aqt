@@ -22,7 +22,6 @@ import { Route as ReviewsRouteImport } from './routes/reviews'
 import { Route as ArtworksArtworkIdRouteImport } from './routes/artworks.$artworkId'
 import { Route as CollectionCollectionIdRouteImport } from './routes/collection.$collectionId'
 import { Route as DevHarnessRouteImport } from './routes/dev.harness'
-import { Route as DevWallRouteImport } from './routes/dev.wall'
 import { Route as ExhibitSlugRouteImport } from './routes/exhibit.$slug'
 import { Route as ExhibitionsExhibitionIdRouteImport } from './routes/exhibitions_.$exhibitionId'
 import { Route as GalleriesGalleryIdRouteImport } from './routes/galleries_.$galleryId'
@@ -97,11 +96,6 @@ const DevHarnessRoute = DevHarnessRouteImport.update({
   path: '/dev/harness',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DevWallRoute = DevWallRouteImport.update({
-  id: '/dev/wall',
-  path: '/dev/wall',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ExhibitSlugRoute = ExhibitSlugRouteImport.update({
   id: '/exhibit/$slug',
   path: '/exhibit/$slug',
@@ -157,7 +151,6 @@ export interface FileRoutesByFullPath {
   '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
   '/collection/$collectionId': typeof CollectionCollectionIdRoute
   '/dev/harness': typeof DevHarnessRoute
-  '/dev/wall': typeof DevWallRoute
   '/exhibit/$slug': typeof ExhibitSlugRoute
   '/exhibitions/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
   '/galleries/$galleryId': typeof GalleriesGalleryIdRoute
@@ -181,7 +174,6 @@ export interface FileRoutesByTo {
   '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
   '/collection/$collectionId': typeof CollectionCollectionIdRoute
   '/dev/harness': typeof DevHarnessRoute
-  '/dev/wall': typeof DevWallRoute
   '/exhibit/$slug': typeof ExhibitSlugRoute
   '/exhibitions/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
   '/galleries/$galleryId': typeof GalleriesGalleryIdRoute
@@ -206,7 +198,6 @@ export interface FileRoutesById {
   '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
   '/collection/$collectionId': typeof CollectionCollectionIdRoute
   '/dev/harness': typeof DevHarnessRoute
-  '/dev/wall': typeof DevWallRoute
   '/exhibit/$slug': typeof ExhibitSlugRoute
   '/exhibitions_/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
   '/galleries_/$galleryId': typeof GalleriesGalleryIdRoute
@@ -232,7 +223,6 @@ export interface FileRouteTypes {
     | '/artworks/$artworkId'
     | '/collection/$collectionId'
     | '/dev/harness'
-    | '/dev/wall'
     | '/exhibit/$slug'
     | '/exhibitions/$exhibitionId'
     | '/galleries/$galleryId'
@@ -256,7 +246,6 @@ export interface FileRouteTypes {
     | '/artworks/$artworkId'
     | '/collection/$collectionId'
     | '/dev/harness'
-    | '/dev/wall'
     | '/exhibit/$slug'
     | '/exhibitions/$exhibitionId'
     | '/galleries/$galleryId'
@@ -280,7 +269,6 @@ export interface FileRouteTypes {
     | '/artworks/$artworkId'
     | '/collection/$collectionId'
     | '/dev/harness'
-    | '/dev/wall'
     | '/exhibit/$slug'
     | '/exhibitions_/$exhibitionId'
     | '/galleries_/$galleryId'
@@ -305,7 +293,6 @@ export interface RootRouteChildren {
   ArtworksArtworkIdRoute: typeof ArtworksArtworkIdRoute
   CollectionCollectionIdRoute: typeof CollectionCollectionIdRoute
   DevHarnessRoute: typeof DevHarnessRoute
-  DevWallRoute: typeof DevWallRoute
   ExhibitSlugRoute: typeof ExhibitSlugRoute
   ExhibitionsExhibitionIdRoute: typeof ExhibitionsExhibitionIdRoute
   GalleriesGalleryIdRoute: typeof GalleriesGalleryIdRoute
@@ -409,13 +396,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DevHarnessRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/dev/wall': {
-      id: '/dev/wall'
-      path: '/dev/wall'
-      fullPath: '/dev/wall'
-      preLoaderRoute: typeof DevWallRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/exhibit/$slug': {
       id: '/exhibit/$slug'
       path: '/exhibit/$slug'
@@ -489,7 +469,6 @@ const rootRouteChildren: RootRouteChildren = {
   ArtworksArtworkIdRoute: ArtworksArtworkIdRoute,
   CollectionCollectionIdRoute: CollectionCollectionIdRoute,
   DevHarnessRoute: DevHarnessRoute,
-  DevWallRoute: DevWallRoute,
   ExhibitSlugRoute: ExhibitSlugRoute,
   ExhibitionsExhibitionIdRoute: ExhibitionsExhibitionIdRoute,
   GalleriesGalleryIdRoute: GalleriesGalleryIdRoute,

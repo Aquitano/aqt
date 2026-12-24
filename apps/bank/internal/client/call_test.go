@@ -49,11 +49,11 @@ var (
 func TestCallRoundTripsAnOperation(t *testing.T) {
 	mux := http.NewServeMux()
 	api := humago.New(mux, httpapi.Config("test", "", ""))
-	httpapi.Register(api, echo, func(_ context.Context, in *echoInput) (*httpapi.Body[echoed], error) {
-		return &httpapi.Body[echoed]{Body: echoed{ID: in.ID, Cursor: in.Cursor.String(), Groups: in.Groups, Latest: in.Latest, Note: in.Body.Note}}, nil
+	httpapi.Register(api, echo, func(_ context.Context, in *echoInput) (echoed, error) {
+		return echoed{ID: in.ID, Cursor: in.Cursor.String(), Groups: in.Groups, Latest: in.Latest, Note: in.Body.Note}, nil
 	})
-	httpapi.Register(api, fuzzy, func(_ context.Context, in *fuzzyInput) (*httpapi.Body[int], error) {
-		return &httpapi.Body[int]{Body: in.Fuzzy}, nil
+	httpapi.Register(api, fuzzy, func(_ context.Context, in *fuzzyInput) (int, error) {
+		return in.Fuzzy, nil
 	})
 	socket := httptest.NewServer(mux)
 	defer socket.Close()

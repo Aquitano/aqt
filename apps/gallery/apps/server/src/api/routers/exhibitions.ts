@@ -7,383 +7,359 @@ import {
   placement,
   room,
 } from "@aqt/gallery-db/schema/exhibition";
-import { artist, artwork, mediaAsset } from "@aqt/gallery-db/schema/gallery";
+import { artist, artwork } from "@aqt/gallery-db/schema/gallery";
 import { themeSchema } from "@aqt/gallery-db/schema/theme";
-import { env } from "@aqt/gallery-env/server";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
-import { deleteEntityCacheFiles, deleteOgCardFiles } from "../../media/delete-files";
+import { deleteExhibitionCacheFiles, deleteOgCard } from "../../media/delete-files";
+import { coverImage } from "../../media/public-image";
 import { mediaStore } from "../../media/store";
 import { protectedProcedure, publicProcedure, router } from "../index";
-import { visibleToUser } from "./gallery-helpers";
-import { type LintArtwork, runLint } from "./lint";
+import { hasValues, publicImageUrl, slugify, uniqueSlug, visibleToUser } from "./gallery-helpers";
+import { runLint } from "./lint";
 
-/** All imagery is served by this API (downloaded + cached server-side);
- * the browser never fetches the stored source URLs directly. */
-function publicImageUrl(
-  entity: "artwork" | "exhibition",
-  id: string,
-  variant: "full" | "mid" | "thumb" | "cover",
-) {
-  return `${env.SERVER_URL}/public-image/${entity}/${id}/${variant}`;
+const MAX_ROOM_ARTWORKS = 200;
+
+/** Personal collections never surface publicly, whatever their publish flag says. */
+const publiclyVisible = and(eq(exhibition.isPublished, true), ne(exhibition.kind, "personal"));
+
+function coverUrl(...args: Parameters<typeof coverImage>) {
+  const cover = coverImage(...args);
+  return cover && publicImageUrl(cover.entity, cover.id, cover.variant);
 }
 
-/** Resolve an exhibition's display cover. An explicitly chosen member artwork
- * wins; then a stored remote cover (seeded content); then the first hung
- * artwork; otherwise nothing. */
-function coverUrl(
-  e: {
-    id: string;
-    coverArtworkId: string | null;
-    coverImageUrl: string | null;
-  },
-  firstArtworkId: string | undefined,
-) {
-  if (e.coverArtworkId) {
-    return publicImageUrl("artwork", e.coverArtworkId, "thumb");
-  }
-  if (e.coverImageUrl) {
-    return publicImageUrl("exhibition", e.id, "cover");
-  }
-  if (firstArtworkId) {
-    return publicImageUrl("artwork", firstArtworkId, "thumb");
-  }
-  return null;
+/** Works that are unpublished or deleted 404 on the public-image route. */
+function isLive(a: { isPublished: boolean; deletedAt: Date | null }) {
+  return a.isPublished && !a.deletedAt;
 }
-
-/** The artwork columns the public payload is built from; the exhibition query
- * selects only these so the prose and private-note columns never leave the
- * database for a whole-exhibition load. The heavy prose (description, story,
- * fun facts, artist bio) is lazy-fetched per artwork via `artworkDetail`, so
- * the payload stays small no matter how many works hang. */
-const publicArtworkColumns = {
-  id: artwork.id,
-  title: artwork.title,
-  artist: artwork.artist,
-  year: artwork.year,
-  medium: artwork.medium,
-  dimensions: artwork.dimensions,
-  imageUrl: artwork.imageUrl,
-  imageWidth: artwork.imageWidth,
-  imageHeight: artwork.imageHeight,
-};
-type PublicArtworkRow = {
-  [K in keyof typeof publicArtworkColumns]: (typeof artwork.$inferSelect)[K];
-};
 
 const publicArtistColumns = {
-  id: artist.id,
-  slug: artist.slug,
-  name: artist.name,
-  birthYear: artist.birthYear,
-  deathYear: artist.deathYear,
-  nationality: artist.nationality,
-};
-type PublicArtistRow = {
-  [K in keyof typeof publicArtistColumns]: (typeof artist.$inferSelect)[K];
-};
+  id: true,
+  slug: true,
+  name: true,
+  birthYear: true,
+  deathYear: true,
+  nationality: true,
+} as const;
+
+function findRender(where: SQL | undefined) {
+  return db.query.exhibition.findFirst({
+    where,
+    columns: {
+      id: true,
+      slug: true,
+      kind: true,
+      name: true,
+      tagline: true,
+      description: true,
+      theme: true,
+      isPublished: true,
+      createdBy: true,
+    },
+    with: {
+      artist: { columns: { ...publicArtistColumns, bio: true } },
+      rooms: {
+        columns: { id: true, name: true, description: true, layout: true },
+        orderBy: asc(room.sortOrder),
+        with: {
+          placements: {
+            columns: { position: true, wall: true, wallOffset: true, scale: true, note: true },
+            orderBy: asc(placement.position),
+            with: {
+              artwork: {
+                columns: {
+                  id: true,
+                  title: true,
+                  artist: true,
+                  year: true,
+                  medium: true,
+                  dimensions: true,
+                  imageUrl: true,
+                  imageWidth: true,
+                  imageHeight: true,
+                  isPublished: true,
+                  deletedAt: true,
+                  userId: true,
+                },
+                with: {
+                  linkedArtist: { columns: publicArtistColumns },
+                  primaryAsset: { columns: { width: true, height: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+type RenderRow = NonNullable<Awaited<ReturnType<typeof findRender>>>;
+type RenderArtwork = RenderRow["rooms"][number]["placements"][number]["artwork"];
 
 /** Public artwork payload for the 3D renderer. Personal-archive fields
- * (rating, review…) stay private. Uploaded artworks (no external imageUrl)
- * fall back to their primary media asset for image presence and pixel
- * dimensions. */
-function toPublicArtwork(
-  a: PublicArtworkRow,
-  artistRow: PublicArtistRow | null,
-  asset: { width: number | null; height: number | null } | null,
-) {
-  const hasImage = Boolean(a.imageUrl || asset);
+ * (rating, review…) stay private, and the prose is lazy-fetched per artwork via
+ * `artworkDetail` so the payload stays small. Uploaded artworks (no external
+ * imageUrl) fall back to their primary asset for image presence and size. */
+function toPublicArtwork(a: RenderArtwork) {
+  const hasImage = Boolean(a.imageUrl || a.primaryAsset);
   return {
     id: a.id,
     title: a.title,
-    artistName: artistRow?.name ?? a.artist,
-    artist: artistRow
-      ? {
-          id: artistRow.id,
-          slug: artistRow.slug,
-          name: artistRow.name,
-          birthYear: artistRow.birthYear,
-          deathYear: artistRow.deathYear,
-          nationality: artistRow.nationality,
-        }
-      : null,
+    artistName: a.linkedArtist?.name ?? a.artist,
+    artist: a.linkedArtist,
     year: a.year,
     medium: a.medium,
     dimensions: a.dimensions,
     imageUrl: hasImage ? publicImageUrl("artwork", a.id, "full") : null,
     midUrl: hasImage ? publicImageUrl("artwork", a.id, "mid") : null,
     thumbnailUrl: hasImage ? publicImageUrl("artwork", a.id, "thumb") : null,
-    imageWidth: a.imageWidth ?? asset?.width ?? null,
-    imageHeight: a.imageHeight ?? asset?.height ?? null,
+    imageWidth: a.imageWidth ?? a.primaryAsset?.width ?? null,
+    imageHeight: a.imageHeight ?? a.primaryAsset?.height ?? null,
   };
 }
 
-export type PublicArtwork = ReturnType<typeof toPublicArtwork>;
+/** The renderer payload for one exhibition: rooms in order, each with its
+ * ordered hang. Shared by `bySlug` and the journal's private exhibit view. */
+export async function loadExhibitionRender(where: SQL | undefined, viewerId: string | undefined) {
+  const found = await findRender(where);
+  if (!found) return null;
+  const { createdBy, ...e } = found;
+  const isOwner = Boolean(viewerId && createdBy === viewerId);
+  // A personal collection is viewed by its owner only, so it may also hang the
+  // owner's unpublished works; everything else renders published works only.
+  const isVisible = (a: RenderArtwork) =>
+    isLive(a) || (!a.deletedAt && isOwner && e.kind === "personal" && a.userId === viewerId);
+  return {
+    ...e,
+    isOwner,
+    rooms: e.rooms.map(({ placements, ...r }) => ({
+      ...r,
+      artworks: placements
+        .filter((p) => isVisible(p.artwork))
+        .map(({ artwork: a, note, ...hang }) => ({
+          ...toPublicArtwork(a),
+          // A hang note is the owner's; visitors never see it.
+          placement: { ...hang, note: isOwner ? note : null },
+        })),
+    })),
+  };
+}
 
-/** Load the renderable artworks among `artworkIds`. A personal collection is
- * viewed by its owner only, so it may also hang the owner's unpublished works
- * (`ownerId`); everything else renders published, live works only. */
-async function loadArtworksWithArtists(artworkIds: string[], ownerId?: string) {
-  if (artworkIds.length === 0) {
-    return new Map<string, PublicArtwork>();
-  }
-  const visible = ownerId
-    ? or(eq(artwork.isPublished, true), eq(artwork.userId, ownerId))
-    : eq(artwork.isPublished, true);
-  const rows = await db
-    .select({
-      artwork: publicArtworkColumns,
-      artist: publicArtistColumns,
-      asset: { width: mediaAsset.width, height: mediaAsset.height },
-    })
-    .from(artwork)
-    .leftJoin(artist, eq(artist.id, artwork.artistId))
-    .leftJoin(mediaAsset, eq(mediaAsset.id, artwork.primaryAssetId))
-    .where(and(inArray(artwork.id, artworkIds), visible, isNull(artwork.deletedAt)));
-  return new Map(
-    rows.map((row) => [row.artwork.id, toPublicArtwork(row.artwork, row.artist, row.asset)]),
+function uniqueExhibitionSlug(name: string) {
+  return uniqueSlug(
+    slugify(name) || "exhibition",
+    async (slug) => (await db.$count(exhibition, eq(exhibition.slug, slug))) > 0,
   );
-}
-
-/** Load the linter's view of a set of hung artworks by id. Unlike
- * {@link loadArtworksWithArtists} this does NOT filter by published/deleted —
- * the linter needs to report a hung work that is deleted or unpublished, since
- * the renderer would silently drop it. Only lint-relevant, non-private columns
- * are selected. */
-async function loadLintArtworks(artworkIds: string[]): Promise<Map<string, LintArtwork>> {
-  if (artworkIds.length === 0) {
-    return new Map<string, LintArtwork>();
-  }
-  const rows = await db
-    .select({
-      id: artwork.id,
-      title: artwork.title,
-      dimensions: artwork.dimensions,
-      story: artwork.story,
-      artistId: artwork.artistId,
-      artistFree: artwork.artist,
-      imageUrl: artwork.imageUrl,
-      imageWidth: artwork.imageWidth,
-      imageHeight: artwork.imageHeight,
-      isPublished: artwork.isPublished,
-      deletedAt: artwork.deletedAt,
-      assetId: mediaAsset.id,
-      assetWidth: mediaAsset.width,
-      assetHeight: mediaAsset.height,
-    })
-    .from(artwork)
-    .leftJoin(mediaAsset, eq(mediaAsset.id, artwork.primaryAssetId))
-    .where(inArray(artwork.id, artworkIds));
-  return new Map(
-    rows.map((r) => [
-      r.id,
-      {
-        id: r.id,
-        title: r.title,
-        dimensions: r.dimensions,
-        story: r.story,
-        artistId: r.artistId,
-        artistName: r.artistFree,
-        hasImage: Boolean(r.imageUrl || r.assetId),
-        imageWidth: r.imageWidth ?? r.assetWidth,
-        imageHeight: r.imageHeight ?? r.assetHeight,
-        isPublished: r.isPublished,
-        isDeleted: r.deletedAt != null,
-      } satisfies LintArtwork,
-    ]),
-  );
-}
-
-function slugify(name: string) {
-  return (
-    name
-      .toLowerCase()
-      .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 64) || "exhibition"
-  );
-}
-
-/** Exhibition slugs are globally unique; suffix on collision. */
-export async function uniqueExhibitionSlug(name: string) {
-  const base = slugify(name);
-  for (let i = 0; i < 50; i++) {
-    const candidate = i === 0 ? base : `${base}-${i + 1}`;
-    const existing = await db
-      .select({ id: exhibition.id })
-      .from(exhibition)
-      .where(eq(exhibition.slug, candidate))
-      .limit(1);
-    if (!existing[0]) {
-      return candidate;
-    }
-  }
-  return `${base}-${crypto.randomUUID().slice(0, 8)}`;
-}
-
-/** Room slugs only need to be unique within their exhibition. */
-async function uniqueRoomSlug(exhibitionId: string, name: string) {
-  const base = slugify(name);
-  for (let i = 0; i < 50; i++) {
-    const candidate = i === 0 ? base : `${base}-${i + 1}`;
-    const existing = await db
-      .select({ id: room.id })
-      .from(room)
-      .where(and(eq(room.exhibitionId, exhibitionId), eq(room.slug, candidate)))
-      .limit(1);
-    if (!existing[0]) {
-      return candidate;
-    }
-  }
-  return `${base}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
 async function requireOwnExhibition(exhibitionId: string, userId: string) {
-  const rows = await db
-    .select()
-    .from(exhibition)
-    .where(and(eq(exhibition.id, exhibitionId), eq(exhibition.createdBy, userId)))
-    .limit(1);
-  const e = rows[0];
-  if (!e) {
-    throw new TRPCError({
-      code: "NOT_FOUND",
-      message: "Exhibition not found",
-    });
-  }
+  const e = await db.query.exhibition.findFirst({
+    where: and(eq(exhibition.id, exhibitionId), eq(exhibition.createdBy, userId)),
+  });
+  if (!e) throw new TRPCError({ code: "NOT_FOUND", message: "Exhibition not found" });
   return e;
 }
 
-/** Resolve a room and assert the caller owns its exhibition, returning both
- * rows. */
 async function requireOwnRoom(roomId: string, userId: string) {
-  const rows = await db
-    .select()
-    .from(room)
-    .innerJoin(exhibition, eq(exhibition.id, room.exhibitionId))
-    .where(and(eq(room.id, roomId), eq(exhibition.createdBy, userId)))
-    .limit(1);
-  const found = rows[0];
-  if (!found) {
+  const found = await db.query.room.findFirst({
+    where: eq(room.id, roomId),
+    with: { exhibition: true },
+  });
+  if (found?.exhibition.createdBy !== userId) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Room not found" });
   }
   return found;
 }
 
-/** Aggregate anonymous visit counters for one published exhibition into a
- * compact owner-facing summary: per-metric totals plus the three most-inspected
- * works. `sum(...)::int` so Postgres returns JS numbers rather than bigint
- * strings. */
+/** Anonymous visit counters as an owner-facing summary. `sum(...)::int` so
+ * Postgres returns numbers rather than bigint strings. */
 async function loadVisitStats(exhibitionId: string) {
-  const totalCount = sql<number>`coalesce(sum(${museumStat.count}), 0)::int`;
+  const total = sql<number>`coalesce(sum(${museumStat.count}), 0)::int`;
+  const own = and(eq(museumStat.entityKind, "exhibition"), eq(museumStat.entityId, exhibitionId));
   const [totals, topArtworks] = await Promise.all([
     db
-      .select({ metric: museumStat.metric, total: totalCount })
+      .select({ metric: museumStat.metric, total })
       .from(museumStat)
-      .where(and(eq(museumStat.entityKind, "exhibition"), eq(museumStat.entityId, exhibitionId)))
+      .where(own)
       .groupBy(museumStat.metric),
     db
       .select({
-        artworkId: museumStat.artworkId,
+        id: museumStat.artworkId,
         title: artwork.title,
         artistName: artwork.artist,
-        count: totalCount,
+        count: total,
       })
       .from(museumStat)
       .innerJoin(artwork, eq(artwork.id, museumStat.artworkId))
-      .where(
-        and(
-          eq(museumStat.entityKind, "exhibition"),
-          eq(museumStat.entityId, exhibitionId),
-          eq(museumStat.metric, "inspect_open"),
-        ),
-      )
+      .where(and(own, eq(museumStat.metric, "inspect_open")))
       .groupBy(museumStat.artworkId, artwork.title, artwork.artist)
-      .orderBy(desc(totalCount))
+      .orderBy(desc(total))
       .limit(3),
   ]);
-
   const byMetric = new Map(totals.map((row) => [row.metric, row.total]));
   return {
     pageViews: byMetric.get("page_view") ?? 0,
     sessionsEntered: byMetric.get("session_entered") ?? 0,
     toursCompleted: byMetric.get("tour_completed") ?? 0,
-    topArtworks: topArtworks.map((a) => ({
-      id: a.artworkId,
-      title: a.title,
-      artistName: a.artistName,
-      count: a.count,
-    })),
+    topArtworks,
   };
 }
 
-/** Bump an exhibition's update time so any room-level edit resurfaces it to
- * the top of the studio list (which sorts by updatedAt). Room rows have their
- * own timestamp, so changing them never touches the parent on its own. */
-function touchExhibition(exhibitionId: string) {
-  return db
-    .update(exhibition)
-    .set({ updatedAt: new Date() })
-    .where(eq(exhibition.id, exhibitionId));
-}
-
-function purgeOgCard(exhibitionId: string) {
-  return deleteOgCardFiles({
-    store: mediaStore,
-    entity: "exhibition",
-    id: exhibitionId,
-  });
-}
-
-/** Bucket already-sorted rows by a key in one pass, preserving order within
- * each bucket. Avoids O(rooms * placements) re-filtering when regrouping
- * placements per room. */
-function bucketBy<T, K>(rows: readonly T[], keyOf: (row: T) => K): Map<K, T[]> {
-  const map = new Map<K, T[]>();
-  for (const row of rows) {
-    const key = keyOf(row);
-    const list = map.get(key);
-    if (list) list.push(row);
-    else map.set(key, [row]);
-  }
-  return map;
+/** After a room-level edit: resurface the exhibition in the studio list (sorted
+ * by updatedAt) and drop its share card, which bakes in room and work counts. */
+async function markEdited(exhibitionId: string) {
+  await db.update(exhibition).set({ updatedAt: new Date() }).where(eq(exhibition.id, exhibitionId));
+  await deleteOgCard(mediaStore, exhibitionId);
 }
 
 /** Publication is coupled to being hung: an own artwork is auto-published when
  * hung in a public exhibition and must stop being published once it hangs in
- * none — otherwise its image stays anonymously fetchable forever through the
- * public-image route. Given candidate own-artwork ids (e.g. ones just removed
- * from a room), unpublish those no longer placed in any non-personal
- * exhibition. Only the caller's own rows are touched, so an artwork another
- * user still hangs (because it was public) keeps serving for them. */
+ * none, or its image stays anonymously fetchable forever. Only the caller's own
+ * rows are touched, so an artwork another user still hangs keeps serving.
+ *
+ * One statement, so a concurrent hang can't slip between the check and the write. */
 async function unpublishOrphanedArtworks(userId: string, candidateIds: string[]) {
-  const unique = [...new Set(candidateIds)];
-  if (unique.length === 0) return;
-  // One statement so the "still hung?" read and the unpublish are atomic. A
-  // separate SELECT-then-UPDATE races a concurrent hang: the work picks up a
-  // new placement between the two and is wrongly unpublished, 404ing its image.
-  // The correlated NOT EXISTS is re-evaluated against a row's committed state
-  // when a concurrent hang touches it, so a just-hung work stays published.
   await db
     .update(artwork)
     .set({ isPublished: false })
     .where(
       and(
-        inArray(artwork.id, unique),
+        inArray(artwork.id, candidateIds),
         eq(artwork.userId, userId),
         sql`not exists (
-					select 1 from ${placement}
-					inner join ${room} on ${room.id} = ${placement.roomId}
-					inner join ${exhibition} on ${exhibition.id} = ${room.exhibitionId}
-					where ${placement.artworkId} = ${artwork.id}
-					and ${exhibition.kind} <> 'personal'
-				)`,
+          select 1 from ${placement}
+          inner join ${room} on ${room.id} = ${placement.roomId}
+          inner join ${exhibition} on ${exhibition.id} = ${room.exhibitionId}
+          where ${placement.artworkId} = ${artwork.id}
+          and ${exhibition.kind} <> 'personal'
+        )`,
       ),
     );
+}
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Make `hang` the room's exact contents, in order. A work that already hangs
+ * there keeps its curated wall, offset and scale, and its note unless a new one
+ * is given. */
+export async function writeHang(
+  tx: Transaction,
+  roomId: string,
+  hang: { artworkId: string; note?: string }[],
+) {
+  await tx.delete(placement).where(
+    and(
+      eq(placement.roomId, roomId),
+      notInArray(
+        placement.artworkId,
+        hang.map((h) => h.artworkId),
+      ),
+    ),
+  );
+  if (hang.length === 0) return;
+  await tx
+    .insert(placement)
+    .values(hang.map((h, position) => ({ ...h, roomId, position })))
+    .onConflictDoUpdate({
+      target: [placement.roomId, placement.artworkId],
+      set: {
+        position: sql`excluded.position`,
+        note: sql`coalesce(excluded.note, ${placement.note})`,
+      },
+    });
+}
+
+/** Hang artworks in a room: `replace` makes the given order the whole room,
+ * `append` adds to what hangs there. Callers may hang their own works, which
+ * auto-publishes them unless the exhibition is personal, or any already
+ * published work; other ids are ignored. */
+async function hangArtworks(
+  userId: string,
+  { roomId, artworkIds }: { roomId: string; artworkIds: string[] },
+  mode: "replace" | "append",
+) {
+  const { exhibition: owner } = await requireOwnRoom(roomId, userId);
+  const visible = await db
+    .select({ id: artwork.id })
+    .from(artwork)
+    .where(and(inArray(artwork.id, artworkIds), visibleToUser(userId)));
+  const visibleIds = new Set(visible.map((a) => a.id));
+  const requested = [...new Set(artworkIds)].filter((id) => visibleIds.has(id));
+
+  const { hung, removed } = await db.transaction(async (tx) => {
+    // Agents hang in parallel; the lock makes their appends serialize.
+    await tx.select({ id: room.id }).from(room).where(eq(room.id, roomId)).for("update");
+    const before = await tx
+      .select({ artworkId: placement.artworkId })
+      .from(placement)
+      .where(eq(placement.roomId, roomId))
+      .orderBy(asc(placement.position));
+    const current = before.map((p) => p.artworkId);
+    const hung = mode === "append" ? [...new Set([...current, ...requested])] : requested;
+    if (hung.length > MAX_ROOM_ARTWORKS) {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: `Room is full (max ${MAX_ROOM_ARTWORKS} artworks); remove some first.`,
+      });
+    }
+    // An artwork hangs in at most one room of an exhibition.
+    await tx.delete(placement).where(
+      and(
+        inArray(placement.artworkId, hung),
+        inArray(
+          placement.roomId,
+          tx
+            .select({ id: room.id })
+            .from(room)
+            .where(and(eq(room.exhibitionId, owner.id), ne(room.id, roomId))),
+        ),
+      ),
+    );
+    await writeHang(
+      tx,
+      roomId,
+      hung.map((artworkId) => ({ artworkId })),
+    );
+    if (owner.kind !== "personal") {
+      await tx
+        .update(artwork)
+        .set({ isPublished: true })
+        .where(and(inArray(artwork.id, requested), eq(artwork.userId, userId)));
+    }
+    if (owner.coverArtworkId && !hung.includes(owner.coverArtworkId)) {
+      const [stillHung] = await tx
+        .select({ id: placement.artworkId })
+        .from(placement)
+        .innerJoin(room, eq(room.id, placement.roomId))
+        .where(and(eq(room.exhibitionId, owner.id), eq(placement.artworkId, owner.coverArtworkId)))
+        .limit(1);
+      if (!stillHung) {
+        await tx
+          .update(exhibition)
+          .set({ coverArtworkId: null })
+          .where(eq(exhibition.id, owner.id));
+      }
+    }
+    return { hung, removed: current.filter((id) => !hung.includes(id)) };
+  });
+  await unpublishOrphanedArtworks(userId, removed);
+  await markEdited(owner.id);
+  return { ok: true, artworkIds: hung };
 }
 
 /** One artwork's curated 3D placement on a wall, plus the owner's note. Each
@@ -402,8 +378,6 @@ const placementDetailSchema = z.object({
     .describe("A private curator note on this hang; never shown to visitors."),
 });
 
-type PlacementDetailInput = z.infer<typeof placementDetailSchema>;
-
 /** Explicit room dimensions (meters). Used as-is by the 3D layout engine in
  * place of its procedural sizing. Shared by createRoom and updateRoom. */
 const roomLayoutSchema = z.object({
@@ -412,21 +386,6 @@ const roomLayoutSchema = z.object({
   height: z.number().positive().max(50).optional(),
 });
 
-/** The Drizzle `set` for a placement patch — only the keys the caller sent. */
-function placementSetValues(detail: PlacementDetailInput) {
-  const set: {
-    wall?: PlacementDetailInput["wall"];
-    wallOffset?: number | null;
-    scale?: number | null;
-    note?: string | null;
-  } = {};
-  if (detail.wall !== undefined) set.wall = detail.wall;
-  if (detail.wallOffset !== undefined) set.wallOffset = detail.wallOffset;
-  if (detail.scale !== undefined) set.scale = detail.scale;
-  if (detail.note !== undefined) set.note = detail.note;
-  return set;
-}
-
 /** The kinds a curator picks from. `personal` is the journal's private
  * collection and is created there, never through this router. */
 const curatedKindSchema = z.enum(
@@ -434,182 +393,6 @@ const curatedKindSchema = z.enum(
     (kind): kind is Exclude<ExhibitionKind, "personal"> => kind !== "personal",
   ),
 );
-
-/** A cover / first-artwork id is only usable publicly if that artwork is
- * itself published and not soft-deleted — otherwise the public-image route
- * 404s and the lobby shows a broken image. Resolve the valid set once and
- * gate both cover and first-artwork fallback selection on it. */
-async function resolveValidCoverIds(
-  placementRows: readonly { artworkId: string }[],
-  exhibitions: readonly { coverArtworkId: string | null }[],
-): Promise<Set<string>> {
-  const coverCandidateIds = [
-    ...placementRows.map((p) => p.artworkId),
-    ...exhibitions.flatMap((e) => (e.coverArtworkId ? [e.coverArtworkId] : [])),
-  ];
-  const validCoverIds = new Set<string>();
-  if (coverCandidateIds.length > 0) {
-    const validRows = await db
-      .select({ id: artwork.id })
-      .from(artwork)
-      .where(
-        and(
-          inArray(artwork.id, [...new Set(coverCandidateIds)]),
-          eq(artwork.isPublished, true),
-          isNull(artwork.deletedAt),
-        ),
-      );
-    for (const row of validRows) validCoverIds.add(row.id);
-  }
-  return validCoverIds;
-}
-
-/** Per-exhibition artwork counts and the fallback first-artwork used as a
- * cover when none is chosen: the first room (by sortOrder) that hangs any valid
- * artwork, then that room's first valid placement. `rooms` must already be
- * sorted. */
-function computeArtworkStats(
-  rooms: readonly { id: string; exhibitionId: string }[],
-  placementRows: readonly { roomId: string; artworkId: string }[],
-  validCoverIds: ReadonlySet<string>,
-) {
-  const roomIdToExhibition = new Map(rooms.map((r) => [r.id, r.exhibitionId]));
-  const countByExhibition = new Map<string, number>();
-  const firstArtworkByRoom = new Map<string, string>();
-  for (const p of placementRows) {
-    const exhibitionId = roomIdToExhibition.get(p.roomId);
-    if (exhibitionId) {
-      countByExhibition.set(exhibitionId, (countByExhibition.get(exhibitionId) ?? 0) + 1);
-    }
-    if (validCoverIds.has(p.artworkId) && !firstArtworkByRoom.has(p.roomId)) {
-      firstArtworkByRoom.set(p.roomId, p.artworkId);
-    }
-  }
-  const firstByExhibition = new Map<string, string>();
-  for (const r of rooms) {
-    if (firstByExhibition.has(r.exhibitionId)) continue;
-    const first = firstArtworkByRoom.get(r.id);
-    if (first) {
-      firstByExhibition.set(r.exhibitionId, first);
-    }
-  }
-  return { countByExhibition, firstByExhibition };
-}
-
-/** Resolve which requested artworks the caller may hang: their own works (any
- * state) plus anyone's already-published works, deduped and kept in request
- * order. Returns that ordered candidate list and the set of the caller's own
- * ids among them — the caller auto-publishes those it actually hangs so the
- * public-image route can serve them. */
-async function resolveHangableArtworks(userId: string, artworkIds: string[]) {
-  const unique = [...new Set(artworkIds)];
-  const allowed =
-    unique.length === 0
-      ? []
-      : await db
-          .select({ id: artwork.id, userId: artwork.userId })
-          .from(artwork)
-          .where(and(inArray(artwork.id, unique), visibleToUser(userId)));
-  const allowedIds = new Set(allowed.map((a) => a.id));
-  const orderedIds = unique.filter((id) => allowedIds.has(id));
-  const ownIds = new Set(allowed.filter((a) => a.userId === userId).map((a) => a.id));
-  return { orderedIds, ownIds };
-}
-
-/** Auto-publish the caller's own works when they are hung somewhere public.
- * A personal collection is viewed by its owner only, so hanging there must not
- * expose the work through the public-image route. */
-function publishesHungArtworks(kind: ExhibitionKind) {
-  return kind !== "personal";
-}
-
-async function loadRoomsWithPlacements(exhibitionIds: string[]) {
-  if (exhibitionIds.length === 0) {
-    return { rooms: [], placements: [] };
-  }
-  const rooms = await db
-    .select()
-    .from(room)
-    .where(inArray(room.exhibitionId, exhibitionIds))
-    .orderBy(asc(room.sortOrder));
-  const placements =
-    rooms.length === 0
-      ? []
-      : await db
-          .select()
-          .from(placement)
-          .where(
-            inArray(
-              placement.roomId,
-              rooms.map((r) => r.id),
-            ),
-          )
-          .orderBy(asc(placement.position));
-  return { rooms, placements };
-}
-
-/** The renderer payload for one exhibition: rooms in order, each with ordered
- * placements joined to renderable artworks + artists. Shared by `bySlug` and
- * the journal's private exhibit view. */
-export async function loadExhibitionRender(
-  e: typeof exhibition.$inferSelect,
-  artistRow: typeof artist.$inferSelect | null,
-  viewerId: string | undefined,
-) {
-  const isOwner = Boolean(viewerId && e.createdBy === viewerId);
-  const { rooms, placements } = await loadRoomsWithPlacements([e.id]);
-  const artworkMap = await loadArtworksWithArtists(
-    placements.map((p) => p.artworkId),
-    e.kind === "personal" && isOwner ? viewerId : undefined,
-  );
-  const placementsByRoom = bucketBy(placements, (p) => p.roomId);
-
-  return {
-    id: e.id,
-    slug: e.slug,
-    kind: e.kind,
-    name: e.name,
-    tagline: e.tagline,
-    description: e.description,
-    theme: e.theme,
-    isPublished: e.isPublished,
-    isOwner,
-    artist: artistRow
-      ? {
-          id: artistRow.id,
-          slug: artistRow.slug,
-          name: artistRow.name,
-          bio: artistRow.bio,
-          birthYear: artistRow.birthYear,
-          deathYear: artistRow.deathYear,
-          nationality: artistRow.nationality,
-        }
-      : null,
-    rooms: rooms.map((r) => ({
-      id: r.id,
-      name: r.name,
-      description: r.description,
-      layout: r.layout,
-      artworks: (placementsByRoom.get(r.id) ?? []).flatMap((p) => {
-        const art = artworkMap.get(p.artworkId);
-        if (!art) return [];
-        return [
-          {
-            ...art,
-            placement: {
-              position: p.position,
-              wall: p.wall,
-              wallOffset: p.wallOffset,
-              scale: p.scale,
-              // A hang note is the owner's; visitors never see it.
-              note: isOwner ? p.note : null,
-            },
-          },
-        ];
-      }),
-    })),
-  };
-}
 
 const exhibitionUpdateSchema = z.object({
   exhibitionId: z.string().min(1),
@@ -622,25 +405,23 @@ const exhibitionUpdateSchema = z.object({
   kind: curatedKindSchema.optional(),
 });
 
-/** Patch an exhibition's editable columns. Shared by the `update` and
- * `publish` mutations so both go through the same ownership, cover-membership
- * and personal-collection guards. */
-async function updateExhibition(userId: string, input: z.infer<typeof exhibitionUpdateSchema>) {
-  const existing = await requireOwnExhibition(input.exhibitionId, userId);
-  // A chosen cover must be hung somewhere in this exhibition.
-  if (input.coverArtworkId) {
-    const member = await db
-      .select({ artworkId: placement.artworkId })
+/** Shared by the `update` and `publish` mutations so both go through the same
+ * ownership, cover-membership and personal-collection guards. */
+async function updateExhibition(
+  userId: string,
+  { exhibitionId, ...patch }: z.infer<typeof exhibitionUpdateSchema>,
+) {
+  const existing = await requireOwnExhibition(exhibitionId, userId);
+  if (patch.coverArtworkId) {
+    const [member] = await db
+      .select({ id: placement.artworkId })
       .from(placement)
       .innerJoin(room, eq(room.id, placement.roomId))
       .where(
-        and(
-          eq(room.exhibitionId, input.exhibitionId),
-          eq(placement.artworkId, input.coverArtworkId),
-        ),
+        and(eq(room.exhibitionId, exhibitionId), eq(placement.artworkId, patch.coverArtworkId)),
       )
       .limit(1);
-    if (!member[0]) {
+    if (!member) {
       throw new TRPCError({
         code: "BAD_REQUEST",
         message: "Cover artwork must be hung in this exhibition",
@@ -649,58 +430,65 @@ async function updateExhibition(userId: string, input: z.infer<typeof exhibition
   }
   // A personal collection may hang the owner's unpublished works, so it
   // can never go public as-is; change its kind first.
-  if (input.isPublished && (input.kind ?? existing.kind) === "personal") {
+  if (patch.isPublished && (patch.kind ?? existing.kind) === "personal") {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "A personal collection cannot be published",
     });
   }
-  const set: Partial<typeof exhibition.$inferInsert> = {};
-  if (input.name !== undefined) set.name = input.name;
-  if (input.tagline !== undefined) set.tagline = input.tagline;
-  if (input.description !== undefined) set.description = input.description;
-  if (input.theme !== undefined) set.theme = input.theme;
-  if (input.coverArtworkId !== undefined) {
-    set.coverArtworkId = input.coverArtworkId;
-  }
-  if (input.isPublished !== undefined) set.isPublished = input.isPublished;
-  if (input.kind !== undefined) set.kind = input.kind;
-  if (Object.keys(set).length === 0) {
-    return existing;
-  }
-  const rows = await db
+  if (!hasValues(patch)) return existing;
+  const [updated] = await db
     .update(exhibition)
-    .set(set)
-    .where(eq(exhibition.id, input.exhibitionId))
+    .set(patch)
+    .where(eq(exhibition.id, exhibitionId))
     .returning();
-  // The share card bakes in name/tagline/theme/cover/publish state, so
-  // any edit here invalidates it — re-derive on next share.
-  await purgeOgCard(input.exhibitionId);
-  return rows[0];
+  // The share card bakes in name, tagline, theme, cover and publish state.
+  await deleteOgCard(mediaStore, exhibitionId);
+  return updated;
+}
+
+/** Create an unpublished exhibition with one "main" room named after it, so a
+ * single-room gallery needs no further setup. */
+export async function createExhibition(
+  userId: string,
+  input: Pick<typeof exhibition.$inferInsert, "name" | "tagline" | "description" | "kind">,
+) {
+  const id = crypto.randomUUID();
+  const roomId = crypto.randomUUID();
+  const slug = await uniqueExhibitionSlug(input.name);
+  await db.transaction(async (tx) => {
+    await tx.insert(exhibition).values({ ...input, id, slug, createdBy: userId });
+    await tx.insert(room).values({ id: roomId, exhibitionId: id, slug: "main", name: input.name });
+  });
+  return { id, slug, roomId };
 }
 
 export const exhibitionsRouter = router({
-  /** Everything the lobby needs: published exhibitions with room counts,
-   * names and a resolved cover. Personal collections never appear. */
+  /** Published exhibitions with room counts, names and a resolved cover.
+   * Personal collections never appear. */
   lobby: publicProcedure.query(async () => {
-    const exhibitions = await db
-      .select()
-      .from(exhibition)
-      .where(and(eq(exhibition.isPublished, true), ne(exhibition.kind, "personal")))
-      .orderBy(asc(exhibition.sortOrder));
-    const { rooms, placements } = await loadRoomsWithPlacements(exhibitions.map((e) => e.id));
-
-    const roomsByExhibition = bucketBy(rooms, (r) => r.exhibitionId);
-    const validCoverIds = await resolveValidCoverIds(placements, exhibitions);
-    const { countByExhibition, firstByExhibition } = computeArtworkStats(
-      rooms,
-      placements,
-      validCoverIds,
-    );
-
+    const exhibitions = await db.query.exhibition.findMany({
+      where: publiclyVisible,
+      orderBy: asc(exhibition.sortOrder),
+      with: {
+        cover: { columns: { isPublished: true, deletedAt: true } },
+        rooms: {
+          columns: { name: true },
+          orderBy: asc(room.sortOrder),
+          with: {
+            placements: {
+              columns: { artworkId: true },
+              orderBy: asc(placement.position),
+              with: { artwork: { columns: { isPublished: true, deletedAt: true } } },
+            },
+          },
+        },
+      },
+    });
     return {
       exhibitions: exhibitions.map((e) => {
-        const eRooms = roomsByExhibition.get(e.id) ?? [];
+        const hung = e.rooms.flatMap((r) => r.placements);
+        const coverArtworkId = e.cover && isLive(e.cover) ? e.coverArtworkId : null;
         return {
           id: e.id,
           slug: e.slug,
@@ -709,17 +497,13 @@ export const exhibitionsRouter = router({
           tagline: e.tagline,
           description: e.description,
           coverImageUrl: coverUrl(
-            {
-              ...e,
-              coverArtworkId:
-                e.coverArtworkId && validCoverIds.has(e.coverArtworkId) ? e.coverArtworkId : null,
-            },
-            firstByExhibition.get(e.id),
+            { ...e, coverArtworkId },
+            hung.find((p) => isLive(p.artwork))?.artworkId,
           ),
           theme: e.theme,
-          roomCount: eRooms.length,
-          roomNames: eRooms.map((r) => r.name),
-          artworkCount: countByExhibition.get(e.id) ?? 0,
+          roomCount: e.rooms.length,
+          roomNames: e.rooms.map((r) => r.name),
+          artworkCount: hung.length,
         };
       }),
     };
@@ -727,67 +511,35 @@ export const exhibitionsRouter = router({
 
   /** Full payload to render an exhibition in 3D. Owners can also preview
    * their own drafts; a personal collection resolves for its owner only. */
-  bySlug: publicProcedure
-    .input(z.object({ slug: z.string().min(1) }))
-    .query(async ({ ctx, input }) => {
-      const viewerId = ctx.session?.user.id;
-      const rows = await db
-        .select()
-        .from(exhibition)
-        .leftJoin(artist, eq(artist.id, exhibition.artistId))
-        .where(
-          and(
-            eq(exhibition.slug, input.slug),
-            viewerId
-              ? or(
-                  and(eq(exhibition.isPublished, true), ne(exhibition.kind, "personal")),
-                  eq(exhibition.createdBy, viewerId),
-                )
-              : and(eq(exhibition.isPublished, true), ne(exhibition.kind, "personal")),
-          ),
-        )
-        .limit(1);
-      const found = rows[0];
-      if (!found) {
-        return null;
-      }
-      return loadExhibitionRender(found.exhibition, found.artist, viewerId);
-    }),
+  bySlug: publicProcedure.input(z.object({ slug: z.string().min(1) })).query(({ ctx, input }) => {
+    const viewerId = ctx.session?.user.id;
+    return loadExhibitionRender(
+      and(
+        eq(exhibition.slug, input.slug),
+        viewerId ? or(publiclyVisible, eq(exhibition.createdBy, viewerId)) : publiclyVisible,
+      ),
+      viewerId,
+    );
+  }),
 
-  /** Minimal published-entity fields for server-rendered social/meta tags on
-   * the public walk routes. Deliberately published-only (no owner preview)
-   * and on its own query key so it never seeds — or is seeded by — the heavy
-   * render payload the page draws from. */
+  /** Published-only fields for the meta tags on the public walk routes, on its
+   * own query key so it never seeds, or is seeded by, the render payload. */
   shareMeta: publicProcedure
     .input(z.object({ slug: z.string().min(1) }))
     .query(async ({ input }) => {
-      const rows = await db
-        .select({
-          id: exhibition.id,
-          name: exhibition.name,
-          tagline: exhibition.tagline,
-          description: exhibition.description,
-        })
-        .from(exhibition)
-        .where(
-          and(
-            eq(exhibition.slug, input.slug),
-            eq(exhibition.isPublished, true),
-            ne(exhibition.kind, "personal"),
-          ),
-        )
-        .limit(1);
-      return rows[0] ?? null;
+      const e = await db.query.exhibition.findFirst({
+        columns: { id: true, name: true, tagline: true, description: true },
+        where: and(eq(exhibition.slug, input.slug), publiclyVisible),
+      });
+      return e ?? null;
     }),
 
-  /** The prose for one inspected artwork, kept out of the whole-exhibition
-   * payload (see {@link toPublicArtwork}) and fetched only when a visitor
-   * opens the inspect panel. Published-only, matching what the renderer
-   * ever hangs, so no private draft text leaks through this public route. */
+  /** The prose for one inspected artwork. Published-only, matching what the
+   * renderer ever hangs, so no private draft text leaks through this route. */
   artworkDetail: publicProcedure
     .input(z.object({ artworkId: z.string().min(1) }))
     .query(async ({ input }) => {
-      const rows = await db
+      const [row] = await db
         .select({
           id: artwork.id,
           description: artwork.description,
@@ -805,23 +557,11 @@ export const exhibitionsRouter = router({
           ),
         )
         .limit(1);
-      const row = rows[0];
-      if (!row) {
-        return null;
-      }
-      return {
-        id: row.id,
-        description: row.description,
-        story: row.story,
-        funFacts: row.funFacts ?? [],
-        artistBio: row.artistBio,
-      };
+      return row ? { ...row, funFacts: row.funFacts ?? [] } : null;
     }),
 
-  /** The signed-in user's own exhibitions (including drafts and personal
-   * collections), each with its ordered rooms and every room's ordered
-   * placements — everything the studio needs to edit without extra round
-   * trips. Most recently edited first. */
+  /** The signed-in user's own exhibitions with their rooms and placements,
+   * most recently edited first. */
   mine: protectedProcedure
     .meta({
       mcp: {
@@ -833,53 +573,27 @@ export const exhibitionsRouter = router({
       },
     })
     .query(async ({ ctx }) => {
-      const userId = ctx.session.user.id;
-      const exhibitions = await db
-        .select()
-        .from(exhibition)
-        .where(eq(exhibition.createdBy, userId))
-        .orderBy(desc(exhibition.updatedAt));
-      const { rooms, placements } = await loadRoomsWithPlacements(exhibitions.map((e) => e.id));
-      const placementsByRoom = bucketBy(placements, (p) => p.roomId);
-      const roomsByExhibition = bucketBy(rooms, (r) => r.exhibitionId);
-
-      return exhibitions.map((e) => {
-        const eRooms = roomsByExhibition.get(e.id) ?? [];
-        const firstArtworkId = eRooms
-          .map((r) => placementsByRoom.get(r.id)?.[0]?.artworkId)
-          .find((id) => id !== undefined);
-        return {
-          id: e.id,
-          slug: e.slug,
-          kind: e.kind,
-          name: e.name,
-          tagline: e.tagline,
-          description: e.description,
-          theme: e.theme,
-          isPublished: e.isPublished,
-          coverArtworkId: e.coverArtworkId,
-          coverImageUrl: coverUrl(e, firstArtworkId),
-          artistId: e.artistId,
-          createdAt: e.createdAt,
-          updatedAt: e.updatedAt,
-          rooms: eRooms.map((r) => ({
-            id: r.id,
-            slug: r.slug,
-            name: r.name,
-            description: r.description,
-            layout: r.layout,
-            sortOrder: r.sortOrder,
-            placements: (placementsByRoom.get(r.id) ?? []).map((p) => ({
-              artworkId: p.artworkId,
-              position: p.position,
-              wall: p.wall,
-              wallOffset: p.wallOffset,
-              scale: p.scale,
-              note: p.note,
-            })),
-          })),
-        };
+      const exhibitions = await db.query.exhibition.findMany({
+        columns: { createdBy: false, sortOrder: false },
+        where: eq(exhibition.createdBy, ctx.session.user.id),
+        orderBy: desc(exhibition.updatedAt),
+        with: {
+          rooms: {
+            columns: { exhibitionId: false, createdAt: false, updatedAt: false },
+            orderBy: asc(room.sortOrder),
+            with: {
+              placements: {
+                columns: { roomId: false, createdAt: false },
+                orderBy: asc(placement.position),
+              },
+            },
+          },
+        },
       });
+      return exhibitions.map((e) => ({
+        ...e,
+        coverImageUrl: coverUrl(e, e.rooms.flatMap((r) => r.placements)[0]?.artworkId),
+      }));
     }),
 
   /** Anonymous visit stats for an exhibition the caller owns. */
@@ -890,8 +604,6 @@ export const exhibitionsRouter = router({
       return loadVisitStats(input.exhibitionId);
     }),
 
-  /** Create a new (unpublished) exhibition owned by the caller, with one room
-   * named after it so a single-room gallery needs no further setup. */
   create: protectedProcedure
     .meta({
       mcp: {
@@ -906,34 +618,10 @@ export const exhibitionsRouter = router({
         name: z.string().min(1).max(120),
         tagline: z.string().max(200).nullable().optional(),
         description: z.string().max(2000).nullable().optional(),
-        kind: curatedKindSchema.optional(),
+        kind: curatedKindSchema.default("custom"),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const slug = await uniqueExhibitionSlug(input.name);
-      const id = crypto.randomUUID();
-      const roomId = crypto.randomUUID();
-      await db.transaction(async (tx) => {
-        await tx.insert(exhibition).values({
-          id,
-          slug,
-          kind: input.kind ?? "custom",
-          name: input.name,
-          tagline: input.tagline ?? null,
-          description: input.description ?? null,
-          createdBy: ctx.session.user.id,
-          isPublished: false,
-        });
-        await tx.insert(room).values({
-          id: roomId,
-          exhibitionId: id,
-          slug: "main",
-          name: input.name,
-          sortOrder: 0,
-        });
-      });
-      return { id, slug, roomId };
-    }),
+    .mutation(({ ctx, input }) => createExhibition(ctx.session.user.id, input)),
 
   update: protectedProcedure
     .meta({
@@ -979,24 +667,23 @@ export const exhibitionsRouter = router({
     })
     .input(z.object({ exhibitionId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      await requireOwnExhibition(input.exhibitionId, ctx.session.user.id);
-      // Rooms + placements cascade; member artworks themselves are kept.
-      const { placements } = await loadRoomsWithPlacements([input.exhibitionId]);
+      const userId = ctx.session.user.id;
+      await requireOwnExhibition(input.exhibitionId, userId);
+      const hung = await db
+        .select({ artworkId: placement.artworkId })
+        .from(placement)
+        .innerJoin(room, eq(room.id, placement.roomId))
+        .where(eq(room.exhibitionId, input.exhibitionId));
       await db.delete(exhibition).where(eq(exhibition.id, input.exhibitionId));
-      await deleteEntityCacheFiles({
-        store: mediaStore,
-        entity: "exhibition",
-        id: input.exhibitionId,
-      });
+      await deleteExhibitionCacheFiles(mediaStore, input.exhibitionId);
       // Placements cascade-deleted with the rooms may now hang nowhere.
       await unpublishOrphanedArtworks(
-        ctx.session.user.id,
-        placements.map((p) => p.artworkId),
+        userId,
+        hung.map((p) => p.artworkId),
       );
       return { ok: true };
     }),
 
-  /** Add a room to an exhibition, appended after the existing rooms. */
   createRoom: protectedProcedure
     .meta({
       mcp: {
@@ -1015,39 +702,33 @@ export const exhibitionsRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await requireOwnExhibition(input.exhibitionId, ctx.session.user.id);
-      const slug = await uniqueRoomSlug(input.exhibitionId, input.name);
-      // Lock the exhibition row for the read-then-insert so two concurrent
-      // createRoom calls can't both read the same max(sortOrder) and insert
-      // rooms that collide on sortOrder (there's no unique constraint on it).
-      const rows = await db.transaction(async (tx) => {
+      const { exhibitionId } = input;
+      await requireOwnExhibition(exhibitionId, ctx.session.user.id);
+      const inExhibition = eq(room.exhibitionId, exhibitionId);
+      const slug = await uniqueSlug(
+        slugify(input.name) || "exhibition",
+        async (candidate) =>
+          (await db.$count(room, and(inExhibition, eq(room.slug, candidate)))) > 0,
+      );
+      const [created] = await db.transaction(async (tx) => {
+        // Agents add rooms in parallel; the lock keeps their sort orders distinct.
         await tx
           .select({ id: exhibition.id })
           .from(exhibition)
-          .where(eq(exhibition.id, input.exhibitionId))
+          .where(eq(exhibition.id, exhibitionId))
           .for("update");
-        const existing = await tx
-          .select({ sortOrder: room.sortOrder })
-          .from(room)
-          .where(eq(room.exhibitionId, input.exhibitionId));
-        const nextSort = existing.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1;
         return tx
           .insert(room)
           .values({
+            ...input,
             id: crypto.randomUUID(),
-            exhibitionId: input.exhibitionId,
             slug,
-            name: input.name,
-            description: input.description ?? null,
-            layout: input.layout ?? null,
-            sortOrder: nextSort,
+            sortOrder: sql`(select coalesce(max(${room.sortOrder}) + 1, 0) from ${room} where ${inExhibition})`,
           })
           .returning();
       });
-      await touchExhibition(input.exhibitionId);
-      // A new room bumps the room count baked into the share card.
-      await purgeOgCard(input.exhibitionId);
-      return rows[0];
+      await markEdited(exhibitionId);
+      return created;
     }),
 
   updateRoom: protectedProcedure
@@ -1068,21 +749,12 @@ export const exhibitionsRouter = router({
         layout: roomLayoutSchema.nullable().optional(),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const { room: existing, exhibition: owner } = await requireOwnRoom(
-        input.roomId,
-        ctx.session.user.id,
-      );
-      const set: Partial<typeof room.$inferInsert> = {};
-      if (input.name !== undefined) set.name = input.name;
-      if (input.description !== undefined) set.description = input.description;
-      if (input.layout !== undefined) set.layout = input.layout;
-      if (Object.keys(set).length === 0) {
-        return existing;
-      }
-      const rows = await db.update(room).set(set).where(eq(room.id, input.roomId)).returning();
-      await touchExhibition(owner.id);
-      return rows[0];
+    .mutation(async ({ ctx, input: { roomId, ...patch } }) => {
+      const { exhibition: owner, ...existing } = await requireOwnRoom(roomId, ctx.session.user.id);
+      if (!hasValues(patch)) return existing;
+      const [updated] = await db.update(room).set(patch).where(eq(room.id, roomId)).returning();
+      await markEdited(owner.id);
+      return updated;
     }),
 
   deleteRoom: protectedProcedure
@@ -1098,29 +770,22 @@ export const exhibitionsRouter = router({
     })
     .input(z.object({ roomId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      const { exhibition: owner } = await requireOwnRoom(input.roomId, ctx.session.user.id);
-      // Placements in the room cascade; the artworks themselves are kept.
-      const roomPlacements = await db
+      const userId = ctx.session.user.id;
+      const { exhibition: owner } = await requireOwnRoom(input.roomId, userId);
+      const hung = await db
         .select({ artworkId: placement.artworkId })
         .from(placement)
         .where(eq(placement.roomId, input.roomId));
       await db.delete(room).where(eq(room.id, input.roomId));
-      await touchExhibition(owner.id);
-      // Room and placement counts and the cover fallback all shifted — drop
-      // the stale card.
-      await purgeOgCard(owner.id);
+      await markEdited(owner.id);
       // Placements cascade-deleted with the room may now hang nowhere.
       await unpublishOrphanedArtworks(
-        ctx.session.user.id,
-        roomPlacements.map((p) => p.artworkId),
+        userId,
+        hung.map((p) => p.artworkId),
       );
       return { ok: true };
     }),
 
-  /** Reorder an exhibition's rooms to match the given id order. Ids not
-   * belonging to it are ignored; any owned room the caller omits keeps its
-   * relative order *after* the listed ones, so sortOrder always stays a
-   * contiguous 0..n-1 (a partial list can never leave two rooms colliding). */
   reorderRooms: protectedProcedure
     .meta({
       mcp: {
@@ -1145,30 +810,17 @@ export const exhibitionsRouter = router({
         .where(eq(room.exhibitionId, input.exhibitionId))
         .orderBy(asc(room.sortOrder));
       const ownedIds = owned.map((r) => r.id);
-      const requested = input.roomIds.filter((id) => ownedIds.includes(id));
-      const requestedSet = new Set(requested);
-      const ordered = [...requested, ...ownedIds.filter((id) => !requestedSet.has(id))];
-      if (ordered.length > 0) {
-        // Single CASE update over all owned rooms instead of one round trip
-        // per room. `ordered` covers every owned room, so the else branch is
-        // never reached.
-        const cases = sql.join(
-          ordered.map((id, index) => sql`when ${room.id} = ${id} then ${index}`),
-          sql` `,
-        );
-        await db
-          .update(room)
-          .set({ sortOrder: sql`case ${cases} else ${room.sortOrder} end` })
-          .where(and(eq(room.exhibitionId, input.exhibitionId), inArray(room.id, ordered)));
-      }
-      await touchExhibition(input.exhibitionId);
+      const ordered = [
+        ...new Set([...input.roomIds.filter((id) => ownedIds.includes(id)), ...ownedIds]),
+      ];
+      await db
+        .update(room)
+        .set({ sortOrder: sql`array_position(${sql.param(ordered)}::text[], ${room.id}) - 1` })
+        .where(eq(room.exhibitionId, input.exhibitionId));
+      await markEdited(input.exhibitionId);
       return { ok: true, roomIds: ordered };
     }),
 
-  /** Replace a room's artworks with the given ordered list — the single sync
-   * point the studio calls after any add/remove/reorder within a room.
-   * Callers may hang their own artworks (auto-published so the public image
-   * route can serve them) or any already-published artwork. */
   setRoomArtworks: protectedProcedure
     .meta({
       mcp: {
@@ -1182,98 +834,11 @@ export const exhibitionsRouter = router({
     .input(
       z.object({
         roomId: z.string().min(1),
-        artworkIds: z.array(z.string().min(1)).max(200),
+        artworkIds: z.array(z.string().min(1)).max(MAX_ROOM_ARTWORKS),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const { exhibition: owner } = await requireOwnRoom(input.roomId, userId);
+    .mutation(({ ctx, input }) => hangArtworks(ctx.session.user.id, input, "replace")),
 
-      const priorMembers = await db
-        .select({ artworkId: placement.artworkId })
-        .from(placement)
-        .where(eq(placement.roomId, input.roomId));
-
-      const { orderedIds: ordered, ownIds } = await resolveHangableArtworks(
-        userId,
-        input.artworkIds,
-      );
-      if (ownIds.size > 0 && publishesHungArtworks(owner.kind)) {
-        await db
-          .update(artwork)
-          .set({ isPublished: true })
-          .where(and(inArray(artwork.id, [...ownIds]), eq(artwork.userId, userId)));
-      }
-
-      await db.delete(placement).where(eq(placement.roomId, input.roomId));
-      if (ordered.length > 0) {
-        // An artwork hangs in at most one room of an exhibition — pull
-        // anything being hung here out of the other rooms first, so the
-        // invariant the studio enforces in the UI also holds for the MCP /
-        // API path (and the lobby's per-placement count stays honest).
-        const siblingRooms = await db
-          .select({ id: room.id })
-          .from(room)
-          .where(and(eq(room.exhibitionId, owner.id), ne(room.id, input.roomId)));
-        const siblingRoomIds = siblingRooms.map((r) => r.id);
-        if (siblingRoomIds.length > 0) {
-          await db
-            .delete(placement)
-            .where(
-              and(inArray(placement.roomId, siblingRoomIds), inArray(placement.artworkId, ordered)),
-            );
-        }
-        await db.insert(placement).values(
-          ordered.map((artworkId, position) => ({
-            roomId: input.roomId,
-            artworkId,
-            position,
-          })),
-        );
-      }
-
-      // Drop the cover only if the artwork is no longer hung in any room
-      // (it may still hang in a different room than this one).
-      let clearCover = false;
-      if (owner.coverArtworkId && !ordered.includes(owner.coverArtworkId)) {
-        const stillHung = await db
-          .select({ artworkId: placement.artworkId })
-          .from(placement)
-          .innerJoin(room, eq(room.id, placement.roomId))
-          .where(
-            and(eq(room.exhibitionId, owner.id), eq(placement.artworkId, owner.coverArtworkId)),
-          )
-          .limit(1);
-        clearCover = !stillHung[0];
-      }
-      await db
-        .update(exhibition)
-        .set({
-          updatedAt: new Date(),
-          ...(clearCover ? { coverArtworkId: null } : {}),
-        })
-        .where(eq(exhibition.id, owner.id));
-
-      // Unpublish any own artwork removed from this room that now hangs
-      // nowhere public (it may still hang in another room/exhibition, in
-      // which case the reconciliation leaves it published).
-      const orderedSet = new Set(ordered);
-      await unpublishOrphanedArtworks(
-        userId,
-        priorMembers.map((m) => m.artworkId).filter((id) => !orderedSet.has(id)),
-      );
-
-      // Placement count and the cover fallback both changed — drop the stale card.
-      await purgeOgCard(owner.id);
-
-      return { ok: true, artworkIds: ordered };
-    }),
-
-  /** Append artworks to a room without disturbing the existing order, in one
-   * transaction (concurrent appends can't clobber each other). Preserves the
-   * one-room-per-exhibition invariant by pulling each added work out of the
-   * other rooms first, and reports the cap clearly instead of failing an
-   * inner Zod max. */
   appendRoomArtworks: protectedProcedure
     .meta({
       mcp: {
@@ -1286,87 +851,13 @@ export const exhibitionsRouter = router({
     .input(
       z.object({
         roomId: z.string().min(1),
-        artworkIds: z.array(z.string().min(1)).min(1).max(200),
+        artworkIds: z.array(z.string().min(1)).min(1).max(MAX_ROOM_ARTWORKS),
       }),
     )
-    .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const { exhibition: owner } = await requireOwnRoom(input.roomId, userId);
+    .mutation(({ ctx, input }) => hangArtworks(ctx.session.user.id, input, "append")),
 
-      const { orderedIds: candidate, ownIds } = await resolveHangableArtworks(
-        userId,
-        input.artworkIds,
-      );
-
-      const artworkIds = await db.transaction(async (tx) => {
-        // Lock the room so concurrent appends serialize on distinct trailing
-        // positions.
-        await tx.select({ id: room.id }).from(room).where(eq(room.id, input.roomId)).for("update");
-        const existing = await tx
-          .select({
-            artworkId: placement.artworkId,
-            position: placement.position,
-          })
-          .from(placement)
-          .where(eq(placement.roomId, input.roomId))
-          .orderBy(asc(placement.position));
-        const existingIds = new Set(existing.map((e) => e.artworkId));
-        const toAdd = candidate.filter((id) => !existingIds.has(id));
-        if (existing.length + toAdd.length > 200) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: "Room is full (max 200 artworks); remove some first.",
-          });
-        }
-        if (toAdd.length > 0) {
-          // One room per exhibition: detach the added works from any sibling.
-          const siblingRooms = await tx
-            .select({ id: room.id })
-            .from(room)
-            .where(and(eq(room.exhibitionId, owner.id), ne(room.id, input.roomId)));
-          const siblingRoomIds = siblingRooms.map((r) => r.id);
-          if (siblingRoomIds.length > 0) {
-            await tx
-              .delete(placement)
-              .where(
-                and(inArray(placement.roomId, siblingRoomIds), inArray(placement.artworkId, toAdd)),
-              );
-          }
-          let nextPos = existing.reduce((max, e) => Math.max(max, e.position), -1) + 1;
-          await tx.insert(placement).values(
-            toAdd.map((artworkId) => ({
-              roomId: input.roomId,
-              artworkId,
-              position: nextPos++,
-            })),
-          );
-          const ownToPublish = publishesHungArtworks(owner.kind)
-            ? toAdd.filter((id) => ownIds.has(id))
-            : [];
-          if (ownToPublish.length > 0) {
-            await tx
-              .update(artwork)
-              .set({ isPublished: true })
-              .where(and(inArray(artwork.id, ownToPublish), eq(artwork.userId, userId)));
-          }
-        }
-        await tx
-          .update(exhibition)
-          .set({ updatedAt: new Date() })
-          .where(eq(exhibition.id, owner.id));
-        return [...existing.map((e) => e.artworkId), ...toAdd];
-      });
-
-      // Placement count and the cover fallback both changed — drop the stale card.
-      await purgeOgCard(owner.id);
-
-      return { ok: true, artworkIds };
-    }),
-
-  /** Curate the 3D hang of a room's artworks: set each one's wall,
-   * normalized along-wall offset, display scale and note. Only artworks
-   * already hung in the room are touched; unknown ids are ignored. Each field
-   * is a partial patch (absent leaves, null clears to auto-layout). */
+  /** Ids that don't hang in the room are ignored; the result names the works
+   * that were patched. */
   setRoomPlacements: protectedProcedure
     .meta({
       mcp: {
@@ -1380,44 +871,26 @@ export const exhibitionsRouter = router({
     .input(
       z.object({
         roomId: z.string().min(1),
-        placements: z.array(placementDetailSchema).min(1).max(200),
+        placements: z.array(placementDetailSchema).min(1).max(MAX_ROOM_ARTWORKS),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const { exhibition: owner } = await requireOwnRoom(input.roomId, ctx.session.user.id);
-      const hung = await db
-        .select({ artworkId: placement.artworkId })
-        .from(placement)
-        .where(eq(placement.roomId, input.roomId));
-      const hungIds = new Set(hung.map((p) => p.artworkId));
-
-      // One patch per artwork, issued concurrently rather than awaited in
-      // series; each targets a distinct row, so there's no contention.
-      const updates = input.placements
-        .filter((detail) => hungIds.has(detail.artworkId))
-        .map((detail) => ({ detail, set: placementSetValues(detail) }))
-        .filter(({ set }) => Object.keys(set).length > 0);
-      await Promise.all(
-        updates.map(({ detail, set }) =>
-          db
-            .update(placement)
-            .set(set)
-            .where(
-              and(eq(placement.roomId, input.roomId), eq(placement.artworkId, detail.artworkId)),
-            ),
+      const patched = await Promise.all(
+        input.placements.map(async ({ artworkId, ...patch }) =>
+          hasValues(patch)
+            ? db
+                .update(placement)
+                .set(patch)
+                .where(and(eq(placement.roomId, input.roomId), eq(placement.artworkId, artworkId)))
+                .returning({ artworkId: placement.artworkId })
+            : [],
         ),
       );
-      await touchExhibition(owner.id);
-
-      return {
-        ok: true,
-        artworkIds: updates.map(({ detail }) => detail.artworkId),
-      };
+      await markEdited(owner.id);
+      return { ok: true, artworkIds: patched.flat().map((p) => p.artworkId) };
     }),
 
-  /** Read-only pre-publish check: surfaces hung works that won't render,
-   * content gaps (missing story / dimensions / artist), any over-packed
-   * curated wall and — for multi-room exhibitions — empty rooms. Owner-only. */
   lint: protectedProcedure
     .meta({
       mcp: {
@@ -1430,25 +903,20 @@ export const exhibitionsRouter = router({
     })
     .input(z.object({ exhibitionId: z.string().min(1) }))
     .query(async ({ ctx, input }) => {
-      const owner = await requireOwnExhibition(input.exhibitionId, ctx.session.user.id);
-      const { rooms, placements } = await loadRoomsWithPlacements([owner.id]);
-      const artMap = await loadLintArtworks(placements.map((p) => p.artworkId));
-      const placementsByRoom = bucketBy(placements, (p) => p.roomId);
-      return runLint({
-        kind: rooms.length === 1 ? "gallery" : "museum",
-        name: owner.name,
-        rooms: rooms.map((r) => ({
-          id: r.id,
-          name: r.name,
-          layout: r.layout,
-          members: (placementsByRoom.get(r.id) ?? []).map((p) => ({
-            artworkId: p.artworkId,
-            artwork: artMap.get(p.artworkId) ?? null,
-            wall: p.wall,
-            wallOffset: p.wallOffset,
-            scale: p.scale,
-          })),
-        })),
+      await requireOwnExhibition(input.exhibitionId, ctx.session.user.id);
+      const rooms = await db.query.room.findMany({
+        columns: { id: true, name: true, layout: true },
+        where: eq(room.exhibitionId, input.exhibitionId),
+        orderBy: asc(room.sortOrder),
+        with: {
+          placements: {
+            columns: { wall: true, wallOffset: true, scale: true },
+            orderBy: asc(placement.position),
+            // Unfiltered: the linter reports hung works the renderer would drop.
+            with: { artwork: { with: { primaryAsset: true } } },
+          },
+        },
       });
+      return runLint(rooms);
     }),
 });

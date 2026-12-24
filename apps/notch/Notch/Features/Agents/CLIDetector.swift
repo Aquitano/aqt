@@ -1,10 +1,7 @@
 import Foundation
 import NotchCore
 
-/// Best-effort detection of which agent CLIs are installed, so the Agents tab
-/// only offers Enable for tools you actually have. Checks common binary
-/// locations and the agent's config/state directory (a GUI app's PATH is too
-/// sparse to rely on `which`).
+/// A GUI app's PATH is too sparse for `which`, so this checks common binary locations and config directories.
 struct CLIDetector {
     func isInstalled(_ kind: AgentKind) -> Bool {
         switch kind {

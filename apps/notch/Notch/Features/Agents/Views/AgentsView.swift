@@ -1,15 +1,9 @@
 import NotchCore
 import SwiftUI
 
-/// The Agents tab: live sessions (tap to jump to the terminal) plus Claude usage
-/// limits. Sessions quiet for a while collapse to one-line rows under an "idle"
-/// rule, and the scroll edges fade so overflow reads as scrollable instead of
-/// clipped. Per-agent enable/install lives in the Settings window, so this view
-/// stays focused on what's actually running.
 struct AgentsView: View {
     @Environment(AgentManager.self) private var agents
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedPermissionId: String?
     @State private var scrollEdges = ScrollEdges()
 
     /// Quiet this long (and not waiting on the user) collapses a session.
@@ -33,13 +27,10 @@ struct AgentsView: View {
                 if let usage = agents.usage {
                     usagePanel(usage)
                 }
-                if let pending = selectedPermission {
-                    permissionCard(pending)
-                }
                 ForEach(rows.active) { row in
                     AgentRowView(
                         session: row.session,
-                        onJump: { jump(row.session) },
+                        onJump: { agents.jumpToTerminal(row.session) },
                         onQuit: { agents.terminate(row.session) }
                     )
                     .padding(.leading, CGFloat(row.depth) * 22)
@@ -53,7 +44,7 @@ struct AgentsView: View {
                         AgentRowView(
                             session: session,
                             collapsed: true,
-                            onJump: { jump(session) },
+                            onJump: { agents.jumpToTerminal(session) },
                             onQuit: { agents.terminate(session) }
                         )
                     }
@@ -81,22 +72,8 @@ struct AgentsView: View {
         .mask(edgeFadeMask)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { agents.refresh() }
-        .onAppear { selectBestPermissionIfNeeded() }
-        .onChange(of: permissionIds) { _, _ in selectBestPermissionIfNeeded() }
     }
 
-    private func jump(_ session: AgentSession) {
-        if let requestId = session.permissionRequestId,
-           agents.permissionRequests[requestId] != nil
-        {
-            selectedPermissionId = requestId
-        } else {
-            agents.jumpToTerminal(session)
-        }
-    }
-
-    /// Soft fades where content continues past the visible edge — the standard
-    /// "there's more, scroll" affordance without a scrollbar.
     private var edgeFadeMask: some View {
         VStack(spacing: 0) {
             LinearGradient(
@@ -130,48 +107,6 @@ struct AgentsView: View {
         Rectangle().fill(.white.opacity(0.12)).frame(height: 1)
     }
 
-    private var permissionIds: [String] {
-        agents.permissionRequests.keys.sorted()
-    }
-
-    private var selectedPermission: PendingAgentPermission? {
-        selectedPermissionId.flatMap { agents.permissionRequests[$0] }
-    }
-
-    private func selectBestPermissionIfNeeded() {
-        if let selectedPermissionId, agents.permissionRequests[selectedPermissionId] != nil {
-            return
-        }
-        selectedPermissionId = agents.permissionRequests.values.sorted(by: permissionOrder).first?.id
-    }
-
-    private func permissionOrder(_ lhs: PendingAgentPermission, _ rhs: PendingAgentPermission) -> Bool {
-        let lhsUrgent = lhs.risk.level == .high || lhs.risk.level == .unknown
-        let rhsUrgent = rhs.risk.level == .high || rhs.risk.level == .unknown
-        if lhsUrgent != rhsUrgent {
-            return lhsUrgent
-        }
-        return lhs.receivedAt < rhs.receivedAt
-    }
-
-    private func permissionCard(_ pending: PendingAgentPermission) -> some View {
-        let session = agents.sessions.first { $0.id == pending.sessionId }
-        return AgentPermissionCard(
-            pending: pending,
-            session: session,
-            onApprove: { agents.respondToPermission(requestId: pending.id, decision: .allow) },
-            onDeny: { agents.respondToPermission(requestId: pending.id, decision: .deny) },
-            onJump: {
-                if let session {
-                    agents.jumpToTerminal(session)
-                } else {
-                    agents.jumpToTerminal(pending)
-                }
-            },
-            onCopy: { agents.copyPermissionSummary(pending, session: session) }
-        )
-    }
-
     private struct Row: Identifiable {
         let session: AgentSession
         let depth: Int
@@ -185,12 +120,8 @@ struct AgentsView: View {
         var collapsed: [AgentSession] = []
     }
 
-    /// The session forest flattened depth-first, so a sub-agent that spawns its own
-    /// sub-session (a grandchild, which OpenCode supports) still renders — indented
-    /// by depth — instead of vanishing between the top-level and direct-child passes.
-    /// A root whose whole subtree has been quiet past the idle threshold moves to
-    /// `collapsed` (one-line rows after the active cards); its stale sub-agent rows
-    /// are folded into it.
+    /// Flattened depth first, so a grandchild session still renders. A root whose whole subtree is quiet moves to
+    /// `collapsed` together with its children.
     private var sessionRows: Rows {
         let sessions = agents.sessions
         let ids = Set(sessions.map(\.id))
@@ -207,7 +138,6 @@ struct AgentsView: View {
         func isLongIdle(_ session: AgentSession) -> Bool {
             !session.status.isBusy
                 && session.status != .needsAttention
-                && session.permissionRequestId == nil
                 && Date().timeIntervalSince(session.lastActivity) > Self.idleCollapseAfter
         }
 
@@ -238,8 +168,6 @@ struct AgentsView: View {
         }
         return rows
     }
-
-    // MARK: - Usage limits
 
     private func usagePanel(_ usage: AgentUsage) -> some View {
         VStack(spacing: 9) {

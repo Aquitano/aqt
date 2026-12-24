@@ -1,10 +1,6 @@
-import NotchCore
 import SwiftUI
 
-/// A small retro pixel "spinner": a 3×3 grid whose perimeter lights a moving
-/// two-cell comet while an agent works. Animation is scoped to a `TimelineView`
-/// that only ticks while this view is mounted (the compact pill is ordered out
-/// when hidden) and only while `active`, so idle stays a zero render loop.
+/// The `TimelineView` only ticks while this is mounted and `active`.
 struct PixelWorkingIndicator: View {
     var active: Bool
     var tint: Color = .green

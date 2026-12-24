@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 
-import { useHotkeys } from "@/hooks/use-hotkeys";
+import { useHotkey } from "@/hooks/use-hotkey";
 
 import { ImportDialog, type ImportTarget } from "./import-dialog";
 
@@ -29,11 +29,10 @@ export function ImportProvider({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<ImportTarget | null>(null);
 
   const openImport = useCallback(() => setOpen(true), []);
-  const setImportTarget = useCallback((next: ImportTarget | null) => setTarget(next), []);
 
-  useHotkeys([{ combo: "i", handler: () => setOpen(true) }]);
+  useHotkey("i", openImport);
 
-  const value = useMemo(() => ({ openImport, setImportTarget }), [openImport, setImportTarget]);
+  const value = useMemo(() => ({ openImport, setImportTarget: setTarget }), [openImport]);
 
   return (
     <ImportContext.Provider value={value}>

@@ -1,40 +1,17 @@
 package generic
 
 import (
-	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/importer/importtest"
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
-	"github.com/aquitano/aqt/apps/bank/internal/library"
 )
 
-type collect struct {
-	messages []ingest.Message
-	issues   []ingest.Issue
-}
-
-func (c *collect) Message(m ingest.Message) error {
-	c.messages = append(c.messages, m)
-	return nil
-}
-func (c *collect) Library(library.ImportBatch) error { return nil }
-func (c *collect) Pages(ingest.Pages) error          { return nil }
-func (c *collect) Issue(i ingest.Issue)              { c.issues = append(c.issues, i) }
-
-func parse(t *testing.T, input string) (*collect, error) {
+func parse(t *testing.T, input string) (*importtest.Recorder, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "input")
-	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out := &collect{}
-	err := Source{}.Parse(context.Background(), ingest.Raw{Name: "input.json", Path: path}, Options{Source: "notes"}, out)
-	return out, err
+	return importtest.Parse(Source{}, importtest.Write(t, t.TempDir(), "input.json", input), Options{Source: "notes"})
 }
 
 func TestParseArrayAndNDJSON(t *testing.T) {
@@ -45,8 +22,8 @@ func TestParseArrayAndNDJSON(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(out.messages) != 2 || out.messages[0].Body != "one" || out.messages[1].Body != "two" {
-			t.Fatalf("messages = %+v", out.messages)
+		if len(out.Messages) != 2 || out.Messages[0].Body != "one" || out.Messages[1].Body != "two" {
+			t.Fatalf("messages = %+v", out.Messages)
 		}
 	}
 }
@@ -77,10 +54,10 @@ func TestZonelessSentAtIDsIgnoreMachineZone(t *testing.T) {
 	for _, zone := range []*time.Location{time.FixedZone("east", 9*3600), time.FixedZone("west", -7*3600)} {
 		time.Local = zone
 		out, err := parse(t, input)
-		if err != nil || len(out.messages) != 3 {
-			t.Fatalf("%s: %d messages, %v", zone, len(out.messages), err)
+		if err != nil || len(out.Messages) != 3 {
+			t.Fatalf("%s: %d messages, %v", zone, len(out.Messages), err)
 		}
-		runs = append(runs, out.messages)
+		runs = append(runs, out.Messages)
 	}
 	for i := range runs[0] {
 		a, b := runs[0][i], runs[1][i]
@@ -149,8 +126,8 @@ func TestParseRejectsTrailingData(t *testing.T) {
 			t.Errorf("%q: %v", input, err)
 			continue
 		}
-		if len(out.messages) != want {
-			t.Errorf("%q: got %d messages, want %d", input, len(out.messages), want)
+		if len(out.Messages) != want {
+			t.Errorf("%q: got %d messages, want %d", input, len(out.Messages), want)
 		}
 	}
 }
@@ -165,36 +142,24 @@ func TestInvalidEntriesAreRejected(t *testing.T) {
 		`{"body":"x","attachments":[{"data":"UERG"}]}`,
 		`{"body":"x","attachments":[{"filename":"a.pdf","data":"not base64!"}]}`,
 	}
-	input, err := json.Marshal(rawValues(entries))
+	out, err := parse(t, strings.Join(entries, "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := parse(t, string(input))
-	if err != nil {
-		t.Fatal(err)
+	if len(out.Messages) != 1 || out.Messages[0].Source != "notes" || out.Messages[0].Locator != "entry 0" {
+		t.Fatalf("messages = %+v", out.Messages)
 	}
-	if len(out.messages) != 1 || out.messages[0].Source != "notes" || out.messages[0].Locator != "entry 0" {
-		t.Fatalf("messages = %+v", out.messages)
+	if len(out.Issues) != len(entries)-1 {
+		t.Fatalf("issues = %+v", out.Issues)
 	}
-	if len(out.issues) != len(entries)-1 {
-		t.Fatalf("issues = %+v", out.issues)
-	}
-	for _, issue := range out.issues {
+	for _, issue := range out.Issues {
 		if issue.Kind != ingest.Rejected {
 			t.Errorf("issue %+v is not rejected", issue)
 		}
 	}
-	if !strings.HasPrefix(out.issues[0].Detail, "entry 1:") {
-		t.Errorf("first issue does not name its entry: %q", out.issues[0].Detail)
+	if !strings.HasPrefix(out.Issues[0].Detail, "entry 1:") {
+		t.Errorf("first issue does not name its entry: %q", out.Issues[0].Detail)
 	}
-}
-
-func rawValues(values []string) []json.RawMessage {
-	out := make([]json.RawMessage, len(values))
-	for i, v := range values {
-		out[i] = json.RawMessage(v)
-	}
-	return out
 }
 
 func TestOptionsNormalize(t *testing.T) {

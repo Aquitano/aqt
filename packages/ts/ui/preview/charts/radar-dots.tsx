@@ -17,8 +17,6 @@ import {
 import { TrendingUp } from "lucide-react";
 import { PolarAngleAxis, PolarGrid, Radar, RadarChart } from "recharts";
 
-export const description = "A radar chart with dots";
-
 const chartData = [
   { month: "January", desktop: 186 },
   { month: "February", desktop: 305 },

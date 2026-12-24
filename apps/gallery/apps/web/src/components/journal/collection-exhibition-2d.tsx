@@ -10,22 +10,21 @@ import {
 import { cn } from "@aqt/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, Expand, Footprints, Grid2X2, List, X } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import type { ReactNode } from "react";
 
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
+import { EmptyNote } from "@/components/gallery/empty-note";
+import { PillLink, PillNav } from "@/components/gallery/pill-nav";
 import type { ExhibitionPayload } from "@/components/museum/types";
 
 export type ExhibitionLayout = "masonry" | "list";
 
-type CollectionArtwork = ExhibitionPayload["rooms"][number]["artworks"][number];
+const LAYOUTS = [
+  { id: "masonry", label: "Masonry", icon: Grid2X2 },
+  { id: "list", label: "List", icon: List },
+] as const;
 
-type CollectionExhibition2DProps = {
-  collection: ExhibitionPayload;
-  layout: ExhibitionLayout;
-  selectedArtworkId?: string;
-  onSelectArtwork: (artworkId: string) => void;
-  onCloseArtwork: () => void;
-};
+type CollectionArtwork = ExhibitionPayload["rooms"][number]["artworks"][number];
 
 function artworkRatio(artwork: CollectionArtwork) {
   return artwork.imageWidth && artwork.imageHeight
@@ -79,31 +78,44 @@ function ArtworkImage({
   );
 }
 
-function MasonryArtwork({
-  artwork,
-  index,
-  total,
-  onSelect,
-}: {
+type ArtworkCardProps = {
   artwork: CollectionArtwork;
   index: number;
   total: number;
   onSelect: () => void;
-}) {
+};
+
+/** The image that opens the inspector, plus whatever belongs to its click area. */
+function InspectButton({
+  artwork,
+  index,
+  total,
+  onSelect,
+  children,
+}: ArtworkCardProps & { children?: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-label={`Inspect ${artwork.title}, work ${index + 1} of ${total}`}
+      className="group block w-full text-left outline-none"
+    >
+      <div className="relative overflow-hidden rounded-lg transition-opacity duration-200 group-focus-visible:opacity-90 motion-reduce:transition-none">
+        <ArtworkImage artwork={artwork} index={index} />
+        <span className="absolute right-3 bottom-3 grid size-8 translate-y-1 place-items-center rounded-full bg-background/90 text-foreground opacity-0 backdrop-blur transition-[opacity,transform] duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 motion-reduce:transition-none">
+          <Expand className="size-3.5" aria-hidden="true" />
+        </span>
+      </div>
+      {children}
+    </button>
+  );
+}
+
+function MasonryArtwork(props: ArtworkCardProps) {
+  const { artwork, index } = props;
   return (
     <article className="mb-10 break-inside-avoid [contain-intrinsic-size:auto_32rem] [content-visibility:auto]">
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-label={`Inspect ${artwork.title}, work ${index + 1} of ${total}`}
-        className="group block w-full text-left outline-none"
-      >
-        <div className="relative overflow-hidden rounded-lg transition-opacity duration-200 group-focus-visible:opacity-90 motion-reduce:transition-none">
-          <ArtworkImage artwork={artwork} index={index} />
-          <span className="absolute right-3 bottom-3 grid size-8 translate-y-1 place-items-center rounded-full bg-background/90 text-foreground opacity-0 backdrop-blur transition-[opacity,transform] duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 motion-reduce:transition-none">
-            <Expand className="size-3.5" aria-hidden="true" />
-          </span>
-        </div>
+      <InspectButton {...props}>
         <div className="mt-3 grid grid-cols-[2rem_1fr] gap-2">
           <span className="pt-0.5 text-xs font-medium text-muted-foreground tabular-nums">
             {String(index + 1).padStart(2, "0")}
@@ -112,115 +124,76 @@ function MasonryArtwork({
             <h2 className="text-base leading-tight font-medium text-balance break-words">
               {artwork.title}
             </h2>
-            {artworkByline(artwork) ? (
-              <p className="mt-1 text-sm text-muted-foreground">{artworkByline(artwork)}</p>
-            ) : null}
+            <p className="mt-1 text-sm text-muted-foreground">{artworkByline(artwork)}</p>
           </div>
         </div>
-      </button>
-      {artwork.placement.note ? (
-        <p className="mt-3 ml-10 text-sm leading-6 break-words text-muted-foreground">
-          {artwork.placement.note}
-        </p>
-      ) : null}
+      </InspectButton>
+      <p className="mt-3 ml-10 text-sm leading-6 break-words text-muted-foreground empty:hidden">
+        {artwork.placement.note}
+      </p>
     </article>
   );
 }
 
-function ListArtwork({
-  artwork,
-  index,
-  total,
-  onSelect,
-}: {
-  artwork: CollectionArtwork;
-  index: number;
-  total: number;
-  onSelect: () => void;
-}) {
+function ListArtwork(props: ArtworkCardProps) {
+  const { artwork, index, total } = props;
   return (
     <article className="grid gap-5 py-8 [contain-intrinsic-size:auto_40rem] [content-visibility:auto] md:grid-cols-[minmax(0,1.35fr)_minmax(16rem,0.65fr)] md:gap-10 md:py-12">
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-label={`Inspect ${artwork.title}, work ${index + 1} of ${total}`}
-        className="group relative block w-full overflow-hidden rounded-lg transition-opacity duration-200 outline-none focus-visible:opacity-90 motion-reduce:transition-none"
-      >
-        <ArtworkImage artwork={artwork} index={index} />
-        <span className="absolute right-3 bottom-3 grid size-8 translate-y-1 place-items-center rounded-full bg-background/90 text-foreground opacity-0 backdrop-blur transition-[opacity,transform] duration-200 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 motion-reduce:transition-none">
-          <Expand className="size-3.5" aria-hidden="true" />
-        </span>
-      </button>
+      <InspectButton {...props} />
       <div className="flex flex-col justify-between">
         <div>
-          <p className="text-xs font-medium text-muted-foreground tabular-nums">
-            Work {String(index + 1).padStart(2, "0")} of {String(total).padStart(2, "0")}
-          </p>
+          <WorkNumber index={index} total={total} />
           <h2 className="mt-3 text-2xl font-semibold tracking-[-0.02em] text-balance break-words">
             {artwork.title}
           </h2>
-          {artworkByline(artwork) ? (
-            <p className="mt-2 text-sm text-muted-foreground">{artworkByline(artwork)}</p>
-          ) : null}
+          <p className="mt-2 text-sm text-muted-foreground">{artworkByline(artwork)}</p>
         </div>
-        {artwork.placement.note ? (
-          <p className="mt-8 max-w-prose text-sm leading-6 break-words text-muted-foreground">
-            {artwork.placement.note}
-          </p>
-        ) : null}
+        <p className="mt-8 max-w-prose text-sm leading-6 break-words text-muted-foreground empty:hidden">
+          {artwork.placement.note}
+        </p>
       </div>
     </article>
+  );
+}
+
+function WorkNumber({ index, total }: { index: number; total: number }) {
+  return (
+    <p className="text-xs font-medium text-muted-foreground tabular-nums">
+      Work {String(index + 1).padStart(2, "0")} of {String(total).padStart(2, "0")}
+    </p>
   );
 }
 
 function ArtworkInspector({
   artworks,
   selectedArtworkId,
-  onSelectArtwork,
-  onCloseArtwork,
+  onSelect,
 }: {
   artworks: CollectionArtwork[];
-  selectedArtworkId?: string;
-  onSelectArtwork: (artworkId: string) => void;
-  onCloseArtwork: () => void;
+  selectedArtworkId: string | undefined;
+  onSelect: (artworkId: string | undefined) => void;
 }) {
-  const selectedIndex = useMemo(
-    () => artworks.findIndex((artwork) => artwork.id === selectedArtworkId),
-    [artworks, selectedArtworkId],
-  );
-  const selected = selectedIndex >= 0 ? artworks[selectedIndex] : undefined;
-  const previous = selectedIndex > 0 ? artworks[selectedIndex - 1] : artworks.at(-1);
-  const next =
-    selectedIndex >= 0 && selectedIndex < artworks.length - 1
-      ? artworks[selectedIndex + 1]
-      : artworks[0];
-
-  useEffect(() => {
-    if (!selected) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "ArrowLeft" && previous) {
-        event.preventDefault();
-        onSelectArtwork(previous.id);
-      }
-      if (event.key === "ArrowRight" && next) {
-        event.preventDefault();
-        onSelectArtwork(next.id);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [next, onSelectArtwork, previous, selected]);
+  const selectedIndex = artworks.findIndex((artwork) => artwork.id === selectedArtworkId);
+  const selected = artworks[selectedIndex];
+  /** Steps through the sequence, wrapping at either end. */
+  const step = (offset: number) =>
+    onSelect(artworks.at((selectedIndex + offset) % artworks.length)?.id);
 
   return (
     <Dialog
       open={Boolean(selected)}
       onOpenChange={(open) => {
-        if (!open) onCloseArtwork();
+        if (!open) onSelect(undefined);
       }}
     >
       {selected ? (
         <DialogContent
           showCloseButton={false}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            step(event.key === "ArrowLeft" ? -1 : 1);
+          }}
           className="flex h-[min(92svh,58rem)] max-h-none flex-col gap-0 overflow-hidden overscroll-contain p-0 sm:w-[calc(100%-3rem)] sm:max-w-[min(94vw,84rem)]"
         >
           <DialogClose className="absolute top-3 right-3 z-10 grid size-9 place-items-center rounded-full bg-background/90 text-foreground backdrop-blur transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none">
@@ -234,10 +207,7 @@ function ArtworkInspector({
             <div className="flex min-h-0 flex-col bg-card">
               <div className="min-h-0 flex-1 overflow-y-auto p-6 sm:p-8">
                 <DialogHeader className="pr-8">
-                  <p className="text-xs font-medium text-muted-foreground tabular-nums">
-                    Work {String(selectedIndex + 1).padStart(2, "0")} of{" "}
-                    {String(artworks.length).padStart(2, "0")}
-                  </p>
+                  <WorkNumber index={selectedIndex} total={artworks.length} />
                   <DialogTitle className="mt-4 text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance break-words sm:text-3xl">
                     {selected.title}
                   </DialogTitle>
@@ -268,7 +238,7 @@ function ArtworkInspector({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => previous && onSelectArtwork(previous.id)}
+                    onClick={() => step(-1)}
                     disabled={artworks.length < 2}
                   >
                     <ArrowLeft data-icon="inline-start" aria-hidden="true" />
@@ -280,7 +250,7 @@ function ArtworkInspector({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => next && onSelectArtwork(next.id)}
+                    onClick={() => step(1)}
                     disabled={artworks.length < 2}
                   >
                     Next
@@ -300,10 +270,16 @@ export function CollectionExhibition2D({
   collection,
   layout,
   selectedArtworkId,
-  onSelectArtwork,
-  onCloseArtwork,
-}: CollectionExhibition2DProps) {
+  onSelect,
+}: {
+  collection: ExhibitionPayload;
+  layout: ExhibitionLayout;
+  selectedArtworkId: string | undefined;
+  /** Opens a work in the inspector, or closes it. */
+  onSelect: (artworkId: string | undefined) => void;
+}) {
   const artworks = collection.rooms[0]?.artworks ?? [];
+  const Card = layout === "masonry" ? MasonryArtwork : ListArtwork;
 
   return (
     <CosmosShell active="journal">
@@ -348,81 +324,48 @@ export function CollectionExhibition2D({
           <p className="text-xs font-medium text-muted-foreground tabular-nums">
             {artworks.length} {artworks.length === 1 ? "work" : "works"}
           </p>
-          <nav
-            className="inline-flex items-center gap-0.5 rounded-full bg-card p-1"
-            aria-label="Exhibition layout"
-          >
-            <Link
-              to="/collection/$collectionId"
-              params={{ collectionId: collection.id }}
-              search={{ view: "2d", layout: "masonry" }}
-              aria-current={layout === "masonry" ? "page" : undefined}
-              className={cn(
-                "inline-flex h-8 items-center gap-2 rounded-full px-4 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                layout === "masonry"
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Grid2X2 className="size-3.5" aria-hidden="true" />
-              Masonry
-            </Link>
-            <Link
-              to="/collection/$collectionId"
-              params={{ collectionId: collection.id }}
-              search={{ view: "2d", layout: "list" }}
-              aria-current={layout === "list" ? "page" : undefined}
-              className={cn(
-                "inline-flex h-8 items-center gap-2 rounded-full px-4 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                layout === "list"
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <List className="size-3.5" aria-hidden="true" />
-              List
-            </Link>
-          </nav>
+          <PillNav label="Exhibition layout">
+            {LAYOUTS.map(({ id, label, icon: Icon }) => (
+              <PillLink
+                key={id}
+                to="/collection/$collectionId"
+                params={{ collectionId: collection.id }}
+                search={{ view: "2d", layout: id }}
+                current={layout === id}
+              >
+                <Icon aria-hidden="true" />
+                {label}
+              </PillLink>
+            ))}
+          </PillNav>
         </div>
 
-        {artworks.length > 0 ? (
-          layout === "masonry" ? (
-            <div className="mt-8 columns-1 gap-6 sm:columns-2 xl:columns-3">
-              {artworks.map((artwork, index) => (
-                <MasonryArtwork
-                  key={artwork.id}
-                  artwork={artwork}
-                  index={index}
-                  total={artworks.length}
-                  onSelect={() => onSelectArtwork(artwork.id)}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="divide-y divide-border/60">
-              {artworks.map((artwork, index) => (
-                <ListArtwork
-                  key={artwork.id}
-                  artwork={artwork}
-                  index={index}
-                  total={artworks.length}
-                  onSelect={() => onSelectArtwork(artwork.id)}
-                />
-              ))}
-            </div>
-          )
-        ) : (
-          <div className="mt-8 rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-            Add works in Journal to begin this exhibition.
-          </div>
-        )}
+        {artworks.length === 0 ? (
+          <EmptyNote className="mt-8">Add works in Journal to begin this exhibition.</EmptyNote>
+        ) : null}
+        <div
+          className={
+            layout === "masonry"
+              ? "mt-8 columns-1 gap-6 sm:columns-2 xl:columns-3"
+              : "divide-y divide-border/60"
+          }
+        >
+          {artworks.map((artwork, index) => (
+            <Card
+              key={artwork.id}
+              artwork={artwork}
+              index={index}
+              total={artworks.length}
+              onSelect={() => onSelect(artwork.id)}
+            />
+          ))}
+        </div>
       </main>
 
       <ArtworkInspector
         artworks={artworks}
         selectedArtworkId={selectedArtworkId}
-        onSelectArtwork={onSelectArtwork}
-        onCloseArtwork={onCloseArtwork}
+        onSelect={onSelect}
       />
     </CosmosShell>
   );

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/aquitano/aqt/apps/bank/internal/content"
 )
 
 // Scan is one run over one folder of one volume. It holds an advisory lock for
@@ -171,19 +173,22 @@ func (sc *Scan) Finish(ctx context.Context, status string, failure error) error 
 	}
 	// Counted here rather than while walking: a file marked missing in its old
 	// folder may turn up later in the same scan, moved.
-	if cerr := sc.lock.QueryRow(ctx, `select count(*) from entries where missing_scan = $1`, sc.ID).Scan(&sc.Counts.Missing); cerr != nil {
-		err = errors.Join(err, cerr)
-	}
-	_, uerr := sc.lock.Exec(ctx, `
-		update scans set status = $2, error = $3, finished_at = now(), listed = $4, written = $5, missing = $6,
-		       skipped = $7, hashed = $8, hashed_bytes = $9, duplicates = $10, archives = $11, members = $12,
-		       texts = $13, text_chars = $14, walk_ms = $15, hash_ms = $16, archives_ms = $17, text_ms = $18, metadata = $19, metadata_ms = $20
-		where id = $1`,
-		sc.ID, status, msg, sc.Counts.Listed, sc.Counts.Written, sc.Counts.Missing, sc.Counts.Skipped,
-		sc.Counts.Hashed, sc.Counts.HashedBytes, sc.Counts.Duplicates, sc.Counts.Archives, sc.Counts.Members,
-		sc.Counts.Texts, sc.Counts.TextChars, sc.Phases.Walk.Milliseconds(), sc.Phases.Hash.Milliseconds(),
-		sc.Phases.Archives.Milliseconds(), sc.Phases.Text.Milliseconds(), sc.Counts.Metadata, sc.Phases.Metadata.Milliseconds())
+	err = errors.Join(err, sc.lock.QueryRow(ctx, `select count(*) from entries where missing_scan = $1`, sc.ID).Scan(&sc.Counts.Missing), sc.saveCounts(ctx))
+	_, uerr := sc.lock.Exec(ctx, `update scans set status = $2, error = $3, finished_at = now(),
+		walk_ms = $4, hash_ms = $5, archives_ms = $6, text_ms = $7, metadata_ms = $8 where id = $1`,
+		sc.ID, status, msg, sc.Phases.Walk.Milliseconds(), sc.Phases.Hash.Milliseconds(),
+		sc.Phases.Archives.Milliseconds(), sc.Phases.Text.Milliseconds(), sc.Phases.Metadata.Milliseconds())
 	return errors.Join(err, uerr)
+}
+
+func (sc *Scan) saveCounts(ctx context.Context) error {
+	_, err := sc.lock.Exec(ctx, `update scans set listed = $2, written = $3, missing = $4, skipped = $5, hashed = $6,
+		hashed_bytes = $7, duplicates = $8, archives = $9, members = $10,
+		texts = $11, text_chars = $12, metadata = $13 where id = $1`,
+		sc.ID, sc.Counts.Listed, sc.Counts.Written, sc.Counts.Missing, sc.Counts.Skipped,
+		sc.Counts.Hashed, sc.Counts.HashedBytes, sc.Counts.Duplicates, sc.Counts.Archives, sc.Counts.Members,
+		sc.Counts.Texts, sc.Counts.TextChars, sc.Counts.Metadata)
+	return err
 }
 
 func (sc *Scan) begin(ctx context.Context) (pgx.Tx, error) {
@@ -229,13 +234,7 @@ func (sc *Scan) Commit(ctx context.Context) error {
 	}
 	sc.dirty = 0
 	sc.lastCommit = time.Now()
-	_, err := sc.lock.Exec(ctx, `update scans set listed = $2, written = $3, missing = $4, skipped = $5, hashed = $6,
-		hashed_bytes = $7, duplicates = $8, archives = $9, members = $10,
-		texts = $11, text_chars = $12, metadata = $13 where id = $1`,
-		sc.ID, sc.Counts.Listed, sc.Counts.Written, sc.Counts.Missing, sc.Counts.Skipped,
-		sc.Counts.Hashed, sc.Counts.HashedBytes, sc.Counts.Duplicates, sc.Counts.Archives, sc.Counts.Members,
-		sc.Counts.Texts, sc.Counts.TextChars, sc.Counts.Metadata)
-	return err
+	return sc.saveCounts(ctx)
 }
 
 // Mark is a point Rewind returns the scan to. Take it after a commit, while
@@ -292,16 +291,19 @@ type entryRow struct {
 	PhysicalFileID *int64
 }
 
-const entryRowColumns = `id, parent_id, kind, path, file_id, size_bytes, created_at, modified_at, accessed_at,
-	changed_at, attributes, hash_state, missing_scan, raw_name, physical_file_id`
+const entryRowSQL = `select id, parent_id, kind, path, file_id, size_bytes as size, created_at as created, modified_at as modified,
+	accessed_at as accessed, changed_at as changed, attributes, hash_state, missing_scan, raw_name, physical_file_id from entries`
 
-func collectEntryRows(rows pgx.Rows) ([]entryRow, error) {
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (entryRow, error) {
-		var e entryRow
-		err := r.Scan(&e.ID, &e.ParentID, &e.Kind, &e.Path, &e.FileID, &e.Size, &e.Created, &e.Modified,
-			&e.Accessed, &e.Changed, &e.Attributes, &e.HashState, &e.MissingScan, &e.RawName, &e.PhysicalFileID)
-		return e, err
-	})
+// markMissing marks everything below an entry along with it: the files of a
+// missing folder must not keep counting as present copies.
+func (sc *Scan) markMissing(batch *pgx.Batch, entryIDs ...int64) {
+	batch.Queue(`
+		with recursive gone as (
+			select id from entries where id = any($1)
+			union all
+			select e.id from entries e join gone g on e.parent_id = g.id
+		)
+		update entries set missing_scan = $2 where id in (select id from gone) and missing_scan is null`, entryIDs, sc.ID)
 }
 
 // ApplyListing reconciles one folder's listing with the catalogue and returns
@@ -327,16 +329,11 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 	if err != nil {
 		return nil, err
 	}
-	var rows pgx.Rows
-	if parent == nil {
-		rows, err = tx.Query(ctx, `select `+entryRowColumns+` from entries where volume_id = $1 and parent_id is null`, sc.Volume.ID)
-	} else {
-		rows, err = tx.Query(ctx, `select `+entryRowColumns+` from entries where parent_id = $1`, parent.ID)
+	folder, folderID := `volume_id = $1 and parent_id is null`, any(sc.Volume.ID)
+	if parent != nil {
+		folder, folderID = `parent_id = $1`, parent.ID
 	}
-	if err != nil {
-		return nil, err
-	}
-	existing, err := collectEntryRows(rows)
+	existing, err := collect[entryRow](ctx, tx, entryRowSQL+` where `+folder, folderID)
 	if err != nil {
 		return nil, err
 	}
@@ -406,12 +403,7 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 			}
 		}
 		if len(elsewhere) > 0 {
-			rows, err := tx.Query(ctx, `select `+entryRowColumns+` from entries where volume_id = $1 and file_id = any($2)`,
-				sc.Volume.ID, elsewhere)
-			if err != nil {
-				return nil, err
-			}
-			moved, err := collectEntryRows(rows)
+			moved, err := collect[entryRow](ctx, tx, entryRowSQL+` where volume_id = $1 and file_id = any($2)`, sc.Volume.ID, elsewhere)
 			if err != nil {
 				return nil, err
 			}
@@ -461,8 +453,6 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 		parentPath, parentID = parent.Path, &parent.ID
 	}
 	var batch pgx.Batch
-	// One callback per queued statement, in queue order.
-	var reads []func(pgx.BatchResults) error
 	paths := make([]string, len(listed))
 	ids := make([]int64, len(listed))
 	for i, l := range listed {
@@ -494,18 +484,9 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 				update entries set path = $3 || substr(path, length($2) + 1)
 				where id in (select id from below) and starts_with(path, $2 || '/')`,
 				r.ID, r.Path, entryPath)
-			reads = append(reads, execResult)
 		}
 		if r.Kind == "dir" && l.Kind != "dir" {
-			batch.Queue(`
-				with recursive below as (
-					select id from entries where parent_id = $1
-					union all
-					select e.id from entries e join below b on e.parent_id = b.id
-				)
-				update entries set missing_scan = $2
-				where id in (select id from below) and missing_scan is null`, r.ID, sc.ID)
-			reads = append(reads, execResult)
+			sc.markMissing(&batch, r.ID) // The update below brings back the entry itself.
 		}
 		if !moved && unchanged(r, l, parentID) {
 			continue
@@ -521,9 +502,8 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 			       hash_trusted = case when $14 then false else hash_trusted end,
 			       missing_scan = null, updated_scan = $16, raw_name = $17, physical_file_id = $18
 			where id = $1`,
-			r.ID, parentID, l.Kind, l.Name, entryPath, ext(l.Kind, l.Name), nullID(l.FileID), l.Size, nullTime(l.Created),
-			nullTime(l.Modified), nullTime(l.Accessed), nullTime(l.Changed), l.Attributes, reset, state, sc.ID, []byte(l.rawName), nullIDPtr(l.physicalFileID))
-		reads = append(reads, execResult)
+			r.ID, parentID, l.Kind, l.Name, entryPath, ext(l.Kind, l.Name), nullIDPtr(l.FileID), l.Size, timePtr(l.Created),
+			timePtr(l.Modified), timePtr(l.Accessed), timePtr(l.Changed), l.Attributes, reset, state, sc.ID, []byte(l.rawName), nullIDPtr(l.physicalFileID))
 		sc.Counts.Written++
 		sc.dirty++
 	}
@@ -531,7 +511,6 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 		// Unchanged bytes reopen this version once they are hashed again.
 		batch.Queue(`update entry_versions set replaced_scan = $2 where entry_id = any($1) and replaced_scan is null`,
 			replaced, sc.ID)
-		reads = append(reads, execResult)
 	}
 	if complete {
 		var gone []int64
@@ -542,27 +521,15 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 			}
 		}
 		if len(gone) > 0 {
-			// A missing folder takes everything below it along: its files must
-			// not keep counting as present copies.
-			batch.Queue(`
-				with recursive below as (
-					select id from entries where id = any($1)
-					union all
-					select e.id from entries e join below b on e.parent_id = b.id
-				)
-				update entries set missing_scan = $2 where id in (select id from below) and missing_scan is null`,
-				gone, sc.ID)
-			reads = append(reads, execResult)
+			sc.markMissing(&batch, gone...)
 			sc.dirty += len(gone)
 		}
 		if parent != nil {
 			batch.Queue(`update entries set listed_scan = $2 where id = $1`, parent.ID, sc.ID)
-			reads = append(reads, execResult)
 		}
 	}
 	if len(vacated) > 0 {
 		batch.Queue(`update entries set missing_scan = $2 where id = any($1) and missing_scan is null`, vacated, sc.ID)
-		reads = append(reads, execResult)
 		sc.dirty += len(vacated)
 	}
 	inserted := map[string]int64{}
@@ -579,36 +546,22 @@ func (sc *Scan) ApplyListing(ctx context.Context, parent *Dir, listed []Listed, 
 			     as u(kind, name, path, ext, file_id, size, created, modified, accessed, changed, attributes, state, raw_name, physical_file_id)
 			returning id, raw_name`,
 			sc.Volume.ID, parentID, sc.ID, fresh.kind, fresh.name, fresh.path, fresh.ext, fresh.fileID, fresh.size,
-			fresh.created, fresh.modified, fresh.accessed, fresh.changed, fresh.attributes, fresh.state, fresh.rawName, fresh.physicalFileID)
-		reads = append(reads, func(br pgx.BatchResults) error {
-			rows, err := br.Query()
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
+			fresh.created, fresh.modified, fresh.accessed, fresh.changed, fresh.attributes, fresh.state, fresh.rawName, fresh.physicalFileID).
+			Query(func(rows pgx.Rows) error {
 				var id int64
 				var name []byte
-				if err := rows.Scan(&id, &name); err != nil {
-					return err
-				}
-				inserted[string(name)] = id
-			}
-			return rows.Err()
-		})
+				_, err := pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+					inserted[string(name)] = id
+					return nil
+				})
+				return err
+			})
 		sc.Counts.Written += int64(len(fresh.name))
 		sc.dirty += len(fresh.name)
 	}
 	sc.Counts.Listed += int64(len(listed))
 	if batch.Len() > 0 {
-		br := tx.SendBatch(ctx, &batch)
-		for _, read := range reads {
-			if err := read(br); err != nil {
-				br.Close()
-				return nil, err
-			}
-		}
-		if err := br.Close(); err != nil {
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return nil, err
 		}
 	}
@@ -675,11 +628,6 @@ func timePtr(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
-}
-
-func execResult(br pgx.BatchResults) error {
-	_, err := br.Exec()
-	return err
 }
 
 // normalize brings a listed entry to what the columns hold, so comparing it
@@ -752,7 +700,7 @@ func nullIDPtr(id int64) *int64 {
 	return &id
 }
 
-func samePtr(a, b *int64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+func samePtr[T comparable](a, b *T) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 
 func sameTime(p *time.Time, t time.Time) bool {
 	if t.IsZero() {
@@ -816,24 +764,16 @@ func (sc *Scan) NextPending(ctx context.Context, after Pending, limit int) ([]Pe
 	if after.ID != 0 {
 		lower = after.Path
 	}
-	rows, err := sc.store.pool.Query(ctx, `
-		select id, path, size_bytes, physical_file_id, modified_at, changed_at,
+	return collect[Pending](ctx, sc.store.pool, `
+		select id, path, size_bytes as size, physical_file_id, modified_at as modified, changed_at as changed,
 		       exists(select 1 from entries link where link.volume_id = entries.volume_id
 		              and link.physical_file_id = entries.physical_file_id and link.id <> entries.id
-		              and link.kind = 'file' and link.missing_scan is null)
+		              and link.kind = 'file' and link.missing_scan is null) as linked
 		from entries
 		where volume_id = $1 and hash_state in ('pending', 'failed') and kind = 'file' and missing_scan is null
 		  and (path collate "C", id) > ($2, $5) and ($3 = '' or path collate "C" < $3)
 		order by path collate "C", id limit $4`,
 		sc.Volume.ID, lower, upper, limit, after.ID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Pending, error) {
-		var p Pending
-		err := r.Scan(&p.ID, &p.Path, &p.Size, &p.PhysicalFileID, &p.Modified, &p.Changed, &p.Linked)
-		return p, err
-	})
 }
 
 // SetContent queues a digest read through a held object matching p's stamp.
@@ -868,14 +808,10 @@ func (sc *Scan) flushContents(ctx context.Context) error {
 		digests = append(digests, sc.hashes[i].digest[:])
 		contentSizes = append(contentSizes, h.file.Size)
 	}
-	rows, err := sc.store.pool.Query(ctx, `
+	insertedIDs, err := values[int64](ctx, sc.store.pool, `
 		insert into contents (blake3, size_bytes)
 		select u.digest, u.size from unnest($1::bytea[], $2::bigint[]) as u(digest, size)
 		order by u.digest on conflict (blake3) do nothing returning id`, digests, contentSizes)
-	if err != nil {
-		return err
-	}
-	insertedIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return err
 	}
@@ -887,21 +823,15 @@ func (sc *Scan) flushContents(ctx context.Context) error {
 	for _, id := range insertedIDs {
 		sc.hashInserts[id] = true
 	}
-	rows, err = sc.store.pool.Query(ctx, `select id, blake3 from contents where blake3 = any($1::bytea[])`, digests)
+	stored, err := collect[struct {
+		ID     int64
+		BLAKE3 content.Digest
+	}](ctx, sc.store.pool, `select id, blake3 from contents where blake3 = any($1::bytea[])`, digests)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var digest []byte
-		if err := rows.Scan(&id, &digest); err != nil {
-			return err
-		}
-		contentIDs[[32]byte(digest)] = id
-	}
-	if err := rows.Err(); err != nil {
-		return err
+	for _, c := range stored {
+		contentIDs[c.BLAKE3] = c.ID
 	}
 	ids := make([]int64, len(sc.hashes))
 	contents := make([]int64, len(sc.hashes))
@@ -921,6 +851,7 @@ func (sc *Scan) flushContents(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	updated := make(map[int64]bool, len(ids))
 	var batch pgx.Batch
 	batch.Queue(`
 		update entries e set content_id = u.content_id, hash_state = 'done', hash_trusted = true, updated_scan = $4
@@ -928,21 +859,18 @@ func (sc *Scan) flushContents(ctx context.Context) error {
 		     as u(id, content_id, size, modified, changed, file_id)
 		where e.id = u.id and e.size_bytes = u.size
 		  and e.modified_at is not distinct from u.modified and e.changed_at is not distinct from u.changed
-		  and e.physical_file_id is not distinct from u.file_id returning e.id`, ids, contents, sizes, sc.ID, modified, changed, fileIDs)
+		  and e.physical_file_id is not distinct from u.file_id returning e.id`, ids, contents, sizes, sc.ID, modified, changed, fileIDs).
+		Query(func(rows pgx.Rows) error {
+			var id int64
+			_, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+				updated[id] = true
+				return nil
+			})
+			return err
+		})
 	sc.queueVersions(&batch, ids)
-	br := tx.SendBatch(ctx, &batch)
-	rows, _ = br.Query()
-	updatedIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		br.Close()
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return err
-	}
-	if err := br.Close(); err != nil {
-		return err
-	}
-	updated := make(map[int64]bool, len(updatedIDs))
-	for _, id := range updatedIDs {
-		updated[id] = true
 	}
 	for _, h := range sc.hashes {
 		contentID := contentIDs[h.digest]

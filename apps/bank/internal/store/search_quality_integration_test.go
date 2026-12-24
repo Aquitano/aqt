@@ -167,6 +167,22 @@ func TestAContentInThreePlacesIsOneHit(t *testing.T) {
 		!slices.Equal(kinds, []string{"message", "library_file", "disk"}) {
 		t.Fatalf("hit %+v with places %q, want content:%s in a message, the library and on a disk", hit, kinds, d.String()[:16])
 	}
+
+	// Files on disks have no source, sender or date, so these filters leave
+	// them out and say so.
+	for name, f := range map[string]search.Filters{
+		"source": {Source: "upload"}, "sender": {From: "alice"}, "date": {Since: time.Unix(0, 0)}, "kind": {Kind: "movie"},
+	} {
+		found := combined(t, st, "lease", search.All, f, 20, 0)
+		for _, h := range found.Hits {
+			if slices.ContainsFunc(h.Places, func(p search.FilePlace) bool { return p.Kind == "disk" }) {
+				t.Errorf("a search by %s answered a place on a disk: %+v", name, h)
+			}
+		}
+		if name != "kind" && len(found.Coverage) == 0 {
+			t.Errorf("a search by %s does not say what it left out", name)
+		}
+	}
 }
 
 // A filter narrows the ranked list inside the index, so the page asked for

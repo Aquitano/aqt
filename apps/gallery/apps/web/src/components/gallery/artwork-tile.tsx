@@ -1,7 +1,8 @@
-import { env } from "@aqt/gallery-env/web";
 import { Link } from "@tanstack/react-router";
 import { Check } from "lucide-react";
 import { type CSSProperties, memo } from "react";
+
+import { apiImageUrl } from "@/utils/api-image-url";
 
 import type { ArtworkCard } from "./types";
 
@@ -10,27 +11,21 @@ function tileStyle(width: number | null, height: number | null, index: number) {
   return { "--tile-ratio": String(ratio) } as CSSProperties;
 }
 
-// Memoized so toggling one tile's selection (a new `selected` Set each click)
-// re-renders only the tile that changed, not the whole wall. Relies on a stable
-// onToggleSelect from the caller (see explore's useCallback).
+// `memo`, so toggling one tile's selection doesn't re-render the whole wall.
 export const ArtworkTile = memo(function ArtworkTile({
   artwork,
   index = 0,
   selectable = false,
   selected = false,
   onToggleSelect,
-  demoSrc,
 }: {
   artwork: ArtworkCard;
   index?: number;
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (id: string) => void;
-  /** Absolute image URL for the dev wall harness; bypasses the media server. */
-  demoSrc?: string | null;
 }) {
-  const imageUrl =
-    demoSrc ?? (artwork.thumbnailUrl ? `${env.VITE_SERVER_URL}${artwork.thumbnailUrl}` : null);
+  const imageUrl = apiImageUrl(artwork.thumbnailUrl);
   const style = tileStyle(artwork.width, artwork.height, index);
   const meta = [artwork.artist, artwork.year].filter(Boolean).join(", ");
 

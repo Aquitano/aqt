@@ -8,7 +8,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/aquitano/aqt/apps/bank/internal/fieldhash"
@@ -116,26 +115,15 @@ func (Source) Parse(ctx context.Context, raw ingest.Raw, _ Options, out ingest.E
 	return nil
 }
 
-// messageDigest derives a stable external_id. Wall-clock time is hashed as
-// written in the export (never converted through a zone) so the same file
-// imported on machines in different timezones dedups; identical messages in
-// the same minute get an occurrence counter so none are dropped. The media
-// filename stays out of the digest and "<Media omitted>" bodies hash as
-// empty, so a without-media export and a with-media export of the same chat
-// produce the same ids, and the later one adds the media at the same
-// position; captions are lossy in without-media exports, so captioned media
-// can still duplicate — inherent to the format.
+// messageDigest derives a stable external_id. The wall clock is hashed as the
+// export writes it, so machines in different timezones agree. The media filename
+// stays out and "<Media omitted>" hashes as empty, so an export with media adds
+// the files to the messages an export without them made. Exports without media
+// lose captions, so captioned media can still duplicate.
 func messageDigest(thread string, pm ParsedMessage, seen map[string]int) string {
 	body := pm.Body
 	if IsMediaOmitted(body) {
 		body = ""
 	}
-	fields := []string{thread, pm.SentAt.Format("2006-01-02T15:04:05"), pm.Sender, body}
-	digest := fieldhash.Hex(fields...)
-	n := seen[digest]
-	seen[digest] = n + 1
-	if n > 0 {
-		return fieldhash.Hex(append(fields, strconv.Itoa(n))...)
-	}
-	return digest
+	return fieldhash.Numbered(seen, thread, pm.SentAt.Format("2006-01-02T15:04:05"), pm.Sender, body)
 }

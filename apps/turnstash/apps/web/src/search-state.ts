@@ -40,26 +40,28 @@ const isOrder = Schema.is(SearchOrder);
 const isCursor = Schema.is(SearchCursor);
 
 export const parseSearchState = (search: typeof UrlSearch.Type): SearchState => {
-  const q = stringValue(search.q)?.trim();
   const period = stringValue(search.period);
-  const provider = providerIds.find((value) => value === stringValue(search.provider));
-  const projectKey = stringValue(search.projectKey);
-  const role = roles.find((value) => value === search.role);
+  const provider = stringValue(search.provider);
   const cursor = stringValue(search.cursor);
   return {
-    ...(q === undefined ? {} : { q }),
-    ...(period === undefined || !isPeriodId(period) ? {} : { period }),
-    ...(provider === undefined ? {} : { provider }),
-    ...(projectKey === undefined ? {} : { projectKey }),
-    ...(role === undefined ? {} : { role }),
-    ...(isUuid(search.machineId) ? { machineId: search.machineId } : {}),
-    ...(isUuid(search.hit) ? { hit: search.hit } : {}),
-    ...(isUuid(search.conversationId) ? { conversationId: search.conversationId } : {}),
-    ...(isOrder(search.order) ? { order: search.order } : {}),
-    ...(search.group === "session" ? { group: search.group } : {}),
-    ...(isCursor(cursor) ? { cursor } : {}),
+    q: stringValue(search.q)?.trim(),
+    period: period !== undefined && isPeriodId(period) ? period : undefined,
+    provider: providerIds.find((value) => value === provider),
+    projectKey: stringValue(search.projectKey),
+    role: roles.find((value) => value === search.role),
+    machineId: isUuid(search.machineId) ? search.machineId : undefined,
+    hit: isUuid(search.hit) ? search.hit : undefined,
+    conversationId: isUuid(search.conversationId) ? search.conversationId : undefined,
+    order: isOrder(search.order) ? search.order : undefined,
+    group: search.group === "session" ? search.group : undefined,
+    cursor: isCursor(cursor) ? cursor : undefined,
   };
 };
+
+const boundedText = (text: string | undefined, max: number) =>
+  text !== undefined && text !== "" && text.length <= max && !text.includes("\u0000")
+    ? text
+    : undefined;
 
 export interface ConversationListSearch {
   readonly q?: string | undefined;
@@ -68,42 +70,24 @@ export interface ConversationListSearch {
 
 export const parseConversationListSearch = (
   search: typeof UrlSearch.Type,
-): ConversationListSearch => {
-  const q = stringValue(search.q)?.trim();
-  const projectKey = stringValue(search.projectKey);
-  return {
-    ...(q === undefined || q === "" || q.length > 1024 || q.includes("\u0000") ? {} : { q }),
-    ...(projectKey === undefined ||
-    projectKey === "" ||
-    projectKey.length > 4096 ||
-    projectKey.includes("\u0000")
-      ? {}
-      : { projectKey }),
-  };
-};
+): ConversationListSearch => ({
+  q: boundedText(stringValue(search.q)?.trim(), 1024),
+  projectKey: boundedText(stringValue(search.projectKey), 4096),
+});
 
 export interface ConversationSearch {
-  readonly message?: string;
-  readonly q?: string;
-  readonly invalidMessage?: true;
+  readonly message?: string | undefined;
+  readonly q?: string | undefined;
+  readonly invalidMessage?: true | undefined;
 }
 
 export const parseConversationSearch = (search: typeof UrlSearch.Type): ConversationSearch => {
-  const message = stringValue(search.message);
+  const message = boundedText(stringValue(search.message), 4096);
   const q = stringValue(search.q);
-  const invalidMessage =
-    search.message !== undefined &&
-    (message === undefined ||
-      message.length === 0 ||
-      message.length > 4096 ||
-      message.includes("\u0000"));
   return {
-    ...(invalidMessage
-      ? { invalidMessage: true as const }
-      : message === undefined
-        ? {}
-        : { message }),
-    ...(q === undefined || q.length > 1024 ? {} : { q }),
+    message,
+    invalidMessage: search.message !== undefined && message === undefined ? true : undefined,
+    q: q === undefined || q.length > 1024 ? undefined : q,
   };
 };
 

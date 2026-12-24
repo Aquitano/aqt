@@ -1,21 +1,12 @@
 import { BadRequest, type MarkdownExportInput, NotFound } from "@aqt/turnstash-api";
-import { MessagePart, Role } from "@aqt/turnstash-core";
-import { and, asc, eq, inArray, or } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import type { NormalizedMessage } from "@aqt/turnstash-core";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { Effect } from "effect";
 
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
-import { messageContent, restoreParts } from "./message-parts.ts";
-
-const ExportMessage = Schema.Struct({
-  messageKey: Schema.String,
-  seq: Schema.Int,
-  role: Role,
-  parts: Schema.Array(MessagePart),
-});
-type ExportMessage = typeof ExportMessage.Type;
-const decodeMessages = Schema.decodeUnknownEffect(Schema.Array(ExportMessage));
+import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
 
 const escapeLabel = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]<>#!|]/g, "\\$&");
@@ -26,10 +17,10 @@ const fence = (value: string, language = "") => {
 };
 
 // Stored result parts usually leave their output to the tool execution, so it is looked up by tool key.
-export const messageMarkdown = (
-  message: ExportMessage,
+const messageMarkdown = (
+  message: Pick<NormalizedMessage, "role" | "parts">,
   includeTools: boolean,
-  outputs: ReadonlyMap<string, string> = new Map(),
+  outputs: ReadonlyMap<string, string>,
 ): string => {
   if (message.role === "system" || (message.role === "tool" && !includeTools)) return "";
   return message.parts
@@ -89,12 +80,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
     ...new Set(anchors.flatMap((anchor) => (anchor.turnIndex === null ? [] : [anchor.turnIndex]))),
   ];
   const selected = yield* db
-    .select({
-      messageKey: messages.messageKey,
-      seq: messages.seq,
-      role: messages.role,
-      ...messageContent,
-    })
+    .select({ messageKey: messages.messageKey, role: messages.role, ...messageContent })
     .from(messages)
     .where(
       and(
@@ -108,39 +94,15 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
   const conversationLink = `${input.sourceOrigin ?? ""}/conversations/${id}`;
   const sourceLink = (messageKey: string) =>
     `${conversationLink}?message=${encodeURIComponent(messageKey).replaceAll("(", "%28").replaceAll(")", "%29")}`;
-  const keys = selected.map((row) => row.messageKey);
-  const resultKeys = [
-    ...new Set(
-      selected.flatMap((message) =>
-        message.parts.flatMap((part) => (part.type === "tool_result" ? [part.toolKey] : [])),
-      ),
-    ),
-  ];
-  const tools =
-    !includeTools || keys.length === 0
-      ? []
-      : yield* db
-          .select()
-          .from(toolExecutions)
-          .where(
-            and(
-              eq(toolExecutions.conversationId, id),
-              or(
-                inArray(toolExecutions.messageKey, keys),
-                resultKeys.length === 0 ? undefined : inArray(toolExecutions.toolKey, resultKeys),
-              ),
-            ),
-          )
-          .orderBy(asc(toolExecutions.startedAt), asc(toolExecutions.toolKey));
+  const tools = includeTools
+    ? yield* db
+        .select()
+        .from(toolExecutions)
+        .where(executionsOf(id, selected))
+        .orderBy(asc(toolExecutions.startedAt), asc(toolExecutions.toolKey))
+    : [];
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
-  const parsed = yield* decodeMessages(
-    selected.map((row) => ({
-      messageKey: row.messageKey,
-      role: row.role,
-      seq: row.seq,
-      parts: restoreParts(row, inputs),
-    })),
-  ).pipe(Effect.orDie);
+  const parsed = selected.map((row) => ({ ...row, parts: restoreParts(row, inputs) }));
   const outputs = new Map(
     tools.flatMap((tool) => (tool.output === null ? [] : [[tool.toolKey, tool.output] as const])),
   );

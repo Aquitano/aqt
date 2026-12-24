@@ -159,82 +159,48 @@ ${body}
     ) AS q LIMIT ${limit + 1}
   ) AS numbered`;
 
-// A "$" or an "e" inside a word, such as total$usd$ or time'12:00', is part of that word, not a quote or prefix.
-const identifierChar = /[\p{L}\p{N}_$]/u;
-const dollarQuote = /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy;
-const lineBreak = /[\r\n]/g;
+// What a semicolon can hide in, and the words that a "$" or an "e" can be part of, such as total$usd$ or
+// time'12:00'. An unterminated literal runs to the end of the text.
+const token = new RegExp(
+  [
+    String.raw`(?<blank>\s+|--[^\r\n]*)`,
+    String.raw`(?<terminator>;)`,
+    String.raw`(?<comment>\/\*)`,
+    String.raw`[eE]'(?:\\[^]|''|[^'\\])*(?:'|\\?$)`,
+    String.raw`'(?:''|[^'])*(?:'|$)`,
+    String.raw`"(?:""|[^"])*(?:"|$)`,
+    String.raw`\$(?<tag>(?:[\p{L}_][\p{L}\p{N}_]*)?)\$(?:[^]*?\$\k<tag>\$|[^]*)`,
+    String.raw`[\p{L}\p{N}_$]+`,
+    `[^]`,
+  ].join("|"),
+  "uy",
+);
 
-// The end of a quoted literal or identifier that opens at start. E'' strings also escape with a backslash.
-const closingQuote = (text: string, start: number, quote: string, backslashEscapes: boolean) => {
-  let index = start + 1;
-  while (index < text.length) {
-    if (backslashEscapes && text[index] === "\\") index += 2;
-    else if (text[index] === quote && text[index + 1] === quote) index += 2;
-    else if (text[index] === quote) return index + 1;
-    else index += 1;
-  }
-  return text.length;
-};
-
+// Block comments nest in Postgres.
 const blockCommentEnd = (text: string, start: number) => {
+  const delimiter = /\/\*|\*\//g;
+  delimiter.lastIndex = start;
   let depth = 0;
-  let index = start;
-  while (index < text.length) {
-    if (text.startsWith("/*", index)) {
-      depth += 1;
-      index += 2;
-    } else if (text.startsWith("*/", index)) {
-      depth -= 1;
-      index += 2;
-      if (depth === 0) return index;
-    } else index += 1;
+  for (let match = delimiter.exec(text); match !== null; match = delimiter.exec(text)) {
+    depth += match[0] === "/*" ? 1 : -1;
+    if (depth === 0) return delimiter.lastIndex;
   }
   return text.length;
 };
 
 // A query file usually ends with ";", often followed by a comment, which cannot stay inside the subquery. One
-// pass over the text skips literals, quoted identifiers, dollar-quoted bodies and comments, so a ";" inside
-// them is kept, and blanks only the semicolons that no other code follows.
+// pass over the text blanks only the semicolons that no other code follows.
 export const withoutFinalTerminators = (text: string) => {
-  let terminators: Array<number> = [];
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index] ?? "";
-    if (text.startsWith("--", index)) {
-      lineBreak.lastIndex = index;
-      index = lineBreak.exec(text)?.index ?? text.length;
-    } else if (text.startsWith("/*", index)) index = blockCommentEnd(text, index);
-    else if (/\s/.test(char)) index += 1;
-    else if (char === ";") {
-      terminators.push(index);
-      index += 1;
-    } else {
-      terminators = [];
-      dollarQuote.lastIndex = index;
-      const afterWord = identifierChar.test(text[index - 1] ?? "");
-      const tag = char === "$" && !afterWord ? dollarQuote.exec(text)?.[0] : undefined;
-      if (tag !== undefined) {
-        const close = text.indexOf(tag, index + tag.length);
-        index = close < 0 ? text.length : close + tag.length;
-      } else if (char === "'" || char === '"')
-        index = closingQuote(
-          text,
-          index,
-          char,
-          char === "'" &&
-            /[eE]/.test(text[index - 1] ?? "") &&
-            !identifierChar.test(text[index - 2] ?? ""),
-        );
-      else index += 1;
-    }
+  const terminators = new Set<number>();
+  token.lastIndex = 0;
+  while (token.lastIndex < text.length) {
+    const start = token.lastIndex;
+    const { blank, terminator, comment } = token.exec(text)?.groups ?? {};
+    if (comment !== undefined) token.lastIndex = blockCommentEnd(text, start);
+    else if (terminator !== undefined) terminators.add(start);
+    else if (blank === undefined) terminators.clear();
   }
-  let blanked = "";
-  let from = 0;
-  for (const position of terminators) {
-    blanked += `${text.slice(from, position)} `;
-    from = position + 1;
-  }
-  return blanked + text.slice(from);
+  return text.replace(/;/g, (semicolon, at: number) => (terminators.has(at) ? " " : semicolon));
 };
 
 // The query is wrapped as a subquery so the row cap and the JSON encoding happen in Postgres, and the

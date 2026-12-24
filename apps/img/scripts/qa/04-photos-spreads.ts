@@ -1,53 +1,22 @@
 /** Photo library uploads and deletes, spread insert/delete/reorder, D1 positions. */
-import { writeFile } from "node:fs/promises";
-
 import {
   BASE,
-  OUT,
   check,
-  clickUntil,
-  createAlbum,
-  desktop,
-  launch,
+  enterEdit,
   makeJpeg,
+  openAlbum,
   pageGeom,
-  probe,
   shot,
-  signIn,
   summary,
+  uploadPhotos,
 } from "./lib";
 
-const browser = await launch();
-const ctx = await desktop(browser);
-const page = await ctx.newPage();
-const p = probe(page);
-
-await signIn(page, `qa_photos_${Date.now().toString(36)}`);
-const id = await createAlbum(page, `Photos ${Date.now().toString(36)}`);
-await writeFile(`${OUT}/album-id.txt`, id);
-const left = page.locator('[data-editable-page="left"]');
-await clickUntil(page.getByRole("button", { name: /^edit$/i }), left);
-
-await page.getByRole("button", { name: /add photo/i }).click();
-const input = page.getByTestId("photo-input");
-await input.waitFor({ state: "attached" });
-
-// --- three at once ---
-const before = await page.getByTestId("library-photo").count();
-await input.setInputFiles([
-  { name: "1.jpg", mimeType: "image/jpeg", buffer: await makeJpeg(page, 800, 600, 10) },
-  { name: "2.jpg", mimeType: "image/jpeg", buffer: await makeJpeg(page, 600, 800, 120) },
-  { name: "3.jpg", mimeType: "image/jpeg", buffer: await makeJpeg(page, 900, 900, 240) },
-]);
-await page.waitForFunction(
-  (n) => document.querySelectorAll('[data-testid="library-photo"]').length >= n + 3,
-  before,
-  { timeout: 60_000 },
-);
+const { browser, page, p, id } = await openAlbum(`qa_photos_${Date.now().toString(36)}`, "Photos");
+const left = await enterEdit(page);
+const input = await uploadPhotos(page, [800, 600, 10], [600, 800, 120], [900, 900, 240]);
 check(true, "three files upload in one go");
 await shot(page, "30-library");
 
-// --- non-image ---
 await input.setInputFiles({
   name: "notes.txt",
   mimeType: "text/plain",
@@ -56,11 +25,10 @@ await input.setInputFiles({
 await page.waitForTimeout(2500);
 const afterText = await page.getByTestId("library-photo").count();
 const textToast = await page.locator("[data-sonner-toast]").count();
-check(afterText === before + 3, "a non-image file is not uploaded", `${afterText} thumbs`);
+check(afterText === 3, "a non-image file is not uploaded", `${afterText} thumbs`);
 check(textToast > 0, "a non-image file produces a visible message", `${textToast} toasts`);
 await shot(page, "31-non-image");
 
-// --- 0 byte file ---
 await input.setInputFiles({ name: "empty.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(0) });
 await page.waitForTimeout(3000);
 const afterEmpty = await page.getByTestId("library-photo").count();
@@ -73,7 +41,6 @@ check(
 );
 await shot(page, "32-empty-file");
 
-// --- very large image ---
 const big = await makeJpeg(page, 6000, 4000, 300);
 const t0 = Date.now();
 await input.setInputFiles({ name: "huge.jpg", mimeType: "image/jpeg", buffer: big });
@@ -111,7 +78,6 @@ check(
   `${displayed.w}x${displayed.h}`,
 );
 
-// --- delete a photo that is NOT placed ---
 const countBefore = await page.getByTestId("library-photo").count();
 await page.getByTestId("library-photo").first().hover();
 await page
@@ -124,7 +90,6 @@ check(
   "an unplaced photo deletes",
 );
 
-// --- delete a photo that IS placed: expect a 409 message, not a crash ---
 await page.getByTestId("library-photo").first().click();
 await left.locator("[data-element]").first().waitFor({ timeout: 10_000 });
 // The dot starts on 'saved', so wait out the 800ms debounce plus the round trip.
@@ -150,7 +115,6 @@ check(
 check((await pageGeom(page, "left")).length > 0, "the placed photo stays on the page");
 await shot(page, "33-409");
 
-// --- spreads ---
 await page.keyboard.press("Escape");
 await page.waitForTimeout(400);
 await page.getByRole("button", { name: /insert spread after/i }).click();
@@ -224,7 +188,6 @@ await page
   .catch(() => undefined);
 await page.waitForTimeout(1500);
 
-await writeFile(`${OUT}/expected-order.txt`, idsAfter.join("\n"));
 console.log(`album: ${BASE}/albums/${id}`);
 console.log(`expected order: ${idsAfter.join(",")}`);
 summary([p]);

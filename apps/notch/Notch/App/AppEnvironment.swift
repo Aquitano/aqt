@@ -2,9 +2,6 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// Composition root. Creates every manager, wires their dependencies, and owns
-/// the strong references for the app's lifetime. Injected into the SwiftUI tree
-/// as a set of environment objects so views observe each manager granularly.
 @MainActor
 @Observable
 final class AppEnvironment {
@@ -15,14 +12,11 @@ final class AppEnvironment {
     let persistence: Persistence
     let diagnostics: Diagnostics
 
-    /// Shared CoreAudio service: drives the volume/mute HUD and the output-route
-    /// activity. Owned here (not by the HUD) so route changes are detected even
-    /// when the HUD is disabled.
+    /// Owned here, not by the HUD, so route changes are detected while the HUD is off.
     let audio: AudioHardware
 
     let activities: ActivityManager
     let media: MediaManager
-    let audioVisualizer: AudioVisualizerManager
     let hud: HUDManager
     let tray: TrayManager
     let screenshots: ScreenshotMonitor
@@ -38,13 +32,9 @@ final class AppEnvironment {
     let shortcuts: ShortcutsManager
     let note: NoteManager
 
-    /// Set by the AppDelegate once the window exists; used to anchor the AirDrop
-    /// share sheet to a key-capable window. Weak to avoid a retain cycle.
+    /// Set by the AppDelegate once the window exists. Weak to avoid a retain cycle.
     @ObservationIgnored weak var windowController: NotchWindowController?
 
-    private(set) var renderingActive = true
-
-    /// Retains the AirDrop sharing delegate for the lifetime of one interaction.
     private var shareCoordinator: ShareCoordinator?
 
     init() {
@@ -69,13 +59,13 @@ final class AppEnvironment {
         self.activities = activities
 
         self.media = MediaManager(activities: activities, imageCache: imageCache, settings: settings)
-        self.audioVisualizer = AudioVisualizerManager()
         self.hud = HUDManager(settings: settings, audio: audio, diagnostics: diagnostics)
         let tray = TrayManager(
             persistence: persistence,
             imageCache: imageCache,
             settings: settings,
-            activities: activities
+            activities: activities,
+            diagnostics: diagnostics
         )
         self.tray = tray
         self.screenshots = ScreenshotMonitor(settings: settings, activities: activities, tray: tray)
@@ -96,7 +86,6 @@ final class AppEnvironment {
         self.note = NoteManager(persistence: persistence, diagnostics: diagnostics)
     }
 
-    /// Start all event-driven subscriptions. Called after the window is up.
     func start() {
         audio.onRouteChange = { [activities] name, symbol in
             MainActor.assumeIsolated {
@@ -122,24 +111,7 @@ final class AppEnvironment {
         focus.start()
     }
 
-    func setRenderingActive(_ active: Bool) {
-        guard renderingActive != active else { return }
-        renderingActive = active
-        media.setRenderingActive(active)
-        if !active {
-            audioVisualizer.setActive(false)
-        }
-    }
-
-    /// Open the AirDrop sheet pre-loaded with the given tray items, anchored to
-    /// the (temporarily key) overlay panel.
-    func airDrop(_ items: [DropItem]) {
-        share(items: items.map { $0.url(relativeTo: tray.storageRoot) }, via: .airdrop)
-    }
-
-    /// Share freshly dropped files via the user's configured method. The drop
-    /// URLs die when the handler returns, so the bytes are copied into a temp
-    /// staging dir first, then the service is presented anchored to the panel.
+    /// The drop URLs die when the handler returns, so the bytes are copied into a staging folder first.
     @discardableResult
     func shareDrop(_ providers: [NSItemProvider]) -> Bool {
         guard !providers.isEmpty else { return false }
@@ -150,28 +122,34 @@ final class AppEnvironment {
         return true
     }
 
-    /// Present a sharing service for `urls`, anchored to the (temporarily key)
-    /// overlay panel so the device/share picker has a window to attach to.
+    /// The view draws from this and the window controller hit-tests against it, so both must ask here.
+    var compactContent: NotchLayout.CompactContent {
+        let activity = activities.compactActivity
+        return NotchLayout.compactContent(
+            hasMedia: settings.media.compactNowPlaying && !media.track.isEmpty,
+            agentCount: activity?.agentCount,
+            activityLabel: activity.map { ActivityPresenter.compactLabel(for: $0.kind) },
+            trayItemCount: tray.items.count
+        )
+    }
+
     func share(items: [Any], via method: ShareMethod) {
         guard !items.isEmpty else { return }
-        // A share already in flight owns the only ShareCoordinator, which is the
-        // panel's path back to the passive-overlay state. Overwriting it here would
-        // deallocate it mid-share (NSSharingService.delegate is weak), so its
-        // endShareSheet() would never fire and the overlay would stay latched
-        // key-capable. Ignore the reentrant request.
+        // The share in flight owns the only ShareCoordinator. NSSharingService holds its delegate weakly, so
+        // replacing it here would leave the overlay latched key-capable.
         guard shareCoordinator == nil else {
             Log.tray.notice("Share already presenting; ignoring reentrant request")
             return
         }
         let coordinator = ShareCoordinator { [weak self] in
-            self?.windowController?.endShareSheet()
+            self?.windowController?.endKeyInteraction(.shareSheet)
             self?.tray.clearShareStaging()
             // Release after the delegate callback unwinds.
             DispatchQueue.main.async { self?.shareCoordinator = nil }
         }
         shareCoordinator = coordinator
 
-        windowController?.beginShareSheet {
+        windowController?.beginKeyInteraction(.shareSheet) {
             switch method {
             case .airdrop:
                 guard let service = NSSharingService(named: .sendViaAirDrop),
@@ -195,8 +173,6 @@ final class AppEnvironment {
     }
 }
 
-/// Keeps the overlay panel key for the whole async AirDrop interaction, restoring
-/// the passive-overlay state only when the share finishes, fails, or is cancelled.
 @MainActor
 private final class ShareCoordinator: NSObject, NSSharingServiceDelegate,
     @preconcurrency NSSharingServicePickerDelegate
@@ -259,9 +235,7 @@ private final class ShareCoordinator: NSObject, NSSharingServiceDelegate,
 }
 
 extension View {
-    /// Inject every manager so views can pull exactly what they need from the
-    /// environment. Panel trees also get their display's `NotchState`; the
-    /// Settings and onboarding windows have none.
+    /// The Settings and onboarding windows have no `NotchState`.
     @MainActor
     func injectNotchEnvironment(_ env: AppEnvironment, state: NotchState? = nil) -> some View {
         self
@@ -271,7 +245,6 @@ extension View {
             .environment(state)
             .environment(env.activities)
             .environment(env.media)
-            .environment(env.audioVisualizer)
             .environment(env.hud)
             .environment(env.tray)
             .environment(env.screenshots)

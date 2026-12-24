@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 
+import { MuseumNotice } from "@/components/museum/notice";
 import { kindLabel, type LobbyExhibition } from "@/components/museum/types";
 import { useTRPC } from "@/utils/trpc";
 
@@ -106,30 +107,21 @@ function LobbyPage() {
       {lobby.isPending ? <LobbySkeleton /> : null}
 
       {lobby.isError ? (
-        <div className="flex min-h-[60vh] flex-col items-center justify-center px-6 text-center">
-          <p className="font-museum text-4xl text-[#e8e2d5]">The doors are stuck</p>
-          <p className="mt-4 max-w-md text-sm leading-relaxed text-white/50">
-            We couldn't reach the museum's collection service. Check your connection — or try the
-            handle again.
-          </p>
-          <button
-            type="button"
-            onClick={() => lobby.refetch()}
-            className="mt-8 rounded-full border border-[#cbb87f]/50 px-7 py-3 text-[12px] tracking-[0.26em] text-[#e9dcb4] uppercase transition-colors hover:bg-[#cbb87f]/15"
-          >
-            Try again
-          </button>
-        </div>
+        <MuseumNotice
+          inLobby
+          title="The doors are stuck"
+          body="We couldn't reach the museum's collection service. Check your connection — or try the handle again."
+          onRetry={() => void lobby.refetch()}
+        />
       ) : null}
 
       {lobby.isSuccess ? (
         lobby.data.exhibitions.length === 0 ? (
-          <div className="flex min-h-[60vh] flex-col items-center justify-center px-6 text-center">
-            <p className="font-museum text-4xl text-[#e8e2d5]">Nothing on display</p>
-            <p className="mt-4 max-w-md text-sm leading-relaxed text-white/50">
-              No exhibitions have been published yet. The curators are still hanging the first show.
-            </p>
-          </div>
+          <MuseumNotice
+            inLobby
+            title="Nothing on display"
+            body="No exhibitions have been published yet. The curators are still hanging the first show."
+          />
         ) : (
           <section className="grid gap-5 px-8 pb-20 md:grid-cols-2 md:px-20 xl:grid-cols-3">
             {lobby.data.exhibitions.map((exhibition, i) => (

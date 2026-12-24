@@ -2,8 +2,6 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// The throttle that decides whether a hook removal is repaired now. Table-driven
-/// over the two rules: one repair per minute, and a hard stop after three in an hour.
 struct HookRestorePolicyTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -39,7 +37,6 @@ struct HookRestorePolicyTests {
         }
     }
 
-    /// Only the newest three timestamps can change either answer, so history stays bounded.
     @Test func recordKeepsOnlyTheDecisiveTimestamps() {
         var restores: [Date] = []
         for offset in stride(from: 600, through: 0, by: -100) {
@@ -48,7 +45,6 @@ struct HookRestorePolicyTests {
         #expect(restores == [ago(200), ago(100), ago(0)])
     }
 
-    /// A tool rewriting the file every few seconds gets exactly three repairs.
     @Test func sustainedRewritesStopAfterThreeRepairs() {
         var restores: [Date] = []
         var repairs = 0

@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { win32 } from "node:path";
 
 import {
   appDataDir,
@@ -10,68 +11,63 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect } from "effect";
 
+import { distinctRoots, joinFrom } from "../roots.ts";
 import { walkFiles } from "../walk.ts";
 import { readVscodeChat } from "./vscode.ts";
 
 const vscodeVariants = ["Code", "Code - Insiders", "VSCodium"] as const;
 
-const parentDirectory = (path: string): string => {
-  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return separator <= 0 ? path : path.slice(0, separator);
-};
-
 const roots = (host: HostEnv): ReadonlyArray<SourceRoot> => {
-  const join = (...segments: ReadonlyArray<string>) =>
-    segments.join(host.os === "win32" ? "\\" : "/");
-  const found = new Map<string, SourceRoot>();
-  const add = (path: string, label: string) => {
-    if (path !== "" && !found.has(path)) found.set(path, { path, label });
-  };
-
-  const sessionState = host.env["TURNSTASH_COPILOT_SESSION_STATE_DIR"];
-  if (sessionState !== undefined) add(sessionState, "copilot-cli-sessions");
-  else if (host.home !== "")
-    add(join(host.home, ".copilot", "session-state"), "copilot-cli-sessions");
-
-  const store = host.env["TURNSTASH_COPILOT_SESSION_STORE_DB"];
-  if (store !== undefined) add(parentDirectory(store), "copilot-cli-store");
-  else if (host.home !== "") add(join(host.home, ".copilot"), "copilot-cli-store");
-
-  const globalStorage = host.env["TURNSTASH_COPILOT_GLOBAL_STORAGE_DIR"];
-  if (globalStorage !== undefined && globalStorage !== "")
-    add(join(globalStorage, "github.copilot-chat"), "copilot-vscode-store");
-  else {
-    const appData = appDataDir(host);
-    if (appData !== "") {
-      for (const variant of vscodeVariants) {
-        add(
-          join(appData, variant, "User", "globalStorage", "github.copilot-chat"),
-          "copilot-vscode-store",
-        );
-      }
-    }
-  }
-  const workspaceStorage = host.env["TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR"];
-  if (workspaceStorage !== undefined) add(workspaceStorage, "copilot-vscode-chats");
-  else if (host.home !== "") {
-    for (const variant of vscodeVariants) {
-      add(join(appDataDir(host), variant, "User", "workspaceStorage"), "copilot-vscode-chats");
-    }
-  }
-  return [...found.values()];
+  const { env, home } = host;
+  const globalStorage = env["TURNSTASH_COPILOT_GLOBAL_STORAGE_DIR"];
+  const workspaceStorage = env["TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR"];
+  const store = env["TURNSTASH_COPILOT_SESSION_STORE_DB"];
+  const vscode = (...segments: ReadonlyArray<string>) =>
+    vscodeVariants.map((variant) => joinFrom(host, appDataDir(host), variant, "User", ...segments));
+  const candidates = [
+    {
+      label: "copilot-cli-sessions",
+      paths: [
+        env["TURNSTASH_COPILOT_SESSION_STATE_DIR"] ??
+          (home && joinFrom(host, home, ".copilot", "session-state")),
+      ],
+    },
+    {
+      label: "copilot-cli-store",
+      paths: [
+        store === undefined
+          ? home && joinFrom(host, home, ".copilot")
+          : store && win32.dirname(store),
+      ],
+    },
+    {
+      label: "copilot-vscode-store",
+      paths: globalStorage
+        ? [joinFrom(host, globalStorage, "github.copilot-chat")]
+        : vscode("globalStorage", "github.copilot-chat"),
+    },
+    {
+      label: "copilot-vscode-chats",
+      paths:
+        workspaceStorage === undefined
+          ? home
+            ? vscode("workspaceStorage")
+            : []
+          : [workspaceStorage],
+    },
+  ];
+  return distinctRoots(
+    candidates.flatMap(({ label, paths }) =>
+      paths.flatMap((path) => (path === "" ? [] : [{ path, label }])),
+    ),
+  );
 };
 
-interface StoreTable {
-  readonly table: string;
-  readonly keyColumn: string;
-  readonly required: ReadonlyArray<string>;
-}
-
-const storeTables: ReadonlyArray<StoreTable> = [
-  { table: "assistant_usage_events", keyColumn: "id", required: ["id", "session_id", "model"] },
-  { table: "sessions", keyColumn: "id", required: ["id"] },
-  { table: "turns", keyColumn: "id", required: ["id", "session_id"] },
-];
+const storeTables = [
+  { table: "assistant_usage_events", required: ["id", "session_id", "model"] },
+  { table: "sessions", required: ["id"] },
+  { table: "turns", required: ["id", "session_id"] },
+] as const;
 
 const columnsOf = (db: Database, table: string): ReadonlySet<string> =>
   new Set(
@@ -89,19 +85,13 @@ const storeDescriptors = (
   let db: Database | undefined;
   try {
     db = new Database(absolutePath, { readonly: true });
-    const descriptors: Array<SqliteTableSource> = [];
-    for (const candidate of storeTables) {
-      const columns = columnsOf(db, candidate.table);
-      if (!candidate.required.every((column) => columns.has(column))) continue;
-      descriptors.push({
-        kind: "sqlite",
-        root,
-        relativePath,
-        table: candidate.table,
-        keyColumn: candidate.keyColumn,
-      });
-    }
-    return descriptors;
+    const opened = db;
+    return storeTables
+      .filter(({ table, required }) => {
+        const columns = columnsOf(opened, table);
+        return required.every((column) => columns.has(column));
+      })
+      .map(({ table }) => ({ kind: "sqlite", root, relativePath, table, keyColumn: "id" }));
   } catch {
     // A locked, corrupt or half-replaced store yields no descriptor, which leaves the agent's
     // checkpoint where it is so the stream is retried on the next pass.

@@ -1,14 +1,14 @@
 package media
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
@@ -37,9 +37,7 @@ type PublicationOptions struct {
 
 // BuildPublication scans a selected Markdown directory into a publication.
 func BuildPublication(dir string, opts PublicationOptions) (Publication, error) {
-	if opts.Source == "" {
-		opts.Source = "markdown"
-	}
+	opts.Source = cmp.Or(opts.Source, "markdown")
 	opts.Account = markdownAccount(dir, opts.Account)
 	pages, inputs, err := parseMarkdown(dir, opts)
 	if err != nil {
@@ -74,31 +72,13 @@ func (Markdown) Parse(_ context.Context, raw ingest.Raw, _ MarkdownOptions, out 
 		return fmt.Errorf("publication exceeds the 32 MiB limit")
 	}
 	var publication Publication
-	dec := json.NewDecoder(f)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&publication); err != nil {
+	if err := ingest.DecodeStrict(f, &publication); err != nil {
 		return fmt.Errorf("publication: %w", err)
-	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("publication must contain one JSON object")
 	}
 	if err := publication.Validate(); err != nil {
 		return err
 	}
 	return out.Pages(ingest.Pages{Source: publication.Source, Account: publication.Account, Pages: publication.Pages})
-}
-
-func sensitivityRank(s string) int {
-	switch s {
-	case "normal":
-		return 0
-	case "personal":
-		return 1
-	case "confidential":
-		return 2
-	default:
-		return -1
-	}
 }
 
 func (p Publication) Validate() error {
@@ -126,15 +106,13 @@ func (p Publication) Validate() error {
 		if !fs.ValidPath(input.Name) || filepath.IsAbs(input.Name) || strings.ContainsAny(input.Name, "\\:") || !strings.EqualFold(filepath.Ext(input.Name), ".md") {
 			return fmt.Errorf("invalid publication input path %q", input.Name)
 		}
-		for _, part := range strings.Split(input.Name, "/") {
-			if strings.HasPrefix(part, ".") || part == "archive" || part == "raw" || part == "node_modules" {
-				return fmt.Errorf("publication input path %q is excluded", input.Name)
-			}
+		if slices.ContainsFunc(strings.Split(input.Name, "/"), excludedName) {
+			return fmt.Errorf("publication input path %q is excluded", input.Name)
 		}
 		if _, exists := inputs[input.Name]; exists {
 			return fmt.Errorf("duplicate publication input %q", input.Name)
 		}
-		if len(input.Bytes) > 8<<20 {
+		if len(input.Bytes) > maxPageBytes {
 			return fmt.Errorf("publication page %s exceeds 8 MiB", input.Name)
 		}
 		inputs[input.Name] = input
@@ -160,14 +138,14 @@ func (p Publication) Validate() error {
 		if err != nil {
 			return err
 		}
-		if !allowed || sensitivityRank(page.Sensitivity) < sensitivityRank(expected.Sensitivity) {
+		if !allowed || slices.Index(sensitivities, page.Sensitivity) < slices.Index(sensitivities, expected.Sensitivity) {
 			return fmt.Errorf("page %s has invalid publication sensitivity", page.Path)
 		}
-		if page.Identity != expected.Identity || page.ID != expected.ID || page.ContentHash != expected.ContentHash || page.Revision != expected.Revision || page.Title != expected.Title || page.Body != expected.Body || !reflect.DeepEqual(nonNil(page.Answers), expected.Answers) || !reflect.DeepEqual(nonNil(page.Tags), expected.Tags) || !reflect.DeepEqual(nonNil(page.Aliases), expected.Aliases) {
+		// A page may be declared more sensitive than its file says.
+		expected.Sensitivity = page.Sensitivity
+		page.Answers, page.Tags, page.Aliases = nonNil(page.Answers), nonNil(page.Tags), nonNil(page.Aliases)
+		if !reflect.DeepEqual(page, *expected) {
 			return fmt.Errorf("page %s does not match its original bytes, metadata or identity", page.Path)
-		}
-		if page.Provenance != (library.Provenance{Locator: input.Name}) {
-			return fmt.Errorf("page %s has invalid source provenance", page.Path)
 		}
 	}
 	return (library.ImportBatch{Version: 1, Pages: p.Pages}).Validate()

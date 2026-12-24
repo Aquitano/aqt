@@ -2,6 +2,7 @@ package extraction
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/aquitano/aqt/apps/bank/internal/store"
@@ -25,10 +26,8 @@ func ValidStatus(s string) error {
 // pass ever looks at again. The HTTP write route takes its status from a query
 // string, and that is the one place a caller can invent one.
 func ValidStoredStatus(s string) error {
-	for _, k := range extract.Statuses {
-		if extract.Status(s) == k {
-			return nil
-		}
+	if slices.Contains(extract.Statuses, extract.Status(s)) {
+		return nil
 	}
 	return unknownStatus(s, statusNames())
 }

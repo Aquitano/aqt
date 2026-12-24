@@ -3,36 +3,17 @@
 package x
 
 import (
-	"context"
-	"errors"
-	"net/url"
-	"os"
-	"path/filepath"
+	"bytes"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, error) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", fixture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Extractor{}.Extract(context.Background(), raw, u)
-}
-
 func TestPlainStatus(t *testing.T) {
-	rec, err := extract(t, "status-photo.html", "https://x.com/dexhorthy/status/1965203819281002523")
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec, got := extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, "status-photo.html"), "https://x.com/dexhorthy/status/1965203819281002523")
 	want := Data{
 		PostURL:      "https://x.com/dexhorthy/status/1965203819281002523",
 		Images:       []Image{{URL: "https://pbs.twimg.com/media/Gabc123.jpg?name=orig", AltText: "Image"}},
@@ -52,7 +33,7 @@ func TestPlainStatus(t *testing.T) {
 			PostedAt:     "2026-09-05T15:01:00Z",
 		}},
 	}
-	if got := rec.Data.(Data); !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("data\ngot  %+v\nwant %+v", got, want)
 	}
 	if rec.CanonicalURL != "https://x.com/dexhorthy/status/1965203819281002523" {
@@ -67,10 +48,7 @@ func TestPlainStatus(t *testing.T) {
 }
 
 func TestReplyWithQuote(t *testing.T) {
-	rec, err := extract(t, "reply-quote.html", "https://x.com/dexhorthy/status/1965203819281002524")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, got := extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, "reply-quote.html"), "https://x.com/dexhorthy/status/1965203819281002524")
 	want := Data{
 		PostURL:         "https://x.com/dexhorthy/status/1965203819281002524",
 		Images:          []Image{},
@@ -92,40 +70,24 @@ func TestReplyWithQuote(t *testing.T) {
 		}},
 		Replies: []Post{},
 	}
-	if got := rec.Data.(Data); !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("data\ngot  %+v\nwant %+v", got, want)
 	}
 }
 
 func TestLoggedOutPageHasNoMatch(t *testing.T) {
-	_, err := extract(t, "logged-out.html", "https://x.com/jack/status/20")
-	if !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "logged-out.html"), "https://x.com/jack/status/20", extractor.ErrNoMatch)
 }
 
-func TestRuleMatches(t *testing.T) {
-	rules := []extractor.Rule{Extractor{}.Rule().WithDefaults()}
-	cases := []struct {
-		url  string
-		want bool
-	}{
-		{"https://x.com/dexhorthy/status/1965203819281002523", true},
-		{"https://twitter.com/dexhorthy/status/1965203819281002523", true},
-		{"https://mobile.x.com/dexhorthy/status/1965203819281002523/photo/1", true},
-		{"https://x.com/dexhorthy", false},
-		{"https://x.com/i/lists/1965203819281002523", false},
-		{"https://example.com/dexhorthy/status/1965203819281002523", false},
-	}
-	for _, c := range cases {
-		u, err := url.Parse(c.url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != c.want {
-			t.Errorf("MatchRule(%s) = %v, want %v", c.url, ok, c.want)
-		}
-	}
+func TestMatchRule(t *testing.T) {
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
+		"https://x.com/dexhorthy/status/1965203819281002523":                true,
+		"https://twitter.com/dexhorthy/status/1965203819281002523":          true,
+		"https://mobile.x.com/dexhorthy/status/1965203819281002523/photo/1": true,
+		"https://x.com/dexhorthy":                                           false,
+		"https://x.com/i/lists/1965203819281002523":                         false,
+		"https://example.com/dexhorthy/status/1965203819281002523":          false,
+	})
 }
 
 func TestPhotoOnlyPostUsesPopulatedCopyAndKeepsImageMetadata(t *testing.T) {
@@ -145,12 +107,8 @@ func TestPhotoOnlyPostUsesPopulatedCopyAndKeepsImageMetadata(t *testing.T) {
  <div role="link"><a href="/quoted/status/456"><time></time></a>
  <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/quoted.jpg" alt="Quoted image"></div></div>
  </article>`)
-	u, _ := url.Parse("https://x.com/author/status/123/photo/1")
-	rec, err := (Extractor{}).Extract(context.Background(), raw, u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := rec.Data.(Data)
+	const pageURL = "https://x.com/author/status/123/photo/1"
+	rec, data := extractortest.Read[Data](t, Extractor, raw, pageURL)
 	want := []Image{
 		{URL: "https://pbs.twimg.com/media/photo?format=jpg&name=orig", AltText: "A blue house"},
 		{URL: "https://pbs.twimg.com/media/second.jpg?name=orig", AltText: ""},
@@ -161,10 +119,7 @@ func TestPhotoOnlyPostUsesPopulatedCopyAndKeepsImageMetadata(t *testing.T) {
 	if rec.Title != "@author: A blue house" || !strings.Contains(rec.SearchText, "A blue house") || strings.Contains(rec.SearchText, "Quoted image") {
 		t.Fatalf("title = %q, search text = %q", rec.Title, rec.SearchText)
 	}
-	rec, err = (Extractor{}).Extract(context.Background(), []byte(strings.ReplaceAll(string(raw), "A blue house", "Image")), u)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec, _ = extractortest.Read[Data](t, Extractor, bytes.ReplaceAll(raw, []byte("A blue house"), []byte("Image")), pageURL)
 	if rec.Title != "@author: Photo post" {
 		t.Fatalf("title without descriptive alt text = %q", rec.Title)
 	}

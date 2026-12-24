@@ -4,6 +4,7 @@ import {
   artwork,
   artworkCustomField,
   artworkTag,
+  artworkTypes,
   mediaAsset,
   tag,
 } from "@aqt/gallery-db/schema/gallery";
@@ -27,21 +28,16 @@ import {
 import { z } from "zod";
 
 import { deleteArtworkCacheFiles, deleteArtworkFiles } from "../../media/delete-files";
-import {
-  fetchMuseumObject,
-  guessArtworkType,
-  type MuseumSource,
-  parseMuseumUrl,
-} from "../../media/museum-import";
+import { fetchMuseumObject, guessArtworkType, parseMuseumUrl } from "../../media/museum-import";
 import { mediaKey } from "../../media/paths";
 import { warmArtworkImages } from "../../media/public-image";
 import { mediaRows } from "../../media/rows";
 import { mediaStore } from "../../media/store";
-import { importMediaFromUrls, uploadErrorResponse } from "../../media/upload";
+import { importMediaFromUrls, mapWithConcurrency } from "../../media/upload";
 import { importRateLimiter } from "../../rate-limit";
 import { protectedProcedure, router } from "../index";
 import { findOrCreateArtistByName } from "./artists";
-import { artworkTypes, visibleToUser } from "./gallery-helpers";
+import { hasValues, requireOwnArtwork, visibleToUser } from "./gallery-helpers";
 import { replaceArtworkTags, setArtworkTagsSchema } from "./tags";
 
 /** First 3–4 digit run in a free-text year ("c. 1920", "1484-1486" → 1920,
@@ -112,8 +108,6 @@ const artworkUpdateSchema = artworkDetailSchema.extend({
   artworkId: z.string().min(1),
 });
 
-type ArtworkDetailInput = z.infer<typeof artworkDetailSchema>;
-
 const customFieldSchema = z.object({
   label: z.string().min(1),
   value: z.string(),
@@ -124,8 +118,7 @@ const customFieldSchema = z.object({
     .describe("Sort position; defaults to the entry's index in the array."),
 });
 
-const enrichItemSchema = artworkDetailSchema.extend({
-  artworkId: z.string().min(1),
+const artworkDetailsSchema = artworkDetailSchema.extend({
   tagNames: setArtworkTagsSchema.shape.tagNames.optional(),
   customFields: z.array(customFieldSchema).optional(),
 });
@@ -134,7 +127,7 @@ const enrichItemSchema = artworkDetailSchema.extend({
  * optional) the metadata the new artwork should carry. The same fields as
  * `update_artwork`, so an agent can import image + details in one call instead
  * of import → enrich. */
-const importItemSchema = artworkDetailSchema.extend({
+const importItemSchema = artworkDetailsSchema.extend({
   url: z.string().url().describe("The image URL to download into the archive."),
   title: z
     .string()
@@ -142,37 +135,7 @@ const importItemSchema = artworkDetailSchema.extend({
     .max(200)
     .optional()
     .describe("Display title for the new artwork. Defaults to the image filename."),
-  tagNames: setArtworkTagsSchema.shape.tagNames.optional(),
-  customFields: z.array(customFieldSchema).optional(),
 });
-
-type EnrichResult =
-  | { artworkId: string; ok: true }
-  | { artworkId: string; ok: false; error: string };
-
-/** Maps a (partial) update input to the Drizzle `set` object, including only
- * the keys the caller actually provided. */
-function artworkSetValues(input: ArtworkDetailInput): Partial<typeof artwork.$inferInsert> {
-  const set: Partial<typeof artwork.$inferInsert> = {};
-  if (input.title !== undefined) set.title = input.title;
-  if (input.artist !== undefined) set.artist = input.artist;
-  if (input.artistId !== undefined) set.artistId = input.artistId;
-  if (input.artworkType !== undefined) set.artworkType = input.artworkType;
-  if (input.year !== undefined) set.year = input.year;
-  if (input.medium !== undefined) set.medium = input.medium;
-  if (input.dimensions !== undefined) set.dimensions = input.dimensions;
-  if (input.seenAt !== undefined) {
-    set.seenAt = input.seenAt ? new Date(input.seenAt) : null;
-  }
-  if (input.rating !== undefined) set.rating = input.rating;
-  if (input.review !== undefined) set.review = input.review;
-  if (input.thoughts !== undefined) set.thoughts = input.thoughts;
-  if (input.description !== undefined) set.description = input.description;
-  if (input.story !== undefined) set.story = input.story;
-  if (input.funFacts !== undefined) set.funFacts = input.funFacts;
-  if (input.sourceUrl !== undefined) set.sourceUrl = input.sourceUrl;
-  return set;
-}
 
 /** A linked artist must be one the caller can see — their own or a seeded
  * global artist (`user_id` null). Stops one user pointing an artwork at
@@ -188,100 +151,128 @@ async function assertArtistLinkable(artistId: string, userId: string) {
   }
 }
 
-/** Remove a freshly-imported artwork (and its files) when a later enrichment
- * step fails, so a half-imported object doesn't leave an orphaned, unenriched
- * draft the user never asked to keep. Mirrors the `purge` mutation. */
-async function purgeImportedArtwork(userId: string, artworkId: string) {
+/** Remove an artwork, its cascading rows and its stored files. Returns whether
+ * the caller owned one to remove. */
+async function purgeArtwork(userId: string, artworkId: string) {
+  // The FK cascade drops the media_asset rows, so read their paths first.
   const assets = await db
-    .select({
-      storagePath: mediaAsset.storagePath,
-      thumbnailPath: mediaAsset.thumbnailPath,
-    })
+    .select({ storagePath: mediaAsset.storagePath, thumbnailPath: mediaAsset.thumbnailPath })
     .from(mediaAsset)
     .where(and(eq(mediaAsset.artworkId, artworkId), eq(mediaAsset.userId, userId)));
   const deleted = await db
     .delete(artwork)
     .where(and(eq(artwork.id, artworkId), eq(artwork.userId, userId)))
     .returning({ id: artwork.id });
-  if (deleted.length > 0) {
-    await deleteArtworkFiles({
-      store: mediaStore,
-      artworkId,
-      assetKeys: assets.flatMap((a) => [mediaKey(a.storagePath), mediaKey(a.thumbnailPath)]),
-    });
-  }
+  if (deleted.length === 0) return false;
+  await deleteArtworkFiles({
+    store: mediaStore,
+    artworkId,
+    assetKeys: assets.flatMap((a) => [mediaKey(a.storagePath), mediaKey(a.thumbnailPath)]),
+  });
+  return true;
 }
 
-/** Patch an artwork's editable columns. Shared by the `update` mutation and
- * the batch `enrich`, so single-item and batch edits can't diverge. */
-async function updateArtwork(userId: string, input: z.infer<typeof artworkUpdateSchema>) {
-  if (input.artistId) {
-    await assertArtistLinkable(input.artistId, userId);
-  }
-  const setValues = artworkSetValues(input);
-  const where = and(eq(artwork.id, input.artworkId), eq(artwork.userId, userId));
-
-  // Nothing to change (id only) — return the current row instead of
-  // asking Drizzle to run an empty `set`, which would throw.
-  if (Object.keys(setValues).length === 0) {
-    const rows = await db.select().from(artwork).where(where).limit(1);
-    if (!rows[0]) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "Artwork not found" });
-    }
-    return rows[0];
-  }
-
-  const rows = await db.update(artwork).set(setValues).where(where).returning();
-
-  // A write that matched no owned row is a failure, not a no-op — so an
-  // agent calling update_artwork with a wrong id sees an error.
-  if (!rows[0]) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Artwork not found" });
-  }
-  return rows[0];
+/** Patch an artwork's editable columns. A patch that matches no owned row is an
+ * error, not a no-op, so an agent calling with a wrong id notices. */
+async function updateArtwork(
+  userId: string,
+  { artworkId, seenAt, ...fields }: z.infer<typeof artworkUpdateSchema>,
+) {
+  const existing = await requireOwnArtwork(userId, artworkId);
+  if (fields.artistId) await assertArtistLinkable(fields.artistId, userId);
+  const patch = { ...fields, seenAt: typeof seenAt === "string" ? new Date(seenAt) : seenAt };
+  if (!hasValues(patch)) return existing;
+  const [updated] = await db
+    .update(artwork)
+    .set(patch)
+    .where(eq(artwork.id, artworkId))
+    .returning();
+  return updated;
 }
 
-/** Replace an artwork's custom label/value rows in array order. Shared by the
- * `setCustomFields` mutation and the batch `enrich`. */
+/** Replace an artwork's custom label/value rows in array order. */
 async function replaceCustomFields(
   userId: string,
   artworkId: string,
   fields: z.infer<typeof customFieldSchema>[],
 ) {
-  const ownedRows = await db
-    .select({ id: artwork.id })
-    .from(artwork)
-    .where(and(eq(artwork.id, artworkId), eq(artwork.userId, userId)))
-    .limit(1);
-
-  if (!ownedRows[0]) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Artwork not found" });
-  }
-
-  await db.delete(artworkCustomField).where(eq(artworkCustomField.artworkId, artworkId));
-
-  if (fields.length === 0) {
-    return [];
-  }
-
-  return db
-    .insert(artworkCustomField)
-    .values(
-      fields.map((field, index) => ({
-        id: crypto.randomUUID(),
-        artworkId,
-        label: field.label,
-        value: field.value,
-        position: field.position ?? index,
-      })),
-    )
-    .returning();
+  await requireOwnArtwork(userId, artworkId);
+  return db.transaction(async (tx) => {
+    await tx.delete(artworkCustomField).where(eq(artworkCustomField.artworkId, artworkId));
+    if (fields.length === 0) return [];
+    return tx
+      .insert(artworkCustomField)
+      .values(
+        fields.map((field, index) => ({
+          ...field,
+          id: crypto.randomUUID(),
+          artworkId,
+          position: field.position ?? index,
+        })),
+      )
+      .returning();
+  });
 }
 
-/** Enrichment items are independent, so they run in small parallel batches: a
- * 50-item call isn't ~150 strictly-sequential round trips, and in-flight DB
- * work stays bounded. Order is preserved. */
-const ENRICH_CONCURRENCY = 5;
+/** Everything `enrich` and the importers can set on one artwork. */
+async function applyDetails(
+  userId: string,
+  artworkId: string,
+  { tagNames, customFields, ...fields }: z.infer<typeof artworkDetailsSchema>,
+) {
+  if (hasValues(fields)) await updateArtwork(userId, { artworkId, ...fields });
+  if (tagNames) await replaceArtworkTags(userId, { artworkId, tagNames });
+  if (customFields) await replaceCustomFields(userId, artworkId, customFields);
+}
+
+/** Items of a batch are independent, so they run a few at a time: a 50-item
+ * call isn't ~150 strictly sequential round trips. */
+const BATCH_CONCURRENCY = 5;
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Imports fetch arbitrary upstream URLs server-side, so throttle by image count
+ * (covers the HTTP API and the MCP tools, which share these procedures). */
+function chargeImportBudget(userId: string, images: number) {
+  const limit = importRateLimiter.check(userId, images);
+  if (limit.ok) return;
+  throw new TRPCError({
+    code: "TOO_MANY_REQUESTS",
+    message: `Import rate limit reached — try again in ${Math.ceil(limit.retryAfterMs / 1000)}s.`,
+  });
+}
+
+/** Undo an import whose details could not be applied, so a failed item leaves no
+ * half-imported draft behind. */
+async function rollbackOnError(userId: string, artworkId: string, apply: () => Promise<void>) {
+  try {
+    await apply();
+  } catch (error) {
+    await purgeArtwork(userId, artworkId).catch(() => {});
+    throw error;
+  }
+}
+
+function warmImages(ownerId: string, artworkIds: string[]) {
+  void warmArtworkImages({ store: mediaStore, rows: mediaRows, ownerId, artworkIds });
+}
+
+/** Relative image paths for the owner-facing API. An uploaded asset streams from
+ * the owner-auth /media route; external images, and every other user's work, go
+ * through the public proxy, which also serves the owner's own drafts. */
+function imagePaths(artworkId: string, assetId: string | null, hasExternal: boolean) {
+  if (assetId) {
+    return {
+      thumbnailUrl: `/media/${assetId}/thumb`,
+      originalUrl: `/media/${assetId}/original`,
+    };
+  }
+  if (!hasExternal) return null;
+  return {
+    thumbnailUrl: `/public-image/artwork/${artworkId}/thumb`,
+    originalUrl: `/public-image/artwork/${artworkId}/full`,
+  };
+}
 
 export const artworksRouter = router({
   list: protectedProcedure
@@ -359,19 +350,14 @@ export const artworksRouter = router({
           : undefined,
       ].filter((filter) => filter !== undefined);
 
-      // Stable, intuitive ordering: NULL ratings sort last (DESC would float
-      // unrated works above 5-star ones), and every sort has archivedAt as a
-      // deterministic tiebreaker so equal keys (and any paging) are stable.
-      // Across everyone, own works lead like the spaces wall.
-      const sortBy =
-        input?.sort === "oldest"
-          ? [asc(artwork.archivedAt)]
-          : input?.sort === "title"
-            ? [asc(artwork.title), desc(artwork.archivedAt)]
-            : input?.sort === "rating"
-              ? [sql`${artwork.rating} desc nulls last`, desc(artwork.archivedAt)]
-              : [desc(artwork.archivedAt)];
-      const orderBy = everyone ? [desc(isOwn), ...sortBy] : sortBy;
+      // Unrated works sort last, and archivedAt breaks ties so paging is stable.
+      const newest = desc(artwork.archivedAt);
+      const sortBy = {
+        newest: [newest],
+        oldest: [asc(artwork.archivedAt)],
+        title: [asc(artwork.title), newest],
+        rating: [sql`${artwork.rating} desc nulls last`, newest],
+      }[input?.sort ?? "newest"];
 
       const rows = await db
         .select({
@@ -384,62 +370,54 @@ export const artworksRouter = router({
           dimensions: artwork.dimensions,
           rating: artwork.rating,
           archivedAt: artwork.archivedAt,
-          assetId: mediaAsset.id,
-          assetWidth: mediaAsset.width,
-          assetHeight: mediaAsset.height,
-          mimeType: mediaAsset.mimeType,
           imageUrl: artwork.imageUrl,
           externalThumbUrl: artwork.thumbnailUrl,
           imageWidth: artwork.imageWidth,
           imageHeight: artwork.imageHeight,
+          asset: mediaAsset,
         })
         .from(artwork)
         .leftJoin(mediaAsset, eq(mediaAsset.id, artwork.primaryAssetId))
         .where(and(...filters))
-        .orderBy(...orderBy)
+        // Across everyone, own works lead like the spaces wall.
+        .orderBy(...(everyone ? [desc(isOwn), ...sortBy] : sortBy))
         .limit(input?.limit ?? Number.MAX_SAFE_INTEGER)
         .offset(input?.cursor ?? 0);
 
-      let scopedRows = rows;
+      // Year is free text ("c. 1920", "1484-1486"), so the range runs in JS off
+      // a parsed leading year, and a work without one is excluded.
+      const { yearFrom = -Infinity, yearTo = Infinity } = input ?? {};
+      const inRange =
+        Number.isFinite(yearFrom) || Number.isFinite(yearTo)
+          ? rows.filter((row) => {
+              const year = parseYear(row.year);
+              return year !== null && year >= yearFrom && year <= yearTo;
+            })
+          : rows;
 
-      // Year is free text ("c. 1920", "1484-1486"), so the range filter runs
-      // in JS off a parsed leading year rather than in SQL. A work with no
-      // parseable year is excluded once a bound is set.
-      if (input?.yearFrom != null || input?.yearTo != null) {
-        const from = input.yearFrom ?? Number.NEGATIVE_INFINITY;
-        const to = input.yearTo ?? Number.POSITIVE_INFINITY;
-        scopedRows = scopedRows.filter((row) => {
-          const y = parseYear(row.year);
-          return y != null && y >= from && y <= to;
-        });
-      }
-
-      if (scopedRows.length === 0) {
-        return [];
-      }
-
-      const artworkIds = scopedRows.map((row) => row.id);
       const tagRows = await db
-        .select({
-          artworkId: artworkTag.artworkId,
-          id: tag.id,
-          name: tag.name,
-          slug: tag.slug,
-        })
+        .select({ artworkId: artworkTag.artworkId, id: tag.id, name: tag.name, slug: tag.slug })
         .from(artworkTag)
         .innerJoin(tag, eq(tag.id, artworkTag.tagId))
-        .where(and(inArray(artworkTag.artworkId, artworkIds), eq(tag.userId, userId)));
+        .where(
+          and(
+            inArray(
+              artworkTag.artworkId,
+              inRange.map((row) => row.id),
+            ),
+            eq(tag.userId, userId),
+          ),
+        );
+      const tagsByArtwork = Map.groupBy(tagRows, (row) => row.artworkId);
 
-      return scopedRows.map((row) => {
-        // An artwork has an image if it was uploaded (a media asset) or
-        // carries an external source URL (seeded content). The owner's
-        // asset-backed images stream from the owner-auth /media route;
-        // external ones, and every other user's published work, go through
-        // the public proxy/cache, which also serves the owner's own
-        // unpublished artworks. Either way the browser never hotlinks.
+      return inRange.map((row) => {
         const own = row.userId === userId;
-        const hasImage = Boolean(row.assetId || row.imageUrl || row.externalThumbUrl);
-        const ownAsset = own && row.assetId;
+        const ownAsset = own ? row.asset : null;
+        const image = imagePaths(
+          row.id,
+          ownAsset?.id ?? null,
+          Boolean(row.asset || row.imageUrl || row.externalThumbUrl),
+        );
         return {
           id: row.id,
           isOwn: own,
@@ -450,27 +428,13 @@ export const artworksRouter = router({
           dimensions: row.dimensions,
           rating: own ? row.rating : null,
           archivedAt: row.archivedAt,
-          assetId: ownAsset ? row.assetId : null,
-          mimeType: ownAsset ? row.mimeType : null,
-          width: row.assetWidth ?? row.imageWidth,
-          height: row.assetHeight ?? row.imageHeight,
-          thumbnailUrl: ownAsset
-            ? `/media/${row.assetId}/thumb`
-            : hasImage
-              ? `/public-image/artwork/${row.id}/thumb`
-              : null,
-          originalUrl: ownAsset
-            ? `/media/${row.assetId}/original`
-            : hasImage
-              ? `/public-image/artwork/${row.id}/full`
-              : null,
-          tags: tagRows
-            .filter((tagRow) => tagRow.artworkId === row.id)
-            .map((tagRow) => ({
-              id: tagRow.id,
-              name: tagRow.name,
-              slug: tagRow.slug,
-            })),
+          assetId: ownAsset?.id ?? null,
+          mimeType: ownAsset?.mimeType ?? null,
+          width: row.asset?.width ?? row.imageWidth,
+          height: row.asset?.height ?? row.imageHeight,
+          thumbnailUrl: image?.thumbnailUrl ?? null,
+          originalUrl: image?.originalUrl ?? null,
+          tags: (tagsByArtwork.get(row.id) ?? []).map(({ id, name, slug }) => ({ id, name, slug })),
         };
       });
     }),
@@ -486,25 +450,20 @@ export const artworksRouter = router({
     })
     .input(z.object({ artworkId: z.string().min(1) }))
     .query(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const rows = await db
+      const [item] = await db
         .select()
         .from(artwork)
         .where(
           and(
             eq(artwork.id, input.artworkId),
-            eq(artwork.userId, userId),
+            eq(artwork.userId, ctx.session.user.id),
             isNull(artwork.deletedAt),
           ),
         )
         .limit(1);
-      const item = rows[0];
+      if (!item) return null;
 
-      if (!item) {
-        return null;
-      }
-
-      const [assets, customFields, tagRows] = await Promise.all([
+      const [assets, customFields, tags] = await Promise.all([
         db.select().from(mediaAsset).where(eq(mediaAsset.artworkId, item.id)),
         db
           .select()
@@ -517,34 +476,20 @@ export const artworksRouter = router({
           .innerJoin(tag, eq(tag.id, artworkTag.tagId))
           .where(eq(artworkTag.artworkId, item.id)),
       ]);
-
-      // Resolve a single display image the same way `list` does: the
-      // uploaded asset when present, else the external source through the
-      // proxy (which serves the owner's own unpublished artworks too).
-      const primaryAsset = assets[0];
-      const hasExternal = Boolean(item.imageUrl || item.thumbnailUrl);
-      const image = primaryAsset
-        ? {
-            thumbnailUrl: `/media/${primaryAsset.id}/thumb`,
-            originalUrl: `/media/${primaryAsset.id}/original`,
-          }
-        : hasExternal
-          ? {
-              thumbnailUrl: `/public-image/artwork/${item.id}/thumb`,
-              originalUrl: `/public-image/artwork/${item.id}/full`,
-            }
-          : null;
-
       return {
         artwork: item,
-        image,
+        image: imagePaths(
+          item.id,
+          assets[0]?.id ?? null,
+          Boolean(item.imageUrl || item.thumbnailUrl),
+        ),
         mediaAssets: assets.map((asset) => ({
           ...asset,
           thumbnailUrl: `/media/${asset.id}/thumb`,
           originalUrl: `/media/${asset.id}/original`,
         })),
         customFields,
-        tags: tagRows,
+        tags,
       };
     }),
 
@@ -561,9 +506,6 @@ export const artworksRouter = router({
     .input(artworkUpdateSchema)
     .mutation(({ ctx, input }) => updateArtwork(ctx.session.user.id, input)),
 
-  /** Batch form of `update` + `tags.setArtworkTags` + `setCustomFields`: the
-   * one call an agent makes after an import. Items apply independently, so a
-   * few bad ids don't sink the rest. */
   enrich: protectedProcedure
     .meta({
       mcp: {
@@ -573,39 +515,28 @@ export const artworksRouter = router({
           "Patch details, tags, and custom fields for up to 50 artworks in a single call — the batch form of update_artwork + set_artwork_tags + set_artwork_custom_fields. Use this right after import_artworks_from_urls instead of one update per piece. Per item: any artwork fields to set (same as update_artwork), an optional tagNames array (replaces that artwork's tags), and an optional customFields array (replaces its label/value rows). Items are applied independently — the result lists { artworkId, ok, error } per item, so a few failures don't sink the rest.",
       },
     })
-    .input(z.object({ items: z.array(enrichItemSchema).min(1).max(50) }))
-    .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const applyOne = async (item: z.infer<typeof enrichItemSchema>): Promise<EnrichResult> => {
-        const { artworkId, tagNames, customFields, ...fields } = item;
-        try {
-          if (Object.keys(fields).length > 0) {
-            await updateArtwork(userId, { artworkId, ...fields });
+    .input(
+      z.object({
+        items: z
+          .array(artworkDetailsSchema.extend({ artworkId: z.string().min(1) }))
+          .min(1)
+          .max(50),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => ({
+      results: await mapWithConcurrency(
+        input.items,
+        BATCH_CONCURRENCY,
+        async ({ artworkId, ...details }) => {
+          try {
+            await applyDetails(ctx.session.user.id, artworkId, details);
+            return { artworkId, ok: true as const };
+          } catch (error) {
+            return { artworkId, ok: false as const, error: errorMessage(error) };
           }
-          if (tagNames !== undefined) {
-            await replaceArtworkTags(userId, { artworkId, tagNames });
-          }
-          if (customFields !== undefined) {
-            await replaceCustomFields(userId, artworkId, customFields);
-          }
-          return { artworkId, ok: true };
-        } catch (error) {
-          return {
-            artworkId,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      };
-
-      const results: EnrichResult[] = [];
-      for (let i = 0; i < input.items.length; i += ENRICH_CONCURRENCY) {
-        results.push(
-          ...(await Promise.all(input.items.slice(i, i + ENRICH_CONCURRENCY).map(applyOne))),
-        );
-      }
-      return { results };
-    }),
+        },
+      ),
+    })),
 
   /** Soft-delete: hide the artwork from the archive and the public render
    * but keep it (and its files) restorable. `purge` is the irreversible
@@ -639,8 +570,6 @@ export const artworksRouter = router({
       return { ok: true, deleted: updated.length > 0 };
     }),
 
-  /** Bring a soft-deleted artwork back into the archive. Its room
-   * memberships were preserved, so it reappears wherever it was hung. */
   restore: protectedProcedure
     .meta({
       mcp: {
@@ -653,23 +582,15 @@ export const artworksRouter = router({
     })
     .input(z.object({ artworkId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      const updated = await db
+      await requireOwnArtwork(ctx.session.user.id, input.artworkId);
+      const [restored] = await db
         .update(artwork)
         .set({ deletedAt: null })
-        .where(and(eq(artwork.id, input.artworkId), eq(artwork.userId, userId)))
+        .where(eq(artwork.id, input.artworkId))
         .returning();
-      if (!updated[0]) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Artwork not found",
-        });
-      }
-      return updated[0];
+      return restored;
     }),
 
-  /** Permanently remove an artwork and its media (files + cascade rows).
-   * Irreversible; the placement rows in any room cascade away. */
   purge: protectedProcedure
     .meta({
       mcp: {
@@ -682,37 +603,11 @@ export const artworksRouter = router({
       },
     })
     .input(z.object({ artworkId: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      // Read the asset paths before the FK cascade drops the media_asset
-      // rows. Scoped to the owner so this can never reveal another user's
-      // paths; the delete below is the authoritative ownership gate.
-      const assets = await db
-        .select({
-          storagePath: mediaAsset.storagePath,
-          thumbnailPath: mediaAsset.thumbnailPath,
-        })
-        .from(mediaAsset)
-        .where(and(eq(mediaAsset.artworkId, input.artworkId), eq(mediaAsset.userId, userId)));
+    .mutation(async ({ ctx, input }) => ({
+      ok: true,
+      purged: await purgeArtwork(ctx.session.user.id, input.artworkId),
+    })),
 
-      const deleted = await db
-        .delete(artwork)
-        .where(and(eq(artwork.id, input.artworkId), eq(artwork.userId, userId)))
-        .returning({ id: artwork.id });
-
-      // Only unlink files when we actually owned and removed the row.
-      if (deleted.length > 0) {
-        await deleteArtworkFiles({
-          store: mediaStore,
-          artworkId: input.artworkId,
-          assetKeys: assets.flatMap((a) => [mediaKey(a.storagePath), mediaKey(a.thumbnailPath)]),
-        });
-      }
-      return { ok: true, purged: deleted.length > 0 };
-    }),
-
-  /** Choose which uploaded asset is the artwork's hero image (the one the
-   * grids and 3D wall show). The asset must belong to this artwork. */
   setPrimaryAsset: protectedProcedure
     .meta({
       mcp: {
@@ -723,90 +618,43 @@ export const artworksRouter = router({
         idempotent: true,
       },
     })
-    .input(
-      z.object({
-        artworkId: z.string().min(1),
-        assetId: z.string().min(1),
-      }),
-    )
-    .mutation(async ({ ctx, input }) => {
+    .input(z.object({ artworkId: z.string().min(1), assetId: z.string().min(1) }))
+    .mutation(async ({ ctx, input: { artworkId, assetId } }) => {
       const userId = ctx.session.user.id;
-      const owned = await db
-        .select({ id: mediaAsset.id })
-        .from(mediaAsset)
-        .where(
-          and(
-            eq(mediaAsset.id, input.assetId),
-            eq(mediaAsset.artworkId, input.artworkId),
-            eq(mediaAsset.userId, userId),
-          ),
-        )
-        .limit(1);
-      if (!owned[0]) {
+      const isMember = and(
+        eq(mediaAsset.id, assetId),
+        eq(mediaAsset.artworkId, artworkId),
+        eq(mediaAsset.userId, userId),
+      );
+      if ((await db.$count(mediaAsset, isMember)) === 0) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "Asset does not belong to this artwork",
         });
       }
-      const updated = await db
+      const [updated] = await db
         .update(artwork)
-        .set({ primaryAssetId: input.assetId })
-        .where(and(eq(artwork.id, input.artworkId), eq(artwork.userId, userId)))
+        .set({ primaryAssetId: assetId })
+        .where(and(eq(artwork.id, artworkId), eq(artwork.userId, userId)))
         .returning();
-      if (!updated[0]) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Artwork not found",
-        });
-      }
       // The capped-webp cache is keyed by artwork id, so it still holds the
-      // previous asset's pixels — and published works serve it immutable.
-      // Purge it here so the new primary asset is re-derived on next request.
-      await deleteArtworkCacheFiles({
-        store: mediaStore,
-        artworkId: input.artworkId,
-      });
-      void warmArtworkImages({
-        store: mediaStore,
-        rows: mediaRows,
-        ownerId: userId,
-        artworkIds: [input.artworkId],
-      });
-      return updated[0];
+      // previous asset's pixels, and published works serve it immutable.
+      await deleteArtworkCacheFiles({ store: mediaStore, artworkId });
+      warmImages(userId, [artworkId]);
+      return updated;
     }),
 
-  bulkUpdate: protectedProcedure
-    .input(z.object({ artworks: z.array(artworkUpdateSchema) }))
+  bulkSetType: protectedProcedure
+    .input(z.object({ artworkIds: z.array(z.string().min(1)), artworkType: z.enum(artworkTypes) }))
     .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-
-      // Atomic: an unlinkable artist or a failed write on any item rolls back
-      // the whole batch rather than leaving it half-applied. The artist
-      // visibility check is a read of unrelated rows, so it stays on `db`.
-      return db.transaction(async (tx) => {
-        const updated = [];
-        for (const item of input.artworks) {
-          if (item.artistId) {
-            await assertArtistLinkable(item.artistId, userId);
-          }
-          const setValues = artworkSetValues(item);
-          if (Object.keys(setValues).length === 0) continue;
-          const rows = await tx
-            .update(artwork)
-            .set(setValues)
-            .where(and(eq(artwork.id, item.artworkId), eq(artwork.userId, userId)))
-            .returning();
-          if (rows[0]) {
-            updated.push(rows[0]);
-          }
-        }
-        return updated;
-      });
+      await db
+        .update(artwork)
+        .set({ artworkType: input.artworkType })
+        .where(and(inArray(artwork.id, input.artworkIds), eq(artwork.userId, ctx.session.user.id)));
     }),
 
-  /** Import artworks from remote image URLs. Each URL is downloaded once
-   * and stored as a media asset (same as an upload) so the gallery never
-   * relies on the third-party URL afterwards. */
+  /** Each URL is downloaded once and stored as a media asset, the same as an
+   * upload, so the gallery never relies on the third-party URL afterwards. */
   importFromUrl: protectedProcedure
     .meta({
       mcp: {
@@ -818,105 +666,38 @@ export const artworksRouter = router({
     })
     .input(z.object({ items: z.array(importItemSchema).min(1).max(25) }))
     .mutation(async ({ ctx, input }) => {
-      // Imports fetch arbitrary upstream URLs server-side, so throttle by
-      // image count (covers both the HTTP API and the MCP import tool, which
-      // share this procedure).
-      const limit = importRateLimiter.check(ctx.session.user.id, input.items.length);
-      if (!limit.ok) {
-        throw new TRPCError({
-          code: "TOO_MANY_REQUESTS",
-          message: `Import rate limit reached — try again in ${Math.ceil(
-            limit.retryAfterMs / 1000,
-          )}s.`,
-        });
-      }
-
-      const result = await importMediaFromUrls({
-        items: input.items,
-        store: mediaStore,
-        userId: ctx.session.user.id,
-      });
-      if (!result.ok) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: uploadErrorResponse(result.error).body.error,
-        });
-      }
-
       const userId = ctx.session.user.id;
-      type Outcome =
-        | { ok: true; artwork: { artworkId: string; title: string } }
-        | { ok: false; url: string; error: string };
-
-      const applyOne = async (
-        item: z.infer<typeof importItemSchema>,
-        { artworkId, title }: { artworkId: string; title: string },
-      ): Promise<Outcome> => {
-        const { url, title: _title, tagNames, customFields, ...fields } = item;
-        try {
-          if (Object.keys(fields).length > 0) {
-            await updateArtwork(userId, { artworkId, ...fields });
-          }
-          if (tagNames !== undefined) {
-            await replaceArtworkTags(userId, { artworkId, tagNames });
-          }
-          if (customFields !== undefined) {
-            await replaceCustomFields(userId, artworkId, customFields);
-          }
-          return { ok: true, artwork: { artworkId, title } };
-        } catch (error) {
-          // Roll the orphaned draft back so the archive stays clean;
-          // mirrors importFromMuseumObject's per-item rollback.
-          await purgeImportedArtwork(userId, artworkId).catch(() => {});
-          return {
-            ok: false,
-            url,
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
-      };
-
-      // importMediaFromUrls preserves item order (mapWithConcurrency indexes
-      // results, and the stored files keep that order), so uploaded[i] is
-      // the artwork for input.items[i]. Batched like enrich, in input order.
-      const pairs = result.uploaded.flatMap((uploaded, index) => {
-        const item = input.items[index];
-        return item ? [{ item, uploaded }] : [];
-      });
-      const outcomes: Outcome[] = [];
-      for (let i = 0; i < pairs.length; i += ENRICH_CONCURRENCY) {
-        outcomes.push(
-          ...(await Promise.all(
-            pairs.slice(i, i + ENRICH_CONCURRENCY).map((p) => applyOne(p.item, p.uploaded)),
-          )),
-        );
+      chargeImportBudget(userId, input.items.length);
+      const result = await importMediaFromUrls({ items: input.items, store: mediaStore, userId });
+      if (!result.ok) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: result.error });
       }
 
-      const imported: Array<{ artworkId: string; title: string }> = [];
-      const failed: Array<{ url: string; error: string }> = [];
-      for (const outcome of outcomes) {
-        if (outcome.ok) {
-          imported.push(outcome.artwork);
-        } else {
-          failed.push({ url: outcome.url, error: outcome.error });
-        }
-      }
-
-      void warmArtworkImages({
-        store: mediaStore,
-        rows: mediaRows,
-        ownerId: userId,
-        artworkIds: imported.map((u) => u.artworkId),
-      });
+      // uploaded[i] is the artwork for items[i].
+      const outcomes = await mapWithConcurrency(
+        result.uploaded.map((uploaded, i) => ({ ...uploaded, item: input.items[i] })),
+        BATCH_CONCURRENCY,
+        async ({ artworkId, title, item }) => {
+          const { url = "", title: _stored, ...details } = item ?? {};
+          try {
+            await rollbackOnError(userId, artworkId, () =>
+              applyDetails(userId, artworkId, details),
+            );
+            return { imported: { artworkId, title } };
+          } catch (error) {
+            return { failed: { url, error: errorMessage(error) } };
+          }
+        },
+      );
+      const imported = outcomes.flatMap((o) => o.imported ?? []);
+      const failed = outcomes.flatMap((o) => o.failed ?? []);
+      warmImages(
+        userId,
+        imported.map((a) => a.artworkId),
+      );
       return failed.length > 0 ? { imported, failed } : { imported };
     }),
 
-  /** One-call enriched import from a public museum / knowledge API. Fetches
-   * the object's metadata (title, artist, year, medium, dimensions,
-   * description, credit) from a fixed allowlist of hosts, downloads its image
-   * through the same SSRF-guarded importer as importFromUrl, then writes the
-   * normalized columns onto the new artwork and (by default) links a
-   * structured artist. Items are applied independently. */
   importFromMuseumObject: protectedProcedure
     .meta({
       mcp: {
@@ -965,167 +746,63 @@ export const artworksRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
-      // Each item downloads one image, so charge the import budget per item.
-      const limit = importRateLimiter.check(userId, input.items.length);
-      if (!limit.ok) {
-        throw new TRPCError({
-          code: "TOO_MANY_REQUESTS",
-          message: `Import rate limit reached — try again in ${Math.ceil(
-            limit.retryAfterMs / 1000,
-          )}s.`,
-        });
-      }
+      chargeImportBudget(userId, input.items.length);
 
-      type ImportResult =
-        | {
-            ok: true;
-            source: MuseumSource;
-            objectId: string;
-            artworkId: string;
-            title: string;
-            artistId: string | null;
-          }
-        | { ok: false; ref: string; error: string };
-      const results: ImportResult[] = [];
-
-      for (const item of input.items) {
+      const importOne = async (item: (typeof input.items)[number]) => {
         const resolved = item.url
           ? parseMuseumUrl(item.url)
-          : {
-              source: item.source as MuseumSource,
-              objectId: item.objectId as string,
-            };
-        const ref = item.url ?? `${item.source}:${item.objectId}`;
-        // Tracks the artwork created mid-item so a failure during enrichment
-        // (after the image import succeeds) can roll it back instead of
-        // leaving an orphaned draft.
-        let createdArtworkId: string | null = null;
-        try {
-          if (!resolved) {
-            throw new Error("Unrecognized museum URL");
-          }
-          const obj = await fetchMuseumObject(resolved.source, resolved.objectId);
-          if (!obj.imageUrl) {
-            throw new Error("No public image is available for this object");
-          }
-
-          const imported = await importMediaFromUrls({
-            items: [{ url: obj.imageUrl, title: obj.title }],
-            store: mediaStore,
-            userId,
-          });
-          if (!imported.ok) {
-            throw new Error(uploadErrorResponse(imported.error).body.error);
-          }
-          const artworkId = imported.uploaded[0]?.artworkId;
-          if (!artworkId) {
-            throw new Error("Import produced no artwork");
-          }
-          createdArtworkId = artworkId;
-
-          // Enrich the freshly-imported draft. The importer already stored
-          // the title and recorded the image URL as the source; overwrite
-          // the source with the richer object page.
-          await db
-            .update(artwork)
-            .set({
-              title: obj.title,
-              artist: obj.artistName,
-              year: obj.year,
-              medium: obj.medium,
-              dimensions: obj.dimensions,
-              description: obj.description,
-              artworkType: guessArtworkType(obj.medium),
-              sourceUrl: obj.sourceUrl,
-            })
-            .where(and(eq(artwork.id, artworkId), eq(artwork.userId, userId)));
-
-          if (obj.credit) {
-            await db.insert(artworkCustomField).values({
-              id: crypto.randomUUID(),
-              artworkId,
-              label: "Credit",
-              value: obj.credit,
-              position: 0,
-            });
-          }
-
-          let artistId: string | null = null;
-          if (input.linkArtist && obj.artist) {
-            const linked = await findOrCreateArtistByName(userId, obj.artist);
-            await db
-              .update(artwork)
-              .set({ artistId: linked.id })
-              .where(and(eq(artwork.id, artworkId), eq(artwork.userId, userId)));
-            artistId = linked.id;
-          }
-
-          results.push({
-            ok: true,
-            source: resolved.source,
-            objectId: resolved.objectId,
-            artworkId,
-            title: obj.title,
-            artistId,
-          });
-        } catch (error) {
-          // Roll back a partial import so a failed item leaves no orphan.
-          if (createdArtworkId) {
-            await purgeImportedArtwork(userId, createdArtworkId).catch(() => {});
-          }
-          results.push({
-            ok: false,
-            ref,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-
-      void warmArtworkImages({
-        store: mediaStore,
-        rows: mediaRows,
-        ownerId: userId,
-        artworkIds: results.flatMap((r) => (r.ok ? [r.artworkId] : [])),
-      });
-      return { results };
-    }),
-
-  createDraftFromUpload: protectedProcedure
-    .input(z.object({ title: z.string().min(1), assetId: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      const userId = ctx.session.user.id;
-      // The asset must belong to the caller — otherwise a draft could point
-      // at another user's asset and leak its metadata (dimensions, mime) into
-      // this user's list/get responses. Mirrors setPrimaryAsset's check.
-      const owned = await db
-        .select({ id: mediaAsset.id })
-        .from(mediaAsset)
-        .where(and(eq(mediaAsset.id, input.assetId), eq(mediaAsset.userId, userId)))
-        .limit(1);
-      if (!owned[0]) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Asset does not belong to this user",
-        });
-      }
-      const id = crypto.randomUUID();
-      const rows = await db
-        .insert(artwork)
-        .values({
-          id,
+          : item.source && item.objectId
+            ? { source: item.source, objectId: item.objectId }
+            : null;
+        if (!resolved) throw new Error("Unrecognized museum URL");
+        const obj = await fetchMuseumObject(resolved.source, resolved.objectId);
+        if (!obj.imageUrl) throw new Error("No public image is available for this object");
+        const { imageUrl, title } = obj;
+        const stored = await importMediaFromUrls({
+          items: [{ url: imageUrl, title }],
+          store: mediaStore,
           userId,
-          title: input.title,
-          artworkType: "other",
-          primaryAssetId: input.assetId,
-        })
-        .returning();
-      void warmArtworkImages({
-        store: mediaStore,
-        rows: mediaRows,
-        ownerId: userId,
-        artworkIds: [id],
+        });
+        if (!stored.ok) throw new Error(stored.error);
+        const artworkId = stored.uploaded[0]?.artworkId;
+        if (!artworkId) throw new Error("Import produced no artwork");
+
+        let artistId: string | null = null;
+        await rollbackOnError(userId, artworkId, async () => {
+          if (input.linkArtist && obj.artist) {
+            artistId = (await findOrCreateArtistByName(userId, obj.artist)).id;
+          }
+          await applyDetails(userId, artworkId, {
+            title,
+            artistId,
+            artist: obj.artistName,
+            year: obj.year,
+            medium: obj.medium,
+            dimensions: obj.dimensions,
+            description: obj.description,
+            artworkType: guessArtworkType(obj.medium),
+            // The importer recorded the image URL; the object page is richer.
+            sourceUrl: obj.sourceUrl,
+            customFields: obj.credit ? [{ label: "Credit", value: obj.credit }] : undefined,
+          });
+        });
+        return { ok: true as const, ...resolved, artworkId, title, artistId };
+      };
+
+      // One at a time: the museum APIs rate-limit bursts.
+      const results = await mapWithConcurrency(input.items, 1, async (item) => {
+        try {
+          return await importOne(item);
+        } catch (error) {
+          const ref = item.url ?? `${item.source}:${item.objectId}`;
+          return { ok: false as const, ref, error: errorMessage(error) };
+        }
       });
-      return rows[0];
+      warmImages(
+        userId,
+        results.flatMap((r) => (r.ok ? [r.artworkId] : [])),
+      );
+      return { results };
     }),
 
   setCustomFields: protectedProcedure

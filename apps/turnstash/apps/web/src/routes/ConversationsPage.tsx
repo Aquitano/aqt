@@ -1,14 +1,6 @@
 import type { ConversationListQuery } from "@aqt/turnstash-api";
 import { Button } from "@aqt/ui/components/button";
 import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@aqt/ui/components/empty";
-import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -17,11 +9,12 @@ import {
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessagesSquareIcon, SearchIcon } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import { isUnauthorized } from "../api";
 import { Pending, RequestFailure } from "../components/Async";
 import { ConversationsTable } from "../components/ConversationsTable";
+import { EmptyState } from "../components/EmptyState";
 import { type ActiveFilter, FilterChips, LoadMore } from "../components/ListControls";
 import { Page } from "../components/Page";
 import { Section } from "../components/Section";
@@ -42,17 +35,14 @@ export const ConversationsPage = () => {
   const update = (patch: ConversationListSearch) =>
     void navigate({ to: "/conversations", search: { ...state, ...patch }, resetScroll: false });
 
-  const query = useMemo(
-    (): ConversationListQuery => ({
-      ...filters.stats,
-      ...(projectKey !== null ? { projectKey } : {}),
-      ...(q !== "" ? { q } : {}),
-      limit: 50,
-    }),
-    [filters.stats, projectKey, q],
-  );
+  const query: ConversationListQuery = {
+    ...filters.stats,
+    ...(projectKey !== null ? { projectKey } : {}),
+    ...(q !== "" ? { q } : {}),
+    limit: 50,
+  };
   const pages = useInfiniteQuery(conversationPagesQuery(query));
-  const rows = useMemo(() => (pages.data?.pages ?? []).flatMap((page) => page.items), [pages.data]);
+  const rows = (pages.data?.pages ?? []).flatMap((page) => page.items);
   const unauthorized = pages.isError && isUnauthorized(pages.error);
   const active: ReadonlyArray<ActiveFilter> = [
     ...(q === ""
@@ -150,27 +140,24 @@ export const ConversationsPage = () => {
       {!unauthorized &&
         pages.data !== undefined &&
         (rows.length === 0 ? (
-          <Empty className="border border-dashed">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <MessagesSquareIcon />
-              </EmptyMedia>
-              <EmptyTitle>No conversations match</EmptyTitle>
-              <EmptyDescription>
-                {active.length > 0
-                  ? "Nothing in this period matches these filters."
-                  : "Nothing was recorded in this period. Choose a longer period."}
-              </EmptyDescription>
-            </EmptyHeader>
-            {active.length > 0 && (
-              <EmptyContent>
+          <EmptyState
+            Icon={MessagesSquareIcon}
+            title="No conversations match"
+            description={
+              active.length > 0
+                ? "Nothing in this period matches these filters."
+                : "Nothing was recorded in this period. Choose a longer period."
+            }
+          >
+            {active.length > 0 ? (
+              <>
                 <FilterChips filters={active} onClearAll={clearAll} />
                 <Button size="sm" variant="outline" onClick={clearAll}>
                   Clear filters
                 </Button>
-              </EmptyContent>
-            )}
-          </Empty>
+              </>
+            ) : undefined}
+          </EmptyState>
         ) : (
           <Section
             title="Results"

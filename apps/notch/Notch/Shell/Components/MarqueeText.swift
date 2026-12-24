@@ -1,15 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// Single-line label that gently scrolls when its text is wider than the space
-/// it's given. Scrolling only happens while `isActive` (the caller gates this on
-/// expansion / playback) and only when the text actually overflows. Otherwise it
-/// falls back to a plain tail-truncated label.
-///
-/// The motion is driven by an explicit `.task` loop that flips a target offset
-/// and animates each leg with `withAnimation`. No `repeatForever`, no mounted
-/// `TimelineView(.animation)`; between legs the task simply sleeps, so an idle or
-/// non-overflowing label costs nothing.
+/// The scroll is a sleeping task loop, so an idle or fitting label costs nothing.
 struct MarqueeText: View {
     let text: String
     var font: Font = .body
@@ -40,15 +32,9 @@ struct MarqueeText: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: ContainerWidthKey.self, value: proxy.size.width)
-                }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
             .background(alignment: .leading) { widthProbe }
             .clipped()
-            .onPreferenceChange(ContainerWidthKey.self) { containerWidth = $0 }
-            .onPreferenceChange(TextWidthKey.self) { textWidth = $0 }
             .task(id: ScrollKey(active: shouldScroll, distance: overflow.rounded(), text: text)) {
                 await runScroll()
             }
@@ -76,11 +62,7 @@ struct MarqueeText: View {
             .font(font)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: TextWidthKey.self, value: proxy.size.width)
-                }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
             .hidden()
             .allowsHitTesting(false)
     }
@@ -111,23 +93,6 @@ struct MarqueeText: View {
     }
 }
 
-// MARK: - Measurement
-
-private struct ContainerWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct TextWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-/// Restarts the scroll loop whenever activity, overflow distance, or the text changes.
 private struct ScrollKey: Equatable {
     let active: Bool
     let distance: CGFloat

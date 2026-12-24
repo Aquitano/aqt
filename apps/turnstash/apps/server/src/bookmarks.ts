@@ -1,7 +1,8 @@
-import { BadRequest, type BookmarkInput, BookmarkView, NotFound } from "@aqt/turnstash-api";
+import { BadRequest, type BookmarkInput, type BookmarkView, NotFound } from "@aqt/turnstash-api";
 import { and, desc, eq, lt, or, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 
+import { deleteById } from "./admin.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { bookmarks, conversations, conversationTurns, messages } from "./db/schema.ts";
@@ -15,7 +16,6 @@ const bookmarkRows = (db: Db["Service"]) =>
       conversationTitle: conversations.title,
       ...messageContent,
       messageKey: messages.messageKey,
-      hasTurn: sql<boolean>`exists(select 1 from ${conversationTurns} where ${conversationTurns.conversationId} = ${bookmarks.conversationId} and ${conversationTurns.turnIndex} = ${messages.turnIndex})`,
       turnExcerpt: sql<
         string | null
       >`(select ${conversationTurns.userExcerpt} from ${conversationTurns} where ${conversationTurns.conversationId} = ${bookmarks.conversationId} and ${conversationTurns.turnIndex} = ${messages.turnIndex})`,
@@ -30,39 +30,32 @@ const bookmarkRows = (db: Db["Service"]) =>
       ),
     );
 
-const decodeBookmark = Schema.decodeUnknownEffect(BookmarkView);
-
-const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]) => {
+const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]): BookmarkView => {
+  const { kind, messageKey, ...bookmark } = row.bookmark;
   const textOf = partTextOf(row.body);
-  return decodeBookmark({
-    id: row.bookmark.id,
-    conversationId: row.bookmark.conversationId,
+  return {
+    ...bookmark,
     conversationTitle: row.conversationTitle,
-    target:
-      row.bookmark.kind === "conversation"
-        ? { kind: "conversation" }
-        : { kind: row.bookmark.kind, messageKey: row.bookmark.messageKey },
-    note: row.bookmark.note,
+    target: kind === "conversation" ? { kind } : { kind, messageKey },
     excerpt:
-      row.bookmark.kind === "turn"
+      kind === "turn"
         ? (row.turnExcerpt ?? "")
         : (row.parts ?? [])
             .flatMap((part) => (part.type === "text" ? [textOf(part)] : []))
             .join("\n")
             .slice(0, 240),
     available:
-      row.bookmark.kind === "conversation" ||
-      (row.messageKey !== null && (row.bookmark.kind !== "turn" || row.hasTurn)),
-    createdAt: row.bookmark.createdAt.toISOString(),
-    updatedAt: row.bookmark.updatedAt.toISOString(),
-  }).pipe(Effect.orDie);
+      kind === "conversation" || (kind === "turn" ? row.turnExcerpt : row.messageKey) !== null,
+    createdAt: bookmark.createdAt.toISOString(),
+    updatedAt: bookmark.updatedAt.toISOString(),
+  };
 };
 
 const getBookmark = Effect.fn("Bookmarks.get")(function* (id: string) {
   const db = yield* Db;
   const [row] = yield* bookmarkRows(db).where(eq(bookmarks.id, id));
   if (row === undefined) return yield* new NotFound({ entity: "bookmark", id });
-  return yield* view(row);
+  return view(row);
 });
 
 export const listBookmarks = Effect.fn("Bookmarks.list")(function* (query: {
@@ -96,7 +89,7 @@ export const listBookmarks = Effect.fn("Bookmarks.list")(function* (query: {
     .limit(limit + 1);
   const page = rows.slice(0, limit);
   return {
-    items: yield* Effect.forEach(page, view),
+    items: page.map(view),
     nextCursor: rows.length > limit ? (page.at(-1)?.bookmark.id ?? null) : null,
   };
 });
@@ -167,11 +160,4 @@ export const updateBookmark = Effect.fn("Bookmarks.update")(function* (id: strin
   return yield* getBookmark(id);
 });
 
-export const deleteBookmark = Effect.fn("Bookmarks.delete")(function* (id: string) {
-  const db = yield* Db;
-  const rows = yield* db
-    .delete(bookmarks)
-    .where(eq(bookmarks.id, id))
-    .returning({ id: bookmarks.id });
-  if (rows.length === 0) return yield* new NotFound({ entity: "bookmark", id });
-});
+export const deleteBookmark = (id: string) => deleteById(bookmarks, "bookmark", id);

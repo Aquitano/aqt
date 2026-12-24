@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/extraction"
 	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
-	"github.com/aquitano/aqt/apps/bank/internal/library"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/packages/go/extract"
 )
@@ -86,16 +86,20 @@ var (
 // lists what needs text, fetches the bytes, runs whatever it likes, and puts
 // the result back.
 func (s *Server) registerAttachmentsAPI(api huma.API) {
-	httpapi.Register(api, SearchAttachments, s.searchAttachments)
-	httpapi.Register(api, ListAttachmentMessages, s.attachmentMessages)
-	httpapi.Register(api, ListAttachments, s.attachments)
-	httpapi.Register(api, GetAttachmentStats, s.attachmentStats)
-	httpapi.Register(api, GetAttachmentText, s.attachmentText)
+	serve(api, SearchAttachments, s.searchAttachments)
+	serve(api, ListAttachmentMessages, func(ctx context.Context, in *AttachmentMessagesInput) ([]store.Message, error) {
+		return s.db.AttachmentMessages(ctx, in.BLAKE3, in.Offset, in.Limit)
+	})
+	serve(api, ListAttachments, s.attachments)
+	serve(api, GetAttachmentStats, func(ctx context.Context, _ *struct{}) ([]store.ExtractionStat, error) {
+		return s.db.ExtractionStats(ctx)
+	})
+	serve(api, GetAttachmentText, s.attachmentText)
 	// An empty body is text too: a status such as needs_ocr carries none.
-	httpapi.Register(api, SetAttachmentText, s.setAttachmentText, func(op *huma.Operation) {
+	serve(api, SetAttachmentText, s.setAttachmentText, func(op *huma.Operation) {
 		op.MaxBodyBytes = maxTextUpload
 	}).RequestBody.Required = false
-	httpapi.Register(api, DeleteAttachmentText, s.deleteAttachmentText)
+	serve(api, DeleteAttachmentText, s.deleteAttachmentText)
 	httpapi.RegisterStream(api, PreviewAttachment, s.attachmentPreview, bytesResponse("The file's bytes, inline."))
 	httpapi.RegisterStream(api, GetBlob, s.blob, bytesResponse("The bytes."))
 }
@@ -124,32 +128,25 @@ type SearchAttachmentsInput struct {
 	httpapi.Page
 }
 
-func (s *Server) searchAttachments(ctx context.Context, in *SearchAttachmentsInput) (*httpapi.Body[[]store.LibraryFile], error) {
+func (s *Server) searchAttachments(ctx context.Context, in *SearchAttachmentsInput) ([]store.LibraryFile, error) {
 	o := store.AttachmentFilter{Query: in.Query, Source: in.Source, Match: in.Match, Exact: in.Exact, Filename: in.Q, Text: in.Text,
 		FileType: in.Type, Person: in.Person, Limit: in.Limit, Offset: in.Offset}
-	if err := (library.ListOptions{Query: o.Query, Match: o.Match}).Validate(); err != nil {
-		return nil, failure(err)
-	}
 	var err error
-	if o.Since, err = parseDate(in.Since); err != nil {
-		return nil, failure(err)
+	if o.Since, err = store.ParseBoundary(in.Since); err != nil {
+		return nil, err
 	}
-	if o.Until, err = parseDate(in.Until); err != nil {
-		return nil, failure(err)
+	if o.Until, err = store.ParseBoundary(in.Until); err != nil {
+		return nil, err
 	}
 	if !o.Since.IsZero() && !o.Until.IsZero() && !o.Since.Before(o.Until) {
 		return nil, httpapi.Invalid.New("until must be after since")
 	}
-	return list(s.read.AttachmentLibrary(ctx, o))
+	return s.db.AttachmentLibrary(ctx, o)
 }
 
 type AttachmentMessagesInput struct {
 	BLAKE3 content.Digest `path:"blake3" pattern:"^[0-9a-f]{64}$" doc:"The content's BLAKE3 digest, as 64 lowercase hex characters."`
 	httpapi.Page
-}
-
-func (s *Server) attachmentMessages(ctx context.Context, in *AttachmentMessagesInput) (*httpapi.Body[[]store.Message], error) {
-	return list(s.db.AttachmentMessages(ctx, in.BLAKE3, in.Offset, in.Limit))
 }
 
 type AttachmentsInput struct {
@@ -158,25 +155,17 @@ type AttachmentsInput struct {
 	httpapi.PageSize
 }
 
-func (s *Server) attachments(ctx context.Context, in *AttachmentsInput) (*httpapi.Body[[]store.BlobRef], error) {
+func (s *Server) attachments(ctx context.Context, in *AttachmentsInput) ([]store.BlobRef, error) {
 	if in.Source != "" {
 		if err := ingest.ValidSource(in.Source); err != nil {
 			return nil, httpapi.Invalid.New(err.Error())
 		}
 	}
-	return list(s.db.ListBlobs(ctx, store.ListBlobsOpts{Statuses: in.Status, Source: in.Source, Limit: in.Limit}))
+	return s.db.ListBlobs(ctx, store.ListBlobsOpts{Statuses: in.Status, Source: in.Source, Limit: in.Limit})
 }
 
-func (s *Server) attachmentStats(ctx context.Context, _ *struct{}) (*httpapi.Body[[]store.ExtractionStat], error) {
-	return list(s.db.ExtractionStats(ctx))
-}
-
-func (s *Server) attachmentText(ctx context.Context, in *DigestInput) (*httpapi.Body[store.BlobText], error) {
-	text, err := s.db.GetBlobText(ctx, in.BLAKE3)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New("no extracted text for " + in.BLAKE3.String())
-	}
-	return reply(text, err)
+func (s *Server) attachmentText(ctx context.Context, in *DigestInput) (store.BlobText, error) {
+	return orMissing(s.db.GetBlobText(ctx, in.BLAKE3))("no extracted text for " + in.BLAKE3.String())
 }
 
 type SetAttachmentTextInput struct {
@@ -191,33 +180,29 @@ type AttachmentTextStored struct {
 	Status string         `json:"status"`
 }
 
-func (s *Server) setAttachmentText(ctx context.Context, in *SetAttachmentTextInput) (*httpapi.Body[AttachmentTextStored], error) {
-	status := in.Status
-	if status == "" {
-		status = string(extract.StatusManual)
-	}
+func (s *Server) setAttachmentText(ctx context.Context, in *SetAttachmentTextInput) (AttachmentTextStored, error) {
+	stored := AttachmentTextStored{BLAKE3: in.BLAKE3, Status: cmp.Or(in.Status, string(extract.StatusManual))}
 	// A status nothing recognizes strands the row: no default pass selects it
 	// again, and the content looks read when it never was. Storing "pending"
 	// is the same mistake spelled correctly — it means the absence of a row.
-	if err := extraction.ValidStoredStatus(status); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
+	if err := extraction.ValidStoredStatus(stored.Status); err != nil {
+		return stored, httpapi.Invalid.New(err.Error())
 	}
 	// Storing it would silently halve a transcription, which is the worst
 	// place to lose text: nothing else can produce it again.
 	if len(in.RawBody) > extract.MaxChars {
-		return nil, httpapi.Invalid.New(fmt.Sprintf("text is %d bytes, over the %d a row holds", len(in.RawBody), extract.MaxChars))
+		return stored, httpapi.Invalid.New(fmt.Sprintf("text is %d bytes, over the %d a row holds", len(in.RawBody), extract.MaxChars))
 	}
 	// Text for a digest the archive never saw would be unreachable by any
 	// message and invisible to every later refresh.
 	known, err := s.db.KnownAttachment(ctx, in.BLAKE3)
 	if err != nil {
-		return nil, failure(err)
+		return stored, err
 	}
 	if !known {
-		return nil, httpapi.NotFound.New("no attachment with blake3 " + in.BLAKE3.String())
+		return stored, httpapi.NotFound.New("no attachment with blake3 " + in.BLAKE3.String())
 	}
-	err = s.db.PutBlobText(ctx, store.BlobText{BLAKE3: in.BLAKE3, Text: string(in.RawBody), Extractor: in.Extractor, Status: status})
-	return reply(AttachmentTextStored{BLAKE3: in.BLAKE3, Status: status}, err)
+	return stored, s.db.PutBlobText(ctx, store.BlobText{BLAKE3: in.BLAKE3, Text: string(in.RawBody), Extractor: in.Extractor, Status: stored.Status})
 }
 
 type AttachmentTextDeleted struct {
@@ -225,12 +210,9 @@ type AttachmentTextDeleted struct {
 	Status string         `json:"status" enum:"deleted"`
 }
 
-func (s *Server) deleteAttachmentText(ctx context.Context, in *DigestInput) (*httpapi.Body[AttachmentTextDeleted], error) {
-	err := s.db.DeleteBlobText(ctx, in.BLAKE3)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New("no extracted text for " + in.BLAKE3.String())
-	}
-	return reply(AttachmentTextDeleted{BLAKE3: in.BLAKE3, Status: "deleted"}, err)
+func (s *Server) deleteAttachmentText(ctx context.Context, in *DigestInput) (AttachmentTextDeleted, error) {
+	deleted := AttachmentTextDeleted{BLAKE3: in.BLAKE3, Status: "deleted"}
+	return orMissing(deleted, s.db.DeleteBlobText(ctx, in.BLAKE3))("no extracted text for " + in.BLAKE3.String())
 }
 
 // openBlob opens stored bytes, or says that they are missing.

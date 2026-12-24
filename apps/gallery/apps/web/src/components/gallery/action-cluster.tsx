@@ -23,7 +23,7 @@ export function ActionCluster() {
   const initials = (user?.firstName ?? user?.username)?.slice(0, 1).toUpperCase() ?? "A";
 
   return (
-    <div className="flex items-center justify-end gap-2">
+    <div className="flex items-center justify-end gap-2 lg:col-start-3">
       {isSignedIn ? (
         <Button type="button" variant="secondary" onClick={openImport}>
           <Upload data-icon="inline-start" />

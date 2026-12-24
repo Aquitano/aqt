@@ -7,17 +7,8 @@ import (
 
 	"github.com/aquitano/aqt/apps/bank/internal/disks/view"
 	"github.com/aquitano/aqt/apps/bank/internal/fail"
-	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
-
-// Dated is what the timeline reads: messages and activity by date, and files
-// on disks by when they were last modified.
-type Dated interface {
-	MessagesBetween(ctx context.Context, since, until time.Time, limit int) ([]store.Dated, error)
-	ActivityBetween(ctx context.Context, since, until time.Time, limit int) ([]store.Dated, error)
-	Modified(ctx context.Context, since, until time.Time, limit int) ([]store.Hit, error)
-}
 
 // Event is one thing that happened: a message sent, something watched,
 // listened to or read, or a file last modified.
@@ -51,13 +42,10 @@ type TimelineOptions struct {
 }
 
 // BuildTimeline merges what happened in the window, oldest first.
-func BuildTimeline(ctx context.Context, dated Dated, o TimelineOptions) (Timeline, error) {
+func BuildTimeline(ctx context.Context, st *store.Store, o TimelineOptions) (Timeline, error) {
 	out := Timeline{Events: []Event{}, Truncated: []string{}, Coverage: []string{}}
 	if o.Since.IsZero() || !o.Until.After(o.Since) {
 		return out, fail.Invalidf("the timeline needs since and a later until")
-	}
-	if err := page.Check(o.Limit, 0); err != nil {
-		return out, err
 	}
 	for _, group := range o.Groups {
 		if !slices.Contains(TimelineGroups, group) {
@@ -80,14 +68,14 @@ func BuildTimeline(ctx context.Context, dated Dated, o TimelineOptions) (Timelin
 		}
 	}
 	if wants("message") {
-		rows, err := dated.MessagesBetween(ctx, o.Since, o.Until, o.Limit+1)
+		rows, err := st.MessagesBetween(ctx, o.Since, o.Until, o.Limit+1)
 		if err != nil {
 			return out, err
 		}
 		add("message", rows)
 	}
 	if wants("activity") {
-		rows, err := dated.ActivityBetween(ctx, o.Since, o.Until, o.Limit+1)
+		rows, err := st.ActivityBetween(ctx, o.Since, o.Until, o.Limit+1)
 		if err != nil {
 			return out, err
 		}
@@ -95,7 +83,7 @@ func BuildTimeline(ctx context.Context, dated Dated, o TimelineOptions) (Timelin
 		out.Coverage = append(out.Coverage, "Activity an export recorded without a date is left out.")
 	}
 	if wants("file") {
-		hits, err := dated.Modified(ctx, o.Since, o.Until, o.Limit+1)
+		hits, err := st.Modified(ctx, o.Since, o.Until, o.Limit+1)
 		if err != nil {
 			return out, err
 		}

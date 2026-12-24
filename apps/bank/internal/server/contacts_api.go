@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"reflect"
 
@@ -81,48 +80,34 @@ var (
 // database on a headless VPS, so a laptop that could only read them could
 // never build the contact book in the first place.
 func (s *Server) registerContactsAPI(api huma.API) {
-	httpapi.Register(api, ListContacts, s.contactList)
-	httpapi.Register(api, CreateContact, s.contactCreate)
-	httpapi.Register(api, ImportContacts, s.contactImport, func(op *huma.Operation) {
+	serve(api, ListContacts, func(ctx context.Context, _ *struct{}) ([]store.Contact, error) { return s.db.ListContacts(ctx) })
+	serve(api, CreateContact, func(ctx context.Context, in *ContactCreateInput) (store.Contact, error) {
+		return s.db.CreateContact(ctx, in.Body.Name, in.Body.Note)
+	})
+	serve(api, ImportContacts, func(ctx context.Context, in *ContactImportInput) ([]store.ContactImportResult, error) {
+		return s.db.ImportContacts(ctx, in.Body)
+	}, func(op *huma.Operation) {
 		op.MaxBodyBytes, op.BodyReadTimeout = maxContactImport, bulkBodyReadTimeout
 	})
-	httpapi.Register(api, SuggestContacts, s.contactSuggest)
-	httpapi.Register(api, GetContact, s.contactShow)
-	httpapi.Register(api, DeleteContact, s.contactDelete)
-	httpapi.Register(api, SetSelfContact, s.contactSelf)
-	httpapi.Register(api, ListContactMessages, s.contactMessages)
-	httpapi.Register(api, AddContactAlias, s.aliasAdd)
-	httpapi.Register(api, RemoveContactAlias, s.aliasRemove)
-}
-
-// contactFailure names the contact when there is none, and otherwise is
-// failure: input the store marked as invalid is the caller's, anything else
-// the server's.
-func contactFailure(name string, err error) error {
-	if errors.Is(err, store.ErrNotFound) {
-		return httpapi.NotFound.New("no contact " + name)
-	}
-	return failure(err)
+	serve(api, SuggestContacts, func(ctx context.Context, in *ContactSuggestInput) ([]store.IdentitySuggestion, error) {
+		return s.db.SuggestIdentities(ctx, in.Limit)
+	})
+	serve(api, GetContact, s.contactShow)
+	serve(api, DeleteContact, s.contactDelete)
+	serve(api, SetSelfContact, s.contactSelf)
+	serve(api, ListContactMessages, s.contactMessages)
+	serve(api, AddContactAlias, s.aliasAdd)
+	serve(api, RemoveContactAlias, s.aliasRemove)
 }
 
 type ContactInput struct {
 	Name string `path:"name" doc:"The contact's name."`
 }
 
-func (s *Server) contactList(ctx context.Context, _ *struct{}) (*httpapi.Body[[]store.Contact], error) {
-	return list(s.read.ListContacts(ctx))
-}
+func noContact(name string) string { return "no contact " + name }
 
-func (s *Server) contactShow(ctx context.Context, in *ContactInput) (*httpapi.Body[store.ContactDetail], error) {
-	c, err := s.read.GetContact(ctx, in.Name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New("no contact " + in.Name)
-	}
-	if err != nil {
-		return nil, failure(err)
-	}
-	counts, err := s.read.ContactSourceCounts(ctx, c.ID)
-	return reply(store.ContactDetail{Contact: c, Sources: counts}, err)
+func (s *Server) contactShow(ctx context.Context, in *ContactInput) (store.ContactDetail, error) {
+	return orMissing(s.db.GetContactDetail(ctx, in.Name))(noContact(in.Name))
 }
 
 type ContactMessagesInput struct {
@@ -134,28 +119,20 @@ type ContactMessagesInput struct {
 	httpapi.Page
 }
 
-func (s *Server) contactMessages(ctx context.Context, in *ContactMessagesInput) (*httpapi.Body[[]store.MessageDetail], error) {
+func (s *Server) contactMessages(ctx context.Context, in *ContactMessagesInput) ([]store.MessageDetail, error) {
 	o := store.ContactMessagesOpts{Source: in.Source, Limit: in.Limit, Offset: in.Offset, Before: in.Before}
 	var err error
-	if o.Since, err = parseDate(in.Since); err != nil {
-		return nil, failure(err)
+	if o.Since, err = store.ParseBoundary(in.Since); err != nil {
+		return nil, err
 	}
-	if o.Until, err = parseDate(in.Until); err != nil {
-		return nil, failure(err)
+	if o.Until, err = store.ParseBoundary(in.Until); err != nil {
+		return nil, err
 	}
-	msgs, err := s.read.ContactMessages(ctx, in.Name, o)
-	if err != nil {
-		return nil, contactFailure(in.Name, err)
-	}
-	return list(msgs, nil)
+	return orMissing(s.db.ContactMessages(ctx, in.Name, o))(noContact(in.Name))
 }
 
 type ContactSuggestInput struct {
 	httpapi.PageSize
-}
-
-func (s *Server) contactSuggest(ctx context.Context, in *ContactSuggestInput) (*httpapi.Body[[]store.IdentitySuggestion], error) {
-	return list(s.read.SuggestIdentities(ctx, in.Limit))
 }
 
 type ContactCreateInput struct {
@@ -167,42 +144,23 @@ type ContactCreateInputBody struct {
 	Note string `json:"note,omitempty"`
 }
 
-func (s *Server) contactCreate(ctx context.Context, in *ContactCreateInput) (*httpapi.Body[store.Contact], error) {
-	c, err := s.db.CreateContact(ctx, in.Body.Name, in.Body.Note)
-	if err != nil {
-		return nil, contactFailure(in.Body.Name, err)
-	}
-	return &httpapi.Body[store.Contact]{Body: c}, nil
-}
-
 type ContactImportInput struct {
 	Body []store.ContactImport
-}
-
-func (s *Server) contactImport(ctx context.Context, in *ContactImportInput) (*httpapi.Body[[]store.ContactImportResult], error) {
-	return list(s.db.ImportContacts(ctx, in.Body))
 }
 
 type ContactDeleted struct {
 	Deleted bool `json:"deleted"`
 }
 
-func (s *Server) contactDelete(ctx context.Context, in *ContactInput) (*httpapi.Body[ContactDeleted], error) {
-	if err := s.db.DeleteContact(ctx, in.Name); err != nil {
-		return nil, contactFailure(in.Name, err)
-	}
-	return &httpapi.Body[ContactDeleted]{Body: ContactDeleted{Deleted: true}}, nil
+func (s *Server) contactDelete(ctx context.Context, in *ContactInput) (ContactDeleted, error) {
+	return orMissing(ContactDeleted{Deleted: true}, s.db.DeleteContact(ctx, in.Name))(noContact(in.Name))
 }
 
-func (s *Server) contactSelf(ctx context.Context, in *ContactInput) (*httpapi.Body[store.Contact], error) {
+func (s *Server) contactSelf(ctx context.Context, in *ContactInput) (store.Contact, error) {
 	if err := s.db.SetSelf(ctx, in.Name); err != nil {
-		return nil, contactFailure(in.Name, err)
+		return orMissing(store.Contact{}, err)(noContact(in.Name))
 	}
-	c, err := s.db.GetContact(ctx, in.Name)
-	if err != nil {
-		return nil, contactFailure(in.Name, err)
-	}
-	return reply(c, nil)
+	return orMissing(s.db.GetContact(ctx, in.Name))(noContact(in.Name))
 }
 
 type AliasAddInput struct {
@@ -215,12 +173,8 @@ type AliasAddInputBody struct {
 	Value  string `json:"value" doc:"The identity as the source writes it, such as an address or a display name."`
 }
 
-func (s *Server) aliasAdd(ctx context.Context, in *AliasAddInput) (*httpapi.Body[store.ContactAlias], error) {
-	a, err := s.db.AddAlias(ctx, in.Name, in.Body.Source, in.Body.Value)
-	if err != nil {
-		return nil, contactFailure(in.Name, err)
-	}
-	return &httpapi.Body[store.ContactAlias]{Body: a}, nil
+func (s *Server) aliasAdd(ctx context.Context, in *AliasAddInput) (store.ContactAlias, error) {
+	return orMissing(s.db.AddAlias(ctx, in.Name, in.Body.Source, in.Body.Value))(noContact(in.Name))
 }
 
 type AliasRemoveInput struct {
@@ -233,9 +187,6 @@ type AliasRemoved struct {
 	Removed bool `json:"removed"`
 }
 
-func (s *Server) aliasRemove(ctx context.Context, in *AliasRemoveInput) (*httpapi.Body[AliasRemoved], error) {
-	if err := s.db.RemoveAlias(ctx, in.Name, in.Source, in.Value); err != nil {
-		return nil, contactFailure(in.Name, err)
-	}
-	return &httpapi.Body[AliasRemoved]{Body: AliasRemoved{Removed: true}}, nil
+func (s *Server) aliasRemove(ctx context.Context, in *AliasRemoveInput) (AliasRemoved, error) {
+	return orMissing(AliasRemoved{Removed: true}, s.db.RemoveAlias(ctx, in.Name, in.Source, in.Value))(noContact(in.Name))
 }

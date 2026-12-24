@@ -1,16 +1,11 @@
 import Darwin
 import Foundation
 
-/// Thin, stateless wrappers over `libproc` for agent liveness: enumerate pids,
-/// resolve a pid's executable name and working directory, and walk the parent
-/// chain (used to jump to the hosting terminal). Same-user processes only.
-///
-/// Technique reference: devmegablaster/Notch-Pilot (MIT). Reimplemented here
-/// against the public `<libproc.h>` API.
+/// Same-user processes only.
+/// Technique reference: devmegablaster/Notch-Pilot (MIT), reimplemented against `<libproc.h>`.
 package struct ProcessLookup: Sendable {
     package init() {}
 
-    /// Every pid currently visible to this user's session.
     package func allPIDs() -> [pid_t] {
         let needed = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard needed > 0 else { return [] }
@@ -26,7 +21,6 @@ package struct ProcessLookup: Sendable {
         String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    /// Executable base name, or nil if the pid is gone / not inspectable.
     package func name(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
         let result = proc_name(pid, &buffer, UInt32(buffer.count))
@@ -34,7 +28,6 @@ package struct ProcessLookup: Sendable {
         return Self.string(fromNullTerminated: buffer)
     }
 
-    /// Full executable path.
     package func path(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let result = proc_pidpath(pid, &buffer, UInt32(buffer.count))
@@ -42,16 +35,11 @@ package struct ProcessLookup: Sendable {
         return Self.string(fromNullTerminated: buffer)
     }
 
-    /// Launch arguments via `KERN_PROCARGS2`. Used to recognize a CLI hosted by
-    /// a generic runtime (e.g. `node …/claude-code/cli.js`) where the executable
-    /// name alone doesn't identify the agent.
+    /// Recognizes a CLI hosted by a generic runtime, such as `node …/claude-code/cli.js`.
     package func arguments(of pid: pid_t) -> [String] {
         procArgs2(of: pid)?.args ?? []
     }
 
-    /// Environment of another process via `KERN_PROCARGS2` (same-uid only). Used to
-    /// read terminal locators the tab exports (e.g. `WARP_FOCUS_URL`) so we can
-    /// jump straight to the agent's tab.
     package func environment(of pid: pid_t) -> [String: String] {
         guard let env = procArgs2(of: pid)?.env else { return [:] }
         var result: [String: String] = [:]
@@ -126,8 +114,7 @@ package struct ProcessLookup: Sendable {
         return Date(timeIntervalSince1970: seconds + microseconds)
     }
 
-    /// Controlling terminal device of a process (e.g. "/dev/ttys003"), or nil if
-    /// it has none (daemonized / no pty). The most portable cross-terminal handle.
+    /// For example "/dev/ttys003"; nil when it has none.
     package func controllingTTY(of pid: pid_t) -> String? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -138,7 +125,6 @@ package struct ProcessLookup: Sendable {
         return "/dev/" + String(cString: name)
     }
 
-    /// Current working directory via `PROC_PIDVNODEPATHINFO`, normalized.
     package func cwd(of pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
@@ -152,8 +138,6 @@ package struct ProcessLookup: Sendable {
         return path.isEmpty ? nil : normalize(path)
     }
 
-    /// Walk pid → ppid (capped) until `match` accepts a process, returning that
-    /// pid. Used to find the terminal that hosts an agent.
     package func firstAncestor(of pid: pid_t, maxDepth: Int = 12, where match: (pid_t) -> Bool) -> pid_t? {
         var current = pid
         for _ in 0 ..< maxDepth {

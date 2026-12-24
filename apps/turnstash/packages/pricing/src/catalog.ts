@@ -141,32 +141,26 @@ const extraNamespaces = [
   "github-copilot",
 ];
 
+const costsByModel = (tuples: Readonly<Record<string, RateTuple>>) =>
+  new Map(
+    Object.entries(tuples).flatMap(([model, tuple]) => {
+      const costs = costsOfTuple(tuple);
+      return costs === null ? [] : [[model, costs] as const];
+    }),
+  );
+
 export const makeCatalog = (input: CatalogEntries): Catalog => {
   const entries = canonicalEntries(input);
-  const primary = new Map<string, ModelCosts>();
-  for (const [key, tuple] of Object.entries(entries.primary)) {
-    const costs = costsOfTuple(tuple);
-    if (costs) primary.set(key, costs);
-  }
-  const fallback = new Map<string, ModelCosts>();
-  for (const [key, tuple] of Object.entries(entries.fallback)) {
-    const costs = costsOfTuple(tuple);
-    if (costs) fallback.set(key, costs);
-  }
+  const primary = costsByModel(entries.primary);
+  const fallback = costsByModel(entries.fallback);
   const lowercaseIndex = new Map<string, ModelCosts>();
-  const priced = (costs: ModelCosts) => costs.inputPerToken > 0 || costs.outputPerToken > 0;
-  for (const [key, costs] of primary) {
-    const lower = key.toLowerCase();
-    if (priced(costs) && !lowercaseIndex.has(lower)) lowercaseIndex.set(lower, costs);
-  }
-  for (const [key, costs] of fallback) {
-    const lower = key.toLowerCase();
-    if (priced(costs) && !lowercaseIndex.has(lower)) lowercaseIndex.set(lower, costs);
-  }
   const namespaces = new Set(extraNamespaces);
-  for (const key of [...primary.keys(), ...fallback.keys()]) {
-    const slash = key.indexOf("/");
-    if (slash > 0) namespaces.add(key.slice(0, slash).toLowerCase());
+  for (const [key, costs] of [...primary, ...fallback]) {
+    const lower = key.toLowerCase();
+    if ((costs.inputPerToken > 0 || costs.outputPerToken > 0) && !lowercaseIndex.has(lower))
+      lowercaseIndex.set(lower, costs);
+    const slash = lower.indexOf("/");
+    if (slash > 0) namespaces.add(lower.slice(0, slash));
   }
   for (const local of localNamespaces) namespaces.delete(local);
   return {
@@ -188,5 +182,3 @@ export const bundledEntries: CatalogEntries = decodeEntries({
   ),
   fallback: fallbackJson,
 });
-
-export const bundledCatalog: Catalog = makeCatalog(bundledEntries);

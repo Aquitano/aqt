@@ -20,7 +20,6 @@ function room(id: string, count: number, wall: WallId | null = null) {
   return {
     id,
     name: id,
-    description: null,
     layout: null,
     artworks: Array.from({ length: count }, (_, i) => work(`${id}-${i}`, wall)),
   } satisfies WorldRoomInput;
@@ -172,7 +171,6 @@ describe("curated wall offsets", () => {
   const curatedRoom = (offsets: number[], depth: number | null = null): WorldRoomInput => ({
     id: "curated",
     name: "curated",
-    description: null,
     layout: depth == null ? null : { depth },
     artworks: offsets.map((wallOffset, i) => ({
       id: `c-${i}`,
@@ -242,7 +240,6 @@ describe("over-packed walls", () => {
         {
           id: "packed",
           name: "packed",
-          description: null,
           layout: { depth: 12 },
           artworks: [wide("a"), wide("b"), wide("c"), wide("d")],
         },

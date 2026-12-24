@@ -14,16 +14,8 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/tokens"
 )
 
-// newCatalogue gives a test a catalogue of its own and its database.
-type newCatalogue func(*testing.T) (*store.Store, string)
-
-// eachTransport runs a test twice: scanning into the database from this
-// process, and through bank serve's API as a scan on another machine does.
-func eachTransport(t *testing.T, test func(*testing.T, newCatalogue)) {
-	t.Run("local", func(t *testing.T) { test(t, storetest.NewNamed) })
-	t.Run("http", func(t *testing.T) { test(t, servedCatalogue) })
-}
-
+// servedCatalogue gives a test a catalogue of its own, behind bank serve's
+// API, and its database.
 func servedCatalogue(t *testing.T) (*store.Store, string) {
 	st, dsn := storetest.NewNamed(t)
 	serve(t, st)
@@ -82,8 +74,6 @@ func serve(t *testing.T, st *store.Store) *servedAPI {
 }
 
 func catalogueOf(st *store.Store) Catalogue {
-	if s, ok := served.Load(st); ok {
-		return s.(*servedAPI).scan
-	}
-	return Local(st)
+	s, _ := served.Load(st)
+	return s.(*servedAPI).scan
 }

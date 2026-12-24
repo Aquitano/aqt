@@ -2,9 +2,6 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// `CalendarReminders.pending` is a pure filter over events + clock, so the
-/// all-day exclusion, the lead-time window, and per-occurrence fan-out are
-/// table-tested here without EventKit.
 struct CalendarRemindersTests {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
     private let lead: TimeInterval = 5 * 60
@@ -17,7 +14,7 @@ struct CalendarRemindersTests {
         let start = now.addingTimeInterval(minutes * 60)
         return CalendarEvent(
             id: title, title: title, start: start, end: start.addingTimeInterval(3600),
-            isAllDay: isAllDay, calendarColorHex: nil, location: nil, conferenceURL: nil
+            isAllDay: isAllDay, calendarColorHex: nil, conferenceURL: nil
         )
     }
 

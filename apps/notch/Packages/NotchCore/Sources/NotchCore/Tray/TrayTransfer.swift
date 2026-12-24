@@ -14,40 +14,17 @@ package enum TrayDropCapabilities {
         .fileURL, .image, .url, .plainText, .utf8PlainText,
     ]
 
-    package static let acceptedTypeIdentifiers = acceptedTypes.map(\.identifier)
-
-    package static func preferredKind(for typeIdentifiers: [String]) -> TrayRepresentationKind? {
-        let types = typeIdentifiers.compactMap(UTType.init)
-        if types.contains(where: { $0.conforms(to: .fileURL) }) {
-            return .fileURLs
-        }
-        if types.contains(where: { $0.conforms(to: .image) }) {
-            return .image
-        }
-        if types.contains(where: { $0.conforms(to: .url) }) {
-            return .webURL
-        }
-        if types.contains(where: {
-            $0.conforms(to: .plainText) || $0.conforms(to: .utf8PlainText)
-        }) {
-            return .plainText
+    /// The richest representation on offer: a file beats an image, which beats a link, which beats text.
+    package static func preferred(in identifiers: [String]) -> (kind: TrayRepresentationKind, identifier: String)? {
+        let order: [(TrayRepresentationKind, UTType)] = [
+            (.fileURLs, .fileURL), (.image, .image), (.webURL, .url), (.plainText, .plainText),
+        ]
+        for (kind, type) in order {
+            if let identifier = identifiers.first(where: { UTType($0)?.conforms(to: type) == true }) {
+                return (kind, identifier)
+            }
         }
         return nil
-    }
-
-    package static func preferredTypeIdentifier(
-        for kind: TrayRepresentationKind,
-        in typeIdentifiers: [String]
-    ) -> String? {
-        let target: UTType = switch kind {
-        case .fileURLs: .fileURL
-        case .image: .image
-        case .webURL: .url
-        case .plainText: .plainText
-        }
-        return typeIdentifiers.first { identifier in
-            UTType(identifier)?.conforms(to: target) == true
-        }
     }
 }
 
@@ -63,12 +40,11 @@ package enum TrayFileNamePolicy {
 
     package static func availableName(_ proposed: String, existing: Set<String>) -> String? {
         guard let valid = validated(proposed) else { return nil }
-        let folded = Set(existing.map { $0.folding(
-            options: [.caseInsensitive, .diacriticInsensitive], locale: .current
-        ) })
-        if !folded.contains(valid.folding(
-            options: [.caseInsensitive, .diacriticInsensitive], locale: .current
-        )) {
+        func folded(_ name: String) -> String {
+            name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        }
+        let taken = Set(existing.map(folded))
+        if !taken.contains(folded(valid)) {
             return valid
         }
 
@@ -77,10 +53,7 @@ package enum TrayFileNamePolicy {
         let stem = url.deletingPathExtension().lastPathComponent
         for index in 2 ... 9999 {
             let candidate = ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)"
-            let key = candidate.folding(
-                options: [.caseInsensitive, .diacriticInsensitive], locale: .current
-            )
-            if !folded.contains(key) {
+            if !taken.contains(folded(candidate)) {
                 return candidate
             }
         }

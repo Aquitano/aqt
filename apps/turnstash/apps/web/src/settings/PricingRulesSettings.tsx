@@ -1,23 +1,16 @@
 import { providerLabels } from "@aqt/turnstash-api";
-import type {
-  PricingRule,
-  PricingRuleInput,
-  PricingRuleView,
-  UnpricedModelRow,
-} from "@aqt/turnstash-api";
+import type { PricingRule, PricingRuleInput } from "@aqt/turnstash-api";
 import { Button } from "@aqt/ui/components/button";
 import { Input } from "@aqt/ui/components/input";
 import { Spinner } from "@aqt/ui/components/spinner";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
-import { Trash2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { api } from "../api";
 import { Async, RequestFailure } from "../components/Async";
-import { ConfirmAction } from "../components/ConfirmAction";
-import { DataTable, PrimaryTd, Td, Th } from "../components/DataTable";
+import { DeleteButton } from "../components/ConfirmAction";
+import { DataTable } from "../components/DataTable";
 import { Section } from "../components/Section";
 import { Segmented } from "../components/Segmented";
 import { int, relativeTime } from "../format";
@@ -189,91 +182,6 @@ const describe = (rule: PricingRule): string => {
   }
 };
 
-const RulesTable = ({
-  rows,
-  onDelete,
-  deleting,
-}: {
-  readonly rows: ReadonlyArray<PricingRuleView>;
-  readonly onDelete: (model: string) => void;
-  readonly deleting: string | null;
-}) => (
-  <DataTable>
-    <TableHeader>
-      <TableRow>
-        <Th>Model</Th>
-        <Th>Rule</Th>
-        <Th>Updated</Th>
-        <Th numeric>Actions</Th>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
-      {rows.map((row) => (
-        <TableRow key={row.model}>
-          <PrimaryTd>{row.model}</PrimaryTd>
-          <Td>{describe(row.rule)}</Td>
-          <Td>{relativeTime(row.updatedAt)}</Td>
-          <Td numeric>
-            <ConfirmAction
-              trigger={
-                <Button
-                  size="icon-xs"
-                  variant="destructive"
-                  aria-label={`Delete rule for ${row.model}`}
-                />
-              }
-              disabled={deleting === row.model}
-              title={`Delete pricing rule for ${row.model}?`}
-              description="This removes the pricing override and recalculates affected request costs using the remaining catalog rules."
-              actionLabel="Delete pricing rule"
-              onConfirm={() => onDelete(row.model)}
-            >
-              {deleting === row.model ? <Spinner /> : <Trash2Icon />}
-            </ConfirmAction>
-          </Td>
-        </TableRow>
-      ))}
-    </TableBody>
-  </DataTable>
-);
-
-const UnpricedTable = ({
-  rows,
-  onPick,
-}: {
-  readonly rows: ReadonlyArray<UnpricedModelRow>;
-  readonly onPick: (model: string) => void;
-}) => (
-  <DataTable>
-    <TableHeader>
-      <TableRow>
-        <Th>Model</Th>
-        <Th>Provider</Th>
-        <Th>Reason</Th>
-        <Th>Last seen</Th>
-        <Th numeric>Requests</Th>
-        <Th numeric>Actions</Th>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
-      {rows.map((row) => (
-        <TableRow key={`${row.provider}:${row.modelRaw}`}>
-          <PrimaryTd>{row.modelRaw}</PrimaryTd>
-          <Td>{providerLabels[row.provider]}</Td>
-          <Td>{row.reason ?? "pending"}</Td>
-          <Td>{relativeTime(row.lastSeenAt)}</Td>
-          <Td numeric>{int(row.requests)}</Td>
-          <Td numeric>
-            <Button size="xs" variant="outline" onClick={() => onPick(row.modelRaw)}>
-              Add rule
-            </Button>
-          </Td>
-        </TableRow>
-      ))}
-    </TableBody>
-  </DataTable>
-);
-
 export const PricingRulesSettings = () => {
   const queryClient = useQueryClient();
   const rules = useQuery(rulesQuery());
@@ -310,10 +218,28 @@ export const PricingRulesSettings = () => {
                 No rules yet. Built-in aliases and LiteLLM rates apply.
               </p>
             ) : (
-              <RulesTable
+              <DataTable
                 rows={rows}
-                onDelete={remove.mutate}
-                deleting={remove.isPending ? remove.variables : null}
+                rowKey={(row) => row.model}
+                columns={[
+                  { header: "Model", primary: true, render: (row) => row.model },
+                  { header: "Rule", render: (row) => describe(row.rule) },
+                  { header: "Updated", render: (row) => relativeTime(row.updatedAt) },
+                  {
+                    header: "Actions",
+                    numeric: true,
+                    render: (row) => (
+                      <DeleteButton
+                        label={`Delete rule for ${row.model}`}
+                        deleting={remove.isPending && remove.variables === row.model}
+                        title={`Delete pricing rule for ${row.model}?`}
+                        description="This removes the pricing override and recalculates affected request costs using the remaining catalog rules."
+                        actionLabel="Delete pricing rule"
+                        onConfirm={() => remove.mutate(row.model)}
+                      />
+                    ),
+                  },
+                ]}
               />
             )}
             {remove.isError && <RequestFailure error={remove.error} />}
@@ -326,7 +252,26 @@ export const PricingRulesSettings = () => {
             {rows.length === 0 ? (
               <p className="pt-1.5 text-xs text-muted-foreground">Every request has a price.</p>
             ) : (
-              <UnpricedTable rows={rows} onPick={pick} />
+              <DataTable
+                rows={rows}
+                rowKey={(row) => `${row.provider}:${row.modelRaw}`}
+                columns={[
+                  { header: "Model", primary: true, render: (row) => row.modelRaw },
+                  { header: "Provider", render: (row) => providerLabels[row.provider] },
+                  { header: "Reason", render: (row) => row.reason ?? "pending" },
+                  { header: "Last seen", render: (row) => relativeTime(row.lastSeenAt) },
+                  { header: "Requests", value: (row) => row.requests, format: int },
+                  {
+                    header: "Actions",
+                    numeric: true,
+                    render: (row) => (
+                      <Button size="xs" variant="outline" onClick={() => pick(row.modelRaw)}>
+                        Add rule
+                      </Button>
+                    ),
+                  },
+                ]}
+              />
             )}
           </Section>
         )}

@@ -2,11 +2,11 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/library"
 	"github.com/jackc/pgx/v5"
 )
@@ -14,7 +14,7 @@ import (
 func libraryID(kind string, identity library.Identity, supplied string) (string, error) {
 	id := library.StableID(kind, identity)
 	if supplied != "" && supplied != id {
-		return "", fmt.Errorf("%s id does not match its source identity: %w", kind, library.ErrInvalid)
+		return "", fail.Invalidf("%s id does not match its source identity", kind)
 	}
 	return id, nil
 }
@@ -46,45 +46,33 @@ func dateColumns(d library.Date) (*time.Time, string, error) {
 	}
 	at, err := time.Parse(layout, d.Value)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid %s date %q: %w", d.Precision, d.Value, library.ErrInvalid)
+		return nil, "", fail.Invalidf("invalid %s date %q", d.Precision, d.Value)
 	}
 	return &at, d.Precision, nil
-}
-func libraryStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }
 
 func (s *Store) ImportLibrary(ctx context.Context, batch library.ImportBatch) (library.ImportResult, error) {
 	if err := batch.Validate(); err != nil {
 		return library.ImportResult{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return library.ImportResult{}, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	result, err := importLibrary(ctx, tx, batch)
-	if err != nil {
-		return library.ImportResult{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return library.ImportResult{}, err
-	}
-	return result, nil
+	return inTx(ctx, s, func(tx pgx.Tx) (library.ImportResult, error) { return importLibrary(ctx, tx, batch) })
 }
 
 func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (library.ImportResult, error) {
 	var r library.ImportResult
+	tally := func(inserted bool, n *int) {
+		if inserted {
+			*n++
+		} else {
+			r.Duplicates++
+		}
+	}
 	for _, v := range b.Items {
 		id, err := libraryID("item", v.Identity, v.ID)
 		if err != nil {
 			return r, err
 		}
-		var inserted bool
-		err = tx.QueryRow(ctx, `insert into library_items(id,source,account,external_id,kind,title,description,url,provider,provider_id,creators,series,album,year,season,episode,duration_seconds,provenance)
+		inserted, err := value[bool](ctx, tx, `insert into library_items(id,source,account,external_id,kind,title,description,url,provider,provider_id,creators,series,album,year,season,episode,duration_seconds,provenance)
    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
    on conflict(id) do update set kind=excluded.kind,title=case when excluded.provider_id<>'' and excluded.title=excluded.provider_id and library_items.title<>library_items.provider_id then library_items.title else excluded.title end,
    description=coalesce(nullif(excluded.description,''),library_items.description),url=coalesce(nullif(excluded.url,''),library_items.url),
@@ -93,15 +81,11 @@ func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (libra
    series=coalesce(nullif(excluded.series,''),library_items.series),album=coalesce(nullif(excluded.album,''),library_items.album),
    year=coalesce(excluded.year,library_items.year),season=coalesce(excluded.season,library_items.season),episode=coalesce(excluded.episode,library_items.episode),
    duration_seconds=coalesce(excluded.duration_seconds,library_items.duration_seconds),provenance=case when coalesce((excluded.provenance->>'raw_input')::bigint,0)<>0 then excluded.provenance else library_items.provenance end returning xmax=0`,
-			id, v.Source, v.Account, v.ExternalID, v.Kind, v.Title, v.Description, v.URL, v.Provider, v.ProviderID, libraryStrings(v.Creators), v.Series, v.Album, v.Year, v.Season, v.Episode, v.DurationSeconds, v.Provenance).Scan(&inserted)
+			id, v.Source, v.Account, v.ExternalID, v.Kind, v.Title, v.Description, v.URL, v.Provider, v.ProviderID, nonNil(v.Creators), v.Series, v.Album, v.Year, v.Season, v.Episode, v.DurationSeconds, v.Provenance)
 		if err != nil {
 			return r, err
 		}
-		if inserted {
-			r.Items++
-		} else {
-			r.Duplicates++
-		}
+		tally(inserted, &r.Items)
 	}
 	if len(b.Items) > 0 {
 		itemIDs, rawInputs, locators := []string{}, []int64{}, []string{}
@@ -137,17 +121,13 @@ func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (libra
 			return r, err
 		}
 		if tag.RowsAffected() == 0 {
-			var raw []byte
-			var youtubeWatch bool
-			if err = tx.QueryRow(ctx, `select (to_jsonb(a)-'occurred_at'-'occurred_precision') || jsonb_build_object('occurred',bank_library_date(a.occurred_at,a.occurred_precision)),a.kind='watch' and a.external_id ~ '^[0-9a-f]{64}$' and exists(select 1 from library_items i where i.id=a.item_id and i.source=a.source and i.account=a.account and i.kind='video' and ((i.provider='youtube' and i.external_id='video:' || i.provider_id) or (i.provider='' and i.external_id ~ '^unavailable-title:[0-9a-f]{64}$'))) from library_activity a where id=$1 for update`, id).Scan(&raw, &youtubeWatch); err != nil {
-				return r, err
-			}
 			var existing library.Activity
-			if err = json.Unmarshal(raw, &existing); err != nil {
+			var youtubeWatch bool
+			if err = tx.QueryRow(ctx, `select (to_jsonb(a)-'occurred_at'-'occurred_precision') || jsonb_build_object('occurred',bank_library_date(a.occurred_at,a.occurred_precision)),a.kind='watch' and a.external_id ~ '^[0-9a-f]{64}$' and exists(select 1 from library_items i where i.id=a.item_id and i.source=a.source and i.account=a.account and i.kind='video' and ((i.provider='youtube' and i.external_id='video:' || i.provider_id) or (i.provider='' and i.external_id ~ '^unavailable-title:[0-9a-f]{64}$'))) from library_activity a where id=$1 for update`, id).Scan(&existing, &youtubeWatch); err != nil {
 				return r, err
 			}
 			occurred, compatible := reconcileActivityDate(existing.Occurred, libraryDate(v.Occurred), youtubeWatch)
-			if existing.ItemID != v.ItemID || existing.Kind != v.Kind || !compatible || !sameLibraryNumber(existing.DurationSeconds, v.DurationSeconds) {
+			if existing.ItemID != v.ItemID || existing.Kind != v.Kind || !compatible || !samePtr(existing.DurationSeconds, v.DurationSeconds) {
 				return r, fmt.Errorf("activity identity already refers to different observation: %w", library.ErrConflict)
 			}
 			if occurred != existing.Occurred {
@@ -176,20 +156,15 @@ func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (libra
 		if err != nil {
 			return r, err
 		}
-		var inserted bool
-		err = tx.QueryRow(ctx, `insert into library_collections(id,source,account,external_id,kind,title,description) values($1,$2,$3,$4,$5,$6,$7)
-   on conflict(id) do update set title=excluded.title,description=excluded.description,kind=excluded.kind where not library_collections.personal returning xmax=0`, id, v.Source, v.Account, v.ExternalID, v.Kind, v.Title, v.Description).Scan(&inserted)
-		if errors.Is(err, pgx.ErrNoRows) {
+		inserted, err := value[bool](ctx, tx, `insert into library_collections(id,source,account,external_id,kind,title,description) values($1,$2,$3,$4,$5,$6,$7)
+   on conflict(id) do update set title=excluded.title,description=excluded.description,kind=excluded.kind where not library_collections.personal returning xmax=0`, id, v.Source, v.Account, v.ExternalID, v.Kind, v.Title, v.Description)
+		if errors.Is(err, ErrNotFound) {
 			return r, library.ErrConflict
 		}
 		if err != nil {
 			return r, err
 		}
-		if inserted {
-			r.Collections++
-		} else {
-			r.Duplicates++
-		}
+		tally(inserted, &r.Collections)
 		if v.Snapshot != nil {
 			if _, err := insertLibrarySnapshot(ctx, tx, id, *v.Snapshot); err != nil {
 				return r, err
@@ -206,20 +181,17 @@ func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (libra
 		if err != nil {
 			return r, err
 		}
-		var inserted bool
-		err = tx.QueryRow(ctx, `insert into library_files(id,source,account,external_id,content_id,filename,mime_type,provenance) values($1,$2,$3,$4,$5,$6,$7,$8)
-   on conflict(id) do update set filename=excluded.filename,mime_type=excluded.mime_type,provenance=excluded.provenance where library_files.content_id=excluded.content_id returning xmax=0`, id, v.Source, v.Account, v.ExternalID, contentID, v.Filename, v.MimeType, v.Provenance).Scan(&inserted)
-		if errors.Is(err, pgx.ErrNoRows) {
+		inserted, err := value[bool](ctx, tx, `insert into library_files(id,source,account,external_id,content_id,filename,mime_type,provenance) values($1,$2,$3,$4,$5,$6,$7,$8)
+   on conflict(id) do update set filename=excluded.filename,mime_type=excluded.mime_type,provenance=excluded.provenance where library_files.content_id=excluded.content_id returning xmax=0`, id, v.Source, v.Account, v.ExternalID, contentID, v.Filename, v.MimeType, v.Provenance)
+		if errors.Is(err, ErrNotFound) {
 			return r, fmt.Errorf("file identity already refers to different bytes: %w", library.ErrConflict)
 		}
 		if err != nil {
 			return r, err
 		}
+		tally(inserted, &r.Files)
 		if inserted {
-			r.Files++
 			fileContents = append(fileContents, contentID)
-		} else {
-			r.Duplicates++
 		}
 		for _, itemID := range v.ItemIDs {
 			if _, err := tx.Exec(ctx, `insert into library_item_files(item_id,file_id) values($1,$2) on conflict do nothing`, itemID, id); err != nil {
@@ -242,26 +214,18 @@ func importLibrary(ctx context.Context, tx pgx.Tx, b library.ImportBatch) (libra
 		if err != nil {
 			return r, err
 		}
-		var inserted bool
-		err = tx.QueryRow(ctx, `insert into library_pages(id,source,account,external_id,path,title,body,answers,tags,aliases,content_hash,revision,sensitivity,provenance) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-   on conflict(id) do update set path=excluded.path,title=excluded.title,body=excluded.body,answers=excluded.answers,tags=excluded.tags,aliases=excluded.aliases,content_hash=excluded.content_hash,revision=excluded.revision,sensitivity=excluded.sensitivity,provenance=excluded.provenance returning xmax=0`, id, v.Source, v.Account, v.ExternalID, v.Path, v.Title, v.Body, libraryStrings(v.Answers), libraryStrings(v.Tags), libraryStrings(v.Aliases), v.ContentHash, v.Revision, v.Sensitivity, v.Provenance).Scan(&inserted)
+		inserted, err := value[bool](ctx, tx, `insert into library_pages(id,source,account,external_id,path,title,body,answers,tags,aliases,content_hash,revision,sensitivity,provenance) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+   on conflict(id) do update set path=excluded.path,title=excluded.title,body=excluded.body,answers=excluded.answers,tags=excluded.tags,aliases=excluded.aliases,content_hash=excluded.content_hash,revision=excluded.revision,sensitivity=excluded.sensitivity,provenance=excluded.provenance returning xmax=0`, id, v.Source, v.Account, v.ExternalID, v.Path, v.Title, v.Body, nonNil(v.Answers), nonNil(v.Tags), nonNil(v.Aliases), v.ContentHash, v.Revision, v.Sensitivity, v.Provenance)
 		if err != nil {
 			return r, err
 		}
-		if inserted {
-			r.Pages++
-		} else {
-			r.Duplicates++
-		}
+		tally(inserted, &r.Pages)
 	}
 	return r, nil
 }
 
 func insertLibrarySnapshot(ctx context.Context, tx pgx.Tx, collectionID string, snapshot library.Snapshot) (int64, error) {
 	snapshot.Captured = libraryDate(snapshot.Captured)
-	if snapshot.Entries == nil {
-		snapshot.Entries = []library.Entry{}
-	}
 	for i := range snapshot.Entries {
 		snapshot.Entries[i].Added = libraryDate(snapshot.Entries[i].Added)
 	}
@@ -269,22 +233,13 @@ func insertLibrarySnapshot(ctx context.Context, tx pgx.Tx, collectionID string, 
 	if err != nil {
 		return 0, err
 	}
-	var id int64
-	err = tx.QueryRow(ctx, `insert into library_snapshots(collection_id,external_id,captured_at,captured_precision,completeness,provenance) values($1,$2,$3,$4,$5,$6) on conflict(collection_id,external_id) do nothing returning id`, collectionID, snapshot.ExternalID, capturedAt, capturedPrecision, snapshot.Completeness, snapshot.Provenance).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var raw []byte
-		err = tx.QueryRow(ctx, `select s.id,`+librarySnapshotJSON+` from library_snapshots s where collection_id=$1 and external_id=$2`, collectionID, snapshot.ExternalID).Scan(&id, &raw)
-		if err != nil {
-			return 0, err
+	id, err := value[int64](ctx, tx, `insert into library_snapshots(collection_id,external_id,captured_at,captured_precision,completeness,provenance) values($1,$2,$3,$4,$5,$6) on conflict(collection_id,external_id) do nothing returning id`, collectionID, snapshot.ExternalID, capturedAt, capturedPrecision, snapshot.Completeness, snapshot.Provenance)
+	if errors.Is(err, ErrNotFound) {
+		existing, err := value[library.Snapshot](ctx, tx, `select `+librarySnapshotJSON+` from library_snapshots s where collection_id=$1 and external_id=$2`, collectionID, snapshot.ExternalID)
+		if err == nil && !sameSnapshot(existing, snapshot) {
+			err = fmt.Errorf("snapshot identity already refers to different content: %w", library.ErrConflict)
 		}
-		var existing library.Snapshot
-		if err = json.Unmarshal(raw, &existing); err != nil {
-			return 0, err
-		}
-		if !sameSnapshot(existing, snapshot) {
-			return 0, fmt.Errorf("snapshot identity already refers to different content: %w", library.ErrConflict)
-		}
-		return id, nil
+		return existing.ID, err
 	}
 	if err != nil {
 		return 0, err
@@ -331,36 +286,21 @@ func (s *Store) PublishLibraryPages(ctx context.Context, source, account string,
 	if err := batch.Validate(); err != nil {
 		return library.ImportResult{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return library.ImportResult{}, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, library.StableID("publication", library.Identity{Source: source, Account: account})); err != nil {
-		return library.ImportResult{}, err
-	}
-	result, err := importLibrary(ctx, tx, batch)
-	if err != nil {
-		return library.ImportResult{}, err
-	}
-	ids := []string{}
-	for _, p := range pages {
-		ids = append(ids, library.StableID("page", p.Identity))
-	}
-	if _, err = tx.Exec(ctx, `delete from library_pages where source=$1 and account=$2 and not(id=any($3))`, source, account, ids); err != nil {
-		return library.ImportResult{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return library.ImportResult{}, err
-	}
-	return result, nil
-}
-
-func sameLibraryNumber(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
+	return inTx(ctx, s, func(tx pgx.Tx) (library.ImportResult, error) {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, library.StableID("publication", library.Identity{Source: source, Account: account})); err != nil {
+			return library.ImportResult{}, err
+		}
+		result, err := importLibrary(ctx, tx, batch)
+		if err != nil {
+			return result, err
+		}
+		ids := []string{}
+		for _, p := range pages {
+			ids = append(ids, library.StableID("page", p.Identity))
+		}
+		_, err = tx.Exec(ctx, `delete from library_pages where source=$1 and account=$2 and not(id=any($3))`, source, account, ids)
+		return result, err
+	})
 }
 
 func reconcileActivityDate(existing, incoming library.Date, allowPrecision bool) (library.Date, bool) {

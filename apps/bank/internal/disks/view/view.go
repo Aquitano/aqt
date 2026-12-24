@@ -3,6 +3,7 @@
 // now. The CLI's --json output and the HTTP API both return these types, so
 // the two never drift. The server knows no mounts, so it passes no roots:
 // online is then always false and left out, and the document does not list it.
+// The machine the disks attach to localizes the answer with its own roots.
 package view
 
 import (
@@ -68,8 +69,17 @@ type Place struct {
 func Places(hits []store.Hit, roots map[string]string) []Place {
 	out := make([]Place, len(hits))
 	for i, h := range hits {
-		_, online := roots[h.VolumeID]
-		out[i] = Place{Hit: h, Display: DisplayPath(h.VolumeID, h.Volume, h.Path, roots), Online: online}
+		out[i].Hit = h
+	}
+	return Localize(out, roots)
+}
+
+// Localize spells places for roots.
+func Localize(places []Place, roots map[string]string) []Place {
+	out := slices.Clone(places)
+	for i, p := range out {
+		_, out[i].Online = roots[p.VolumeID]
+		out[i].Display = DisplayPath(p.VolumeID, p.Volume, p.Path, roots)
 	}
 	return out
 }
@@ -94,12 +104,16 @@ type TextMatch struct {
 	Shown   Place   `json:"-"`
 }
 
-func TextMatches(texts []store.TextHit, roots map[string]string) []TextMatch {
+func textMatch(t store.TextHit, places []Place, roots map[string]string) TextMatch {
+	places = Localize(places, roots)
+	shown := BestCopy(places)
+	return TextMatch{TextHit: t, Display: shown.Display, Online: shown.Online, Places: places, Shown: shown}
+}
+
+func textMatches(texts []store.TextHit, roots map[string]string) []TextMatch {
 	out := make([]TextMatch, len(texts))
 	for i, t := range texts {
-		places := Places(t.Places, roots)
-		shown := BestCopy(places)
-		out[i] = TextMatch{TextHit: t, Display: shown.Display, Online: shown.Online, Places: places, Shown: shown}
+		out[i] = textMatch(t, Places(t.Places, nil), roots)
 	}
 	return out
 }
@@ -114,18 +128,12 @@ type MemberMatch struct {
 	Shown   Place   `json:"-"`
 }
 
-func MemberMatches(members []store.MemberHit, roots map[string]string) []MemberMatch {
-	out := make([]MemberMatch, len(members))
-	for i, m := range members {
-		copies := Places(m.Archive, roots)
-		out[i] = MemberMatch{MemberHit: m, Archive: copies}
-		if len(copies) == 0 {
-			continue
-		}
-		shown := BestCopy(copies)
-		out[i].Shown = shown
-		out[i].Display = shown.Display + unpack.Separator + filepath.FromSlash(m.Path)
-		out[i].Online = shown.Online
+func memberMatch(m store.MemberHit, archive []Place, roots map[string]string) MemberMatch {
+	archive = Localize(archive, roots)
+	out := MemberMatch{MemberHit: m, Archive: archive, Shown: BestCopy(archive)}
+	if len(archive) > 0 {
+		out.Display = out.Shown.Display + unpack.Separator + filepath.FromSlash(m.Path)
+		out.Online = out.Shown.Online
 	}
 	return out
 }
@@ -134,14 +142,6 @@ func MemberMatches(members []store.MemberHit, roots map[string]string) []MemberM
 type AnalysisMatch struct {
 	TextMatch
 	ai.Key
-}
-
-func AnalysisMatches(hits []store.AIHit, roots map[string]string) []AnalysisMatch {
-	out := make([]AnalysisMatch, len(hits))
-	for i, h := range hits {
-		out[i] = AnalysisMatch{TextMatch: TextMatches([]store.TextHit{h.TextHit}, roots)[0], Key: h.Key}
-	}
-	return out
 }
 
 // SearchResult keeps each index's hits apart: every BM25 index scores on its
@@ -175,10 +175,32 @@ func Search(ctx context.Context, st *store.Store, o store.SearchOptions, roots m
 	if err != nil {
 		return SearchResult{}, err
 	}
-	return SearchResult{
-		Entries: Places(hits, roots), Members: MemberMatches(members, roots), Texts: TextMatches(texts, roots),
-		Metadata: TextMatches(meta, roots), Analyses: AnalysisMatches(analyses, roots),
-	}, nil
+	out := SearchResult{Entries: Places(hits, roots), Members: make([]MemberMatch, len(members)), Texts: textMatches(texts, roots),
+		Metadata: textMatches(meta, roots), Analyses: make([]AnalysisMatch, len(analyses))}
+	for i, m := range members {
+		out.Members[i] = memberMatch(m, Places(m.Archive, nil), roots)
+	}
+	for i, h := range analyses {
+		out.Analyses[i] = AnalysisMatch{TextMatch: textMatch(h.TextHit, Places(h.Places, nil), roots), Key: h.Key}
+	}
+	return out, nil
+}
+
+// Localized spells the hits for roots.
+func (r SearchResult) Localized(roots map[string]string) SearchResult {
+	r.Entries = Localize(r.Entries, roots)
+	for i, m := range r.Members {
+		r.Members[i] = memberMatch(m.MemberHit, m.Archive, roots)
+	}
+	for i, a := range r.Analyses {
+		r.Analyses[i].TextMatch = textMatch(a.TextHit, a.Places, roots)
+	}
+	for _, matches := range [][]TextMatch{r.Texts, r.Metadata} {
+		for i, t := range matches {
+			matches[i] = textMatch(t.TextHit, t.Places, roots)
+		}
+	}
+	return r
 }
 
 // Content is one unique content and every place it lives or lived.
@@ -191,6 +213,11 @@ func NewContent(c store.ContentDetail, roots map[string]string) Content {
 	return Content{ContentDetail: c, Occurrences: Places(c.Occurrences, roots)}
 }
 
+func (c Content) Localized(roots map[string]string) Content {
+	c.Occurrences = Localize(c.Occurrences, roots)
+	return c
+}
+
 // Entry is one entry with its path spelled for opening and the other places
 // its content lives.
 type Entry struct {
@@ -201,8 +228,14 @@ type Entry struct {
 }
 
 func NewEntry(d store.EntryDetail, roots map[string]string) Entry {
-	_, online := roots[d.VolumeID]
-	return Entry{EntryDetail: d, Display: DisplayPath(d.VolumeID, d.Volume, d.Path, roots), Online: online, Copies: Places(d.Copies, roots)}
+	return Entry{EntryDetail: d, Copies: Places(d.Copies, nil)}.Localized(roots)
+}
+
+func (e Entry) Localized(roots map[string]string) Entry {
+	_, e.Online = roots[e.VolumeID]
+	e.Display = DisplayPath(e.VolumeID, e.Volume, e.Path, roots)
+	e.Copies = Localize(e.Copies, roots)
+	return e
 }
 
 // VolumeStatus is a volume's totals and where it is attached on this machine.
@@ -243,6 +276,13 @@ func NewDupeReport(dupes []store.Dupe, wasted int64, roots map[string]string) Du
 	return out
 }
 
+func (r DupeReport) Localized(roots map[string]string) DupeReport {
+	for i, d := range r.Dupes {
+		r.Dupes[i].Places = Localize(d.Places, roots)
+	}
+	return r
+}
+
 // Stats is the whole catalogue in numbers.
 type Stats struct {
 	store.Totals
@@ -253,65 +293,4 @@ type Stats struct {
 type SkipReport struct {
 	Scan   store.ScanInfo    `json:"scan"`
 	Groups []store.SkipGroup `json:"groups"`
-}
-
-// The server sends places without mounts. The machine the disks attach to
-// spells them again for its own: Localized answers the same value as if it had
-// been built there with roots.
-
-func hitsOf(places []Place) []store.Hit {
-	hits := make([]store.Hit, len(places))
-	for i, p := range places {
-		hits[i] = p.Hit
-	}
-	return hits
-}
-
-// Localize spells places for roots.
-func Localize(places []Place, roots map[string]string) []Place {
-	return Places(hitsOf(places), roots)
-}
-
-func (r SearchResult) Localized(roots map[string]string) SearchResult {
-	members := make([]store.MemberHit, len(r.Members))
-	for i, m := range r.Members {
-		members[i] = m.MemberHit
-		members[i].Archive = hitsOf(m.Archive)
-	}
-	texts := func(matches []TextMatch) []TextMatch {
-		hits := make([]store.TextHit, len(matches))
-		for i, t := range matches {
-			hits[i] = t.TextHit
-			hits[i].Places = hitsOf(t.Places)
-		}
-		return TextMatches(hits, roots)
-	}
-	analyses := make([]store.AIHit, len(r.Analyses))
-	for i, a := range r.Analyses {
-		analyses[i] = store.AIHit{TextHit: a.TextHit, Key: a.Key}
-		analyses[i].Places = hitsOf(a.Places)
-	}
-	return SearchResult{Entries: Localize(r.Entries, roots), Members: MemberMatches(members, roots), Texts: texts(r.Texts),
-		Metadata: texts(r.Metadata), Analyses: AnalysisMatches(analyses, roots)}
-}
-
-func (c Content) Localized(roots map[string]string) Content {
-	d := c.ContentDetail
-	d.Occurrences = hitsOf(c.Occurrences)
-	return NewContent(d, roots)
-}
-
-func (e Entry) Localized(roots map[string]string) Entry {
-	d := e.EntryDetail
-	d.Copies = hitsOf(e.Copies)
-	return NewEntry(d, roots)
-}
-
-func (r DupeReport) Localized(roots map[string]string) DupeReport {
-	dupes := make([]store.Dupe, len(r.Dupes))
-	for i, d := range r.Dupes {
-		dupes[i] = d.Dupe
-		dupes[i].Places = hitsOf(d.Places)
-	}
-	return NewDupeReport(dupes, r.Wasted, roots)
 }

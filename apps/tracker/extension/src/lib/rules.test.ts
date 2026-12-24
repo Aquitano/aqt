@@ -1,7 +1,6 @@
-import { type } from "arktype";
 import { describe, expect, test } from "vite-plus/test";
 
-import { Rule, RulesResponse, hostMatches, matchRule } from "./rules.ts";
+import { type Rule, hostMatches, matchRule } from "./rules.ts";
 
 const rule = (overrides: Partial<Rule>): Rule => ({
   extractor: "github",
@@ -84,35 +83,5 @@ describe("matchRule", () => {
     expect(
       matchRule([rule({ path_regex: "(" })], new URL("https://github.com/a/b")),
     ).toBeUndefined();
-  });
-});
-
-describe("Rule decoding", () => {
-  test("normalises Go nil slices, zero defaults and unknown recapture modes", () => {
-    const decoded = RulesResponse({
-      rules: [
-        {
-          extractor: "x",
-          version: 2,
-          hosts: null,
-          path_regex: "",
-          query_keys: null,
-          dwell_ms: 0,
-          recapture: "after_quiet",
-          max_bytes: 0,
-        },
-      ],
-    });
-    if (decoded instanceof type.errors) throw new Error(decoded.summary);
-    expect(decoded[0]).toEqual({
-      extractor: "x",
-      version: 2,
-      hosts: [],
-      path_regex: "",
-      query_keys: [],
-      dwell_ms: 5000,
-      recapture: "never",
-      max_bytes: 10 * 1024 * 1024,
-    });
   });
 });

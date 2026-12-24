@@ -1,23 +1,16 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Link } from "@tanstack/react-router";
-import {
-  Component,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
 import { InspectPanel } from "./inspect-panel";
 import { Minimap } from "./minimap";
+import { MuseumNotice } from "./notice";
 import { CAMERA_FAR } from "./renderer/constants";
 import { buildMuseumWorld } from "./renderer/content";
 import { type AutopilotPose, PlayerRig } from "./renderer/player-rig";
 import { GalleryScene } from "./renderer/scene";
-import { CANVAS_ID, useMuseumStore } from "./store";
+import { CANVAS_ID, resetMuseum, useMuseumStore } from "./store";
 import { resolveTheme } from "./theme";
 import { TouchJoystick } from "./touch-controls";
 import { TourOverlay } from "./tour-overlay";
@@ -64,7 +57,7 @@ function HoverTitle({ artworkById }: { artworkById: Map<string, ArtworkData> }) 
 function RoomIndicator({ content }: { content: GalleryContent }) {
   const roomIndex = useMuseumStore((s) => s.roomIndex);
   const locked = useMuseumStore((s) => s.locked);
-  const tourActive = useMuseumStore((s) => s.tourActive);
+  const tourActive = useMuseumStore((s) => s.tour.active);
   const phase = useMuseumStore((s) => s.inspectPhase);
   const world = useMuseumStore((s) => s.world);
   // The world's room list carries the auto-split wing names ("… · II");
@@ -120,14 +113,14 @@ function ControlsHint() {
 function TourStartButton() {
   const isTouch = useMuseumStore((s) => s.isTouch);
   const locked = useMuseumStore((s) => s.locked);
-  const tourActive = useMuseumStore((s) => s.tourActive);
+  const tourActive = useMuseumStore((s) => s.tour.active);
   const phase = useMuseumStore((s) => s.inspectPhase);
-  const startTour = useMuseumStore((s) => s.startTour);
+  const controller = useMuseumStore((s) => s.controller);
   if (!isTouch || !locked || tourActive || phase !== "idle") return null;
   return (
     <button
       type="button"
-      onClick={startTour}
+      onClick={controller?.startTour}
       className="pointer-events-auto absolute top-6 left-1/2 z-30 -translate-x-1/2 rounded-full border border-[#cbb87f]/40 bg-black/45 px-5 py-2 text-[11px] tracking-[0.24em] text-[#e9dcb4] uppercase backdrop-blur transition-colors hover:bg-[#cbb87f]/15"
     >
       ▶ Guided tour
@@ -140,13 +133,13 @@ function TouchPauseButton() {
   const isTouch = useMuseumStore((s) => s.isTouch);
   const locked = useMuseumStore((s) => s.locked);
   const phase = useMuseumStore((s) => s.inspectPhase);
-  const pause = useMuseumStore((s) => s.pause);
+  const controller = useMuseumStore((s) => s.controller);
   if (!isTouch || !locked || phase !== "idle") return null;
   return (
     <button
       type="button"
       aria-label="Pause"
-      onClick={pause}
+      onClick={controller?.pause}
       className="pointer-events-auto absolute right-6 bottom-8 z-30 flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/70 backdrop-blur-sm"
     >
       <span className="text-lg leading-none">❚❚</span>
@@ -168,7 +161,7 @@ function EnterOverlay({
   const locked = useMuseumStore((s) => s.locked);
   const phase = useMuseumStore((s) => s.inspectPhase);
   const isTouch = useMuseumStore((s) => s.isTouch);
-  const tourActive = useMuseumStore((s) => s.tourActive);
+  const tourActive = useMuseumStore((s) => s.tour.active);
   const entered = useMuseumStore((s) => s.entered);
   if (locked || phase !== "idle" || tourActive) return null;
 
@@ -242,21 +235,6 @@ function EnterOverlay({
         className="mt-10 text-[11px] tracking-[0.24em] text-white/40 uppercase underline-offset-4 transition-colors hover:text-white/80 hover:underline"
       >
         ← Back to the lobby
-      </Link>
-    </div>
-  );
-}
-
-function MuseumNotice({ title, body }: { title: string; body: string }) {
-  return (
-    <div className="flex h-screen flex-col items-center justify-center bg-[#0b0a09] px-6 text-center">
-      <p className="font-museum text-4xl text-[#e8e2d5]">{title}</p>
-      <p className="mt-4 max-w-md text-sm leading-relaxed text-white/50">{body}</p>
-      <Link
-        to="/museum"
-        className="mt-8 rounded-full border border-white/20 px-6 py-2.5 text-[12px] tracking-[0.24em] text-white/70 uppercase transition-colors hover:border-white/50 hover:text-white"
-      >
-        Back to the lobby
       </Link>
     </div>
   );
@@ -338,13 +316,10 @@ export function MuseumExperience({
   // A touchscreen laptop driven by a mouse reports maxTouchPoints > 0 but a
   // fine primary pointer, and must keep the pointer-lock/WASD desktop path.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const coarse = window.matchMedia?.("(pointer: coarse)");
-    const touch = coarse ? coarse.matches : navigator.maxTouchPoints > 0;
-    useMuseumStore.getState().setIsTouch(touch);
+    useMuseumStore.setState({ isTouch: window.matchMedia("(pointer: coarse)").matches });
   }, []);
 
-  useEffect(() => () => useMuseumStore.getState().reset(), []);
+  useEffect(() => resetMuseum, []);
 
   // Deep link: once the rig is up, drop the visitor in front of the shared
   // painting with its inspect open, skipping the entrance. An unknown id
@@ -355,12 +330,11 @@ export function MuseumExperience({
     deepLinkApplied.current = true;
     const painting = museum?.world.paintings.find((p) => p.artworkId === deepLinkArtworkId);
     if (!painting) return;
-    const { teleport, openInspect } = useMuseumStore.getState();
-    teleport(
+    controller.teleport(
       painting.position[0] + painting.normal[0] * 2.5,
       painting.position[2] + painting.normal[2] * 2.5,
     );
-    openInspect(deepLinkArtworkId);
+    controller.openInspect(deepLinkArtworkId);
   }, [controller, deepLinkArtworkId, museum]);
 
   // Keep the address bar shareable: mirror the open inspect into ?artwork=<id>
@@ -379,15 +353,15 @@ export function MuseumExperience({
     window.history.replaceState(window.history.state, "", url);
   }, [inspectId, inspectPhase]);
 
-  const beginWalk = useCallback(() => {
-    document.getElementById(CANVAS_ID)?.focus();
-    useMuseumStore.getState().beginWalk();
-  }, []);
-
-  const beginTour = useCallback(() => {
-    document.getElementById(CANVAS_ID)?.focus();
-    useMuseumStore.getState().startTour();
-  }, []);
+  const focusCanvas = () => document.getElementById(CANVAS_ID)?.focus();
+  const beginWalk = () => {
+    focusCanvas();
+    controller?.beginWalk();
+  };
+  const beginTour = () => {
+    focusCanvas();
+    controller?.startTour();
+  };
 
   if (!museum) {
     return (

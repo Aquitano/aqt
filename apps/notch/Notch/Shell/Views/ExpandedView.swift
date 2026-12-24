@@ -2,11 +2,7 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// The full expanded panel body. Lives inside the black notch blob, so every
-/// chrome surface here is glass-on-black (never glass on the pill itself). A
-/// single `GlassEffectContainer` lets the tab strip and the cards below it
-/// blend as one liquid-glass system; the shoulder tabs stay outside it, drawn
-/// straight on the black frame.
+/// One `GlassEffectContainer` lets the tab strip and the cards blend. The shoulder tabs stay outside it.
 struct ExpandedView: View {
     let namespace: Namespace.ID
 
@@ -25,18 +21,12 @@ struct ExpandedView: View {
                 }
                 content
             }
-            // The blob insets its own left/right edges by shoulderInset (not the
-            // corner radius), so the horizontal padding must add that same amount
-            // back to read as a consistent 12pt visible margin like the bottom;
-            // using the corner radius left the sides pinched.
+            // The blob insets its edges by shoulderInset, so the padding adds it back to keep a 12pt visible margin.
             .padding(.horizontal, 12 + NotchMetrics.shoulderInset(
                 width: expandedWidth, notchWidth: notchSize.width
             ))
             .padding(.bottom, 12)
-            // Keep the tap targets well clear of the physical notch / menu-bar band,
-            // which otherwise crowds the top tab row and eats clicks near the notch.
-            // With the shoulder style that band is the tab row, and this is the
-            // clearance between it and the first card.
+            // Clears the menu-bar band, which eats clicks near the notch.
             .padding(.top, notchSize.height + 14)
         }
         .foregroundStyle(.white)
@@ -49,8 +39,6 @@ struct ExpandedView: View {
             }
         }
     }
-
-    // MARK: - Body
 
     @ViewBuilder
     private var content: some View {
