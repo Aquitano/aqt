@@ -7,6 +7,8 @@ on:
       - "apps/tracker/cmd/tracker-agent/**"
       - "apps/tracker/internal/agent/**"
       - "apps/tracker/internal/client/**"
+      - "apps/tracker/internal/store/**"
+      - "packages/go/pgschema/**"
       - "apps/tracker/go.mod"
       - "apps/tracker/go.sum"
       - ".golangci.yml"
@@ -16,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tracker-windows-${{ github.ref }}
+  group: tracker-windows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 jobs:
   agent:
