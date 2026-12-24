@@ -19,7 +19,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: starboard-${{ github.ref }}
+  group: starboard-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"

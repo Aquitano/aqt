@@ -17,13 +17,22 @@ run = [
 
 ["tracker:go"]
 dir = "apps/tracker"
+# Without the workspace, as the image builds.
+env = { GOWORK = "off" }
 run = [
   "go vet ./...",
-  "go test -race ./...",
+  { task = "tracker:go:test" },
   "golangci-lint run",
   "GOOS=windows go vet ./...",
   "GOOS=windows golangci-lint run",
 ]
+
+["tracker:go:test"]
+dir = "apps/tracker"
+env = { GOWORK = "off" }
+run = "go test -race ./..."
+# The race detector needs cgo, which Windows only has with a C compiler installed.
+run_windows = "go test ./..."
 
 ["tracker:dev"]
 dir = "apps/tracker"

@@ -58,12 +58,25 @@ mise pins Node.js, Bun, Go, golangci-lint, swiftformat, swiftlint and xcodegen. 
 Use the directory name for `<app>`. For example, Album lives in [`apps/img/`](apps/img/), so its check runs with `mise run img:check`.
 
 ```sh
-mise tasks            # list every entry point
-mise run <app>:check  # one app's lint, typecheck and tests, with its native tools
-mise run <app>:dev    # run one app locally
-mise run ts:check     # TypeScript only, including existing tests
-mise run check        # everything
+mise tasks              # list every entry point
+mise run <app>:check    # one app's lint, typecheck and tests, with its native tools
+mise run <app>:dev      # run one app locally
+mise run ts:check       # TypeScript only, including existing tests
+mise run check          # everything
+mise run test:affected  # only the TypeScript and Go tests your change reaches
+mise run test:all       # every TypeScript and Go test
 ```
+
+`test:affected` compares the working tree with `origin/main`. For TypeScript it tests each changed
+workspace package and the packages that depend on it. A change outside `apps/` and the packages,
+such as the lockfile, the toolchain or CI config, tests everything, and so does a comparison that Git
+cannot make. For Go it relies on Go's test cache, which reruns a package's tests when its code, its
+dependencies, the files it reads or its environment differ from the last pass. The cache cannot see
+a database starting or changing, so run `test:all` after that. Swift tests run through each app's
+check on macOS.
+
+Pull requests to bank, tracker and turnstash use the same selection. Runs on main test everything.
+The `ts` and `shared-go` workflows always test everything.
 
 Each task wraps the app's own tooling (`go test`, `bun run`, `xcodebuild`). TypeScript app checks include lint, formatting, types, and existing tests, plus checks of shared TypeScript packages. mise runs each shared task once per invocation. Go checks can run alongside TypeScript checks.
 
@@ -84,7 +97,8 @@ bun run test        # the Vitest projects
 
 Tests use Vitest and import from `vite-plus/test`. Code that needs Bun APIs keeps
 `bun:test`. Where an app has both, its `bunfig.toml` excludes the Vitest directories,
-so Bun collects every other test, and its `test` script runs both runners.
+so Bun collects every other test. A package's `test` script runs its runner, and a test file that
+no `test` script covers fails the test run.
 
 ### Dependency updates
 

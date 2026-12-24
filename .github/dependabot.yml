@@ -67,7 +67,7 @@ updates:
       compose:
         patterns: ["*"]
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/go-cache]
     schedule: { interval: weekly }
     groups:
       actions:
