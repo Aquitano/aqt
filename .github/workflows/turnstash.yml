@@ -12,6 +12,7 @@ on:
         "apps/turnstash/**",
         "packages/ts/**",
         "tools/oxlint/**",
+        "tools/stack/src/**",
         "tools/tasks/turnstash.toml",
         "vite.config.ts",
         "tsconfig.json",
@@ -26,6 +27,7 @@ on:
         "apps/turnstash/**",
         "packages/ts/**",
         "tools/oxlint/**",
+        "tools/stack/src/**",
         "tools/tasks/turnstash.toml",
         "vite.config.ts",
         "tsconfig.json",
@@ -63,8 +65,13 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
+    env:
+      # A pull request's merge commit has main as its first parent.
+      TEST_SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - uses: jdx/mise-action@v5
         with:
           install_args: bun node
@@ -97,7 +104,6 @@ jobs:
           if-no-files-found: error
 
   container:
-    needs: test
     runs-on: ubuntu-latest
     env:
       POSTGRES_PASSWORD: ci-disposable-password
@@ -121,7 +127,7 @@ jobs:
         run: docker compose -p turnstash-ci -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml down --volumes
 
   publish:
-    needs: container
+    needs: [test, container]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

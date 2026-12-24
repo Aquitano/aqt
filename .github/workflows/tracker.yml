@@ -9,6 +9,7 @@ on:
         ".golangci.yml",
         "mise.toml",
         "tools/tasks/tracker.toml",
+        ".github/actions/go-cache/**",
         ".github/workflows/tracker.yml",
       ]
   pull_request:
@@ -19,6 +20,7 @@ on:
         ".golangci.yml",
         "mise.toml",
         "tools/tasks/tracker.toml",
+        ".github/actions/go-cache/**",
         ".github/workflows/tracker.yml",
       ]
 permissions:
@@ -53,4 +55,13 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: go golangci-lint
+      - uses: ./.github/actions/go-cache
+        id: go-cache
       - run: mise run tracker:go
+      - uses: actions/cache/save@v6
+        if: steps.go-cache.outputs.save == 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.key }}

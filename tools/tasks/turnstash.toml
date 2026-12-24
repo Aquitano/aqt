@@ -3,11 +3,17 @@ depends = ["shared:ts", "turnstash:ts"]
 
 ["turnstash:ts"]
 description = "Lint, format check, typecheck and test turnstash; the server tests need turnstash:db"
-run = [
-  "bunx --no-install vp check apps/turnstash",
-  "bun run --filter \"@aqt/turnstash*\" typecheck",
-  "bun run --cwd apps/turnstash test",
-]
+depends = ["turnstash:lint", "turnstash:typecheck", "turnstash:test"]
+
+["turnstash:lint"]
+run = "bunx --no-install vp check apps/turnstash"
+
+["turnstash:typecheck"]
+run = "bun run --filter \"@aqt/turnstash*\" typecheck"
+
+["turnstash:test"]
+description = "Test turnstash; with TEST_SINCE set, only the packages changed since that revision"
+run = "bun tools/stack/src/test-packages.ts apps/turnstash"
 
 ["turnstash:db"]
 description = "Start the dev database on 5437 and the disposable test database on 5434"

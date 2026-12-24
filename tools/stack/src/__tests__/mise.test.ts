@@ -12,10 +12,11 @@ const taskConfig = type({
   task_config: { includes: "string[]" },
   tasks: "Record<string, unknown>",
 });
+const taskStep = type("string").or({ task: "string" });
 const taskDefinition = type({
   "depends?": "string[]",
   "wait_for?": "string[]",
-  "run?": "string | string[]",
+  "run?": type("string").or(taskStep.array()),
   "dir?": "string",
 });
 const marker = type({ task: "string", cwd: "string" });

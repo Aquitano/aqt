@@ -9,6 +9,7 @@ on:
         "packages/go/pgschema/**",
         ".golangci.yml",
         "mise.toml",
+        ".github/actions/go-cache/**",
         ".github/workflows/bank.yml",
       ]
   pull_request:
@@ -19,6 +20,7 @@ on:
         "packages/go/pgschema/**",
         ".golangci.yml",
         "mise.toml",
+        ".github/actions/go-cache/**",
         ".github/workflows/bank.yml",
       ]
   workflow_dispatch:
@@ -31,7 +33,7 @@ env:
   # Otherwise mise run installs every tool in mise.toml, not only the ones the job asked for.
   MISE_TASK_RUN_AUTO_INSTALL: "false"
 jobs:
-  check:
+  test:
     runs-on: ubuntu-latest
     services:
       db:
@@ -53,10 +55,38 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
-          install_args: go golangci-lint
+          install_args: go
       # The disk scanner's extraction tests call these tools.
       - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl tesseract-ocr poppler-utils
-      - run: "mise run bank:go ::: bank:go:unix ::: bank:go:windows"
+      - uses: ./.github/actions/go-cache
+        id: go-cache
+      - run: mise run bank:go:test
+      - uses: actions/cache/save@v6
+        if: steps.go-cache.outputs.save == 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.key }}
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: go golangci-lint
+      - uses: ./.github/actions/go-cache
+        id: go-cache
+      # On this runner bank:go:lint covers the Linux build, so bank:go:unix would repeat it.
+      - run: "mise run bank:go:lint ::: bank:go:windows"
+      - uses: actions/cache/save@v6
+        if: steps.go-cache.outputs.save == 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.key }}
 
   # Windows minutes bill at 2x, so this job waits for main or a manual run.
   windows:
