@@ -17,7 +17,6 @@ final class AdapterMediaController: MediaControlling {
     var onUpdate: ((NowPlayingTrack) -> Void)?
     var onArtwork: ((Data?) -> Void)?
     var onStreamEnded: (() -> Void)?
-    let capabilities: MediaCapabilities = .full
 
     private enum Command {
         static let probe = "get"
@@ -78,22 +77,26 @@ final class AdapterMediaController: MediaControlling {
     /// `get` is both a capability test and an ABI/protocol test. A healthy bridge
     /// must exit successfully and emit either `NIL` or a decodable data frame.
     nonisolated func probe() -> ProbeResult {
-        let result = Self.runOneShot(
-            arguments: [scriptPath, frameworkExecutablePath, Command.probe],
-            timeout: 5
-        )
+        let result: SubprocessResult
+        do {
+            result = try Subprocess.run(
+                Self.perlPath, [scriptPath, frameworkExecutablePath, Command.probe], timeout: 5
+            )
+        } catch {
+            return .unavailable("The bundled adapter did not start. \(error.localizedDescription)")
+        }
         if result.timedOut {
             return .unavailable("The bundled adapter self-test timed out.")
         }
         guard result.status == 0 else {
-            let detail = result.stderr
+            let detail = result.errorText
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "\n", with: " ")
                 .prefix(240)
             let suffix = detail.isEmpty ? "" : " \(detail)"
             return .unavailable("The bundled adapter exited with status \(result.status).\(suffix)")
         }
-        for line in result.stdout.split(whereSeparator: { $0.isNewline }) {
+        for line in result.outputText.split(whereSeparator: { $0.isNewline }) {
             if line == "NIL" {
                 return .available
             }
@@ -200,11 +203,9 @@ final class AdapterMediaController: MediaControlling {
 
         let oneShot = [scriptPath, frameworkExecutablePath] + arguments
         Task.detached(priority: .userInitiated) {
-            _ = Self.runOneShot(arguments: oneShot, timeout: 3)
+            _ = try? Subprocess.run(Self.perlPath, oneShot, timeout: 3)
         }
     }
-
-    // MARK: - Stream parsing
 
     private func ingest(_ chunk: Data) {
         buffer.append(chunk)
@@ -253,94 +254,5 @@ final class AdapterMediaController: MediaControlling {
             lastArtworkByteCount = artwork.count
             onArtwork?(artwork)
         }
-    }
-
-    // MARK: - Bounded process execution
-
-    private struct ProcessResult: Sendable {
-        let status: Int32
-        let stdout: String
-        let stderr: String
-        let timedOut: Bool
-    }
-
-    private nonisolated static func runOneShot(
-        arguments: [String],
-        timeout: TimeInterval
-    ) -> ProcessResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: perlPath)
-        process.arguments = arguments
-
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        let stdout = LockedData()
-        let stderr = LockedData()
-        let readers = DispatchGroup()
-        readers.enter()
-        DispatchQueue.global(qos: .utility).async {
-            stdout.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-            readers.leave()
-        }
-        readers.enter()
-        DispatchQueue.global(qos: .utility).async {
-            stderr.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
-            readers.leave()
-        }
-
-        do {
-            try process.run()
-        } catch {
-            try? stdoutPipe.fileHandleForWriting.close()
-            try? stderrPipe.fileHandleForWriting.close()
-            _ = readers.wait(timeout: .now() + 1)
-            return ProcessResult(
-                status: -1, stdout: "", stderr: error.localizedDescription, timedOut: false
-            )
-        }
-
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline {
-            usleep(20000)
-        }
-        let timedOut = process.isRunning
-        if timedOut {
-            process.terminate()
-            let killDeadline = Date().addingTimeInterval(0.5)
-            while process.isRunning, Date() < killDeadline {
-                usleep(20000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
-        }
-        process.waitUntilExit()
-        _ = readers.wait(timeout: .now() + 1)
-        return ProcessResult(
-            status: process.terminationStatus,
-            stdout: String(data: stdout.value, encoding: .utf8) ?? "",
-            stderr: String(data: stderr.value, encoding: .utf8) ?? "",
-            timedOut: timedOut
-        )
-    }
-}
-
-private final class LockedData: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = Data()
-
-    func set(_ data: Data) {
-        lock.lock()
-        storage = data
-        lock.unlock()
-    }
-
-    var value: Data {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
     }
 }

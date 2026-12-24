@@ -81,9 +81,7 @@ package enum AgentPermissionLimits {
     package static let maximumEnvelopeBytes = 64 * 1024
 }
 
-/// Extracts only security-relevant allowlisted values from hook input. Raw JSON
-/// is never retained, and every value is cleaned and bounded before it reaches
-/// the wire envelope.
+/// Raw JSON is never retained; every value is cleaned and bounded before it reaches the wire.
 package enum AgentPermissionExtractor {
     private static let pathKeys = [
         "file_path", "path", "paths", "directory", "destination",
@@ -540,9 +538,7 @@ package enum AgentPermissionAuditSummary {
     }
 }
 
-/// Advisory, deterministic classification. It never authorizes a request and
-/// never reads the filesystem; the same structured evidence always yields the
-/// same level and ordered reason codes.
+/// Advisory only: never authorizes a request and never reads the filesystem.
 package enum PermissionRiskClassifier {
     package static func classify(
         request: AgentPermissionRequest,

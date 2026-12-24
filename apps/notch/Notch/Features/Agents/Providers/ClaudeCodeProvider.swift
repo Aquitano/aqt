@@ -2,22 +2,9 @@ import AppKit
 import Foundation
 import NotchCore
 
-/// Watches Claude Code sessions. Every session is announced by its own hooks:
-/// the envelope carries the session id, the agent's pid and the transcript it
-/// writes, which is recorded as an `AgentSessionBinding`. From then on a session
-/// exists exactly as long as that process does, and its status comes from its
-/// own transcript plus the latest hook — nothing is matched by directory or file
-/// timing. No timers either: every refresh is triggered by a socket event, an
-/// FSEvents change, or app activation.
-///
-/// Bindings are persisted, because hooks announce a session once rather than on
-/// a schedule: without that, restarting the app would empty the list until every
-/// session happened to act again.
-///
-/// This type only orchestrates: it owns the watch/reconcile lifecycle and the
-/// hook/binding bookkeeping, then delegates the work to three focused modules —
-/// `SessionProbe` (liveness + transcript read), `TranscriptParser` (bytes →
-/// state), and the pure `StatusReducer` ((hook, scan) → status).
+/// Hooks announce every session with its id, the agent's pid and its transcript. The session then lives as long as
+/// that process, and its status comes from the transcript plus the latest hook.
+/// Bindings are persisted because hooks announce a session once.
 @MainActor
 final class ClaudeCodeProvider: AgentProviding {
     let kind: AgentKind = .claudeCode
@@ -43,18 +30,13 @@ final class ClaudeCodeProvider: AgentProviding {
     private var reconcilePending = false
     private var livenessTask: Task<Void, Never>?
     private var reconcileGeneration = 0
-    /// Last attention-hook time we surfaced per session, so a fresh permission
-    /// prompt re-notifies even when the status is already `.needsAttention`.
+    /// So a fresh permission prompt notifies again while the status is already `.needsAttention`.
     private var emittedAttentionAt: [String: Date] = [:]
     private var activationObserver: NSObjectProtocol?
 
-    /// A hook-only session (seen via hook, not yet by the process scan) is kept
-    /// this long before being purged as a dead/crashed session that never sent
-    /// SessionEnd.
+    /// How long a session known only from hooks is kept before it counts as crashed without a SessionEnd.
     private static let graceWindow: TimeInterval = 30
-    /// While a turn is in progress, re-run reconcile on this cadence so a process
-    /// that exits mid-turn (no final transcript write or hook) is still dropped
-    /// promptly. Busy-vs-idle itself is structural, so this never flaps the status.
+    /// Drops a process that exits mid-turn without a final write or hook.
     private static let livenessRecheck: TimeInterval = 8
 
     init(processLookup: ProcessLookup, settings: Settings, persistence: Persistence, diagnostics: Diagnostics) {
@@ -68,15 +50,12 @@ final class ClaudeCodeProvider: AgentProviding {
         settings.agents.claudeEnabled
     }
 
-    // MARK: - Lifecycle
-
     func start() {
         guard isEnabled else { return }
         do {
             // Keep the stable-path launcher current (cheap, local). The config points
             // at that launcher, so it only needs rewriting if it went missing.
             try installer.writeBridge()
-            // Install if missing, or upgrade a legacy app-path hook to the launcher.
             if !installer.claudeBridgeInstalled() {
                 try installer.installClaudeHooks()
             }
@@ -96,9 +75,8 @@ final class ClaudeCodeProvider: AgentProviding {
     }
 
     func stop() {
-        // Invalidate any in-flight reconcile: its scan runs on a detached task that
-        // doesn't inherit cancellation, so without bumping the generation it would
-        // publish scanned sessions after disable() already sent onSessions([]).
+        // The detached scan does not inherit cancellation. Without the bump it would publish sessions after
+        // disable().
         reconcileGeneration += 1
         reconcileTask?.cancel()
         reconcileTask = nil
@@ -129,8 +107,6 @@ final class ClaudeCodeProvider: AgentProviding {
             Log.agents.info("Claude hooks installed")
             beginWatching()
         } catch {
-            // Don't claim "enabled" if we couldn't write the hooks — leave the
-            // flag off so the UI keeps showing the Enable affordance.
             settings.agents.claudeEnabled = false
             Log.agents.error("Claude hook install failed: \(String(describing: error))")
             throw error
@@ -160,8 +136,6 @@ final class ClaudeCodeProvider: AgentProviding {
                 MainActor.assumeIsolated { self?.scheduleReconcile() }
             }
         }
-        // Reconcile immediately so enabling (or launch) surfaces live sessions at
-        // once instead of after the first debounce window.
         Task { [weak self] in await self?.reconcile() }
     }
 
@@ -169,8 +143,6 @@ final class ClaudeCodeProvider: AgentProviding {
         guard isEnabled else { return }
         Task { [weak self] in await self?.reconcile() }
     }
-
-    // MARK: - Socket events
 
     func ingest(_ envelope: HookEnvelope, pid _: pid_t) {
         // A still-running claude keeps its hooks loaded after the user toggles the
@@ -183,11 +155,7 @@ final class ClaudeCodeProvider: AgentProviding {
         }
         bind(envelope, to: sid)
         if envelope.hook == "SessionEnd" {
-            // Tombstone the session for removal, and drop its hook state so it
-            // can't be resurrected on a later rebuild. Also drop hookCwd: the
-            // reconciler derives expiredHookIDs from hookState.keys, so a cwd left
-            // behind here (this branch is reached with a cwd via the write above)
-            // could never be expired and would leak one entry per session.
+            // Drop hookCwd too: expiry is derived from hookState.keys, so a cwd left behind would never be removed.
             endedSessionIDs.insert(sid)
             hookState[sid] = nil
             hookCwd[sid] = nil
@@ -203,19 +171,12 @@ final class ClaudeCodeProvider: AgentProviding {
             )
         }
         rebuild()
-        scheduleReconcile() // fill pid / branch / liveness
+        scheduleReconcile()
     }
 
-    // MARK: - Bindings
-
-    /// Record what this hook says the session is. Only the identity is taken
-    /// here — the terminal details need the agent's environment and, for a herdr
-    /// pane, the `herdr` CLI, so `SessionProbe` fills those in off the main actor
-    /// the first time it sees the binding.
-    ///
-    /// The pid is re-read on every hook rather than trusted once: `/clear` and
-    /// `--continue` reuse a process across session ids, and a session id can
-    /// outlive the process that first announced it.
+    /// Only the identity is taken here; `SessionProbe` fills in terminal details off the main actor.
+    /// The pid is re-read on every hook: `/clear` and `--continue` reuse a process across session ids, and a session
+    /// id can outlive its process.
     private func bind(_ envelope: HookEnvelope, to sid: String) {
         guard let pid = envelope.pid, pid > 0, let cwd = envelope.cwd else { return }
         // Notification payloads don't always carry the transcript path; keep the
@@ -240,9 +201,7 @@ final class ClaudeCodeProvider: AgentProviding {
         persistBindings()
     }
 
-    /// Adopt what the probe found: it drops the bindings whose process is gone
-    /// and fills in terminal details, but it worked from a snapshot, so a hook
-    /// that landed while it ran keeps its (newer) binding.
+    /// A hook that landed while the probe ran keeps its newer binding.
     private func adopt(_ probed: [AgentSessionBinding], from snapshot: [AgentSessionBinding]) {
         let survivors = Set(probed.map(\.sessionId))
         for binding in snapshot where !survivors.contains(binding.sessionId) {
@@ -260,12 +219,7 @@ final class ClaudeCodeProvider: AgentProviding {
         persistence.save(Array(bindings.values), to: Self.bindingsFile)
     }
 
-    // MARK: - Reconcile
-
-    /// Coalesce a burst of events into one reconcile ~200ms after the *first*
-    /// event, rather than cancelling and rescheduling on each. A trailing-only
-    /// debounce starves during sustained transcript writes (every write resets
-    /// the timer), which left status lagging while an agent was actively working.
+    /// Coalesces from the first event. Rescheduling on each one starves while an agent writes its transcript.
     private func scheduleReconcile() {
         guard !reconcilePending else { return }
         reconcilePending = true
@@ -287,17 +241,13 @@ final class ClaudeCodeProvider: AgentProviding {
         let result = await Task.detached(priority: .utility) {
             probe.probe(snapshot)
         }.value
-        // A newer reconcile started while this probe ran, or the feature was disabled
-        // (Task.detached doesn't inherit cancellation): drop this stale result so it
-        // can't clobber the current state or re-publish after disable().
+        // Superseded by a newer reconcile, or disabled while the detached probe ran.
         guard isEnabled, generation == reconcileGeneration else { return }
         adopt(result.bindings, from: snapshot)
         lastScan = result.sessions
         rebuild()
     }
 
-    /// Run the pure reconcile over the current scan + hook state, then apply its
-    /// side effects: emit transitions, publish, and prune the local bookkeeping.
     private func rebuild() {
         let outcome = SessionReconciler.reconcile(SessionReconciler.Inputs(
             scan: lastScan, hookState: hookState, hookCwd: hookCwd,
@@ -305,7 +255,6 @@ final class ClaudeCodeProvider: AgentProviding {
             emittedAttentionAt: emittedAttentionAt, now: Date(), graceWindow: Self.graceWindow
         ))
 
-        // Forget hook-only sessions that aged out past the grace window.
         for sid in outcome.expiredHookIDs {
             hookState[sid] = nil
             hookCwd[sid] = nil
@@ -320,10 +269,6 @@ final class ClaudeCodeProvider: AgentProviding {
         // A SessionEnd tombstone is only needed while the process is still winding
         // down in the scan; once it's gone, forget it so the set stays bounded.
         endedSessionIDs.formIntersection(Set(lastScan.map(\.sessionId)))
-        // Reconcile is event-driven; while a turn is in progress also re-check on a
-        // timer so a process that exits mid-turn (without a final write or hook) is
-        // dropped promptly. Re-checking a still-running turn just re-confirms busy —
-        // status is structural now, so this never flaps it to idle. Stops once idle.
         scheduleLivenessRecheck(busy: outcome.sessions.values.contains { $0.status.isBusy })
     }
 
@@ -336,4 +281,25 @@ final class ClaudeCodeProvider: AgentProviding {
             await self.reconcile()
         }
     }
+}
+
+/// Captured at hook time, while the process tree is alive and the environment readable. Pids get reused, so the
+/// start time rides along. Persisted because hooks announce a session once.
+struct AgentSessionBinding: Codable, Sendable, Equatable {
+    let sessionId: String
+    let pid: pid_t
+    /// Epoch seconds and not a `Date`: the shared JSON coder rounds dates to whole seconds, and a rounded start time
+    /// would no longer match the process.
+    let startedAt: TimeInterval
+    var cwd: String
+    var transcriptPath: String
+
+    var focusURL: String?
+    var terminalName: String?
+    var herdrPaneID: String?
+    var t3Thread: T3ThreadRef?
+    /// `terminalResolved` records that we tried: a detached session has none, and retrying would walk the ancestry
+    /// on every reconcile.
+    var terminalBundleID: String?
+    var terminalResolved = false
 }

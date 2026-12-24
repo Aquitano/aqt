@@ -2,9 +2,6 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// `BatteryPolicy.decide` is a pure function of `(snapshot, previous)`, so the
-/// plug-in edge, the low-battery hysteresis, the Low Power Mode edge, and each
-/// activity's TTL are table-tested here without a real battery or charger.
 struct BatteryPolicyTests {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -25,8 +22,6 @@ struct BatteryPolicyTests {
         BatteryPolicy.decide(snap, previous: state, now: now)
     }
 
-    // MARK: - Plug-in edge
-
     @Test func plugInEmitsChargingOnce() {
         let out = decide(snapshot(percent: 60, isCharging: true, isPluggedIn: true), .init())
         #expect(out.activities.map(\.kind) == [.charging(percent: 60, isCharging: true, isFull: false)])
@@ -38,8 +33,6 @@ struct BatteryPolicyTests {
         #expect(unplugged.activities.isEmpty)
         #expect(decide(snapshot(isPluggedIn: true), unplugged.state).activities.count == 1)
     }
-
-    // MARK: - Low-battery hysteresis
 
     @Test func lowBatteryAlertsAgainOnlyAfterLeavingTheDeadBand() {
         let out = decide(snapshot(percent: 20), .init())
@@ -61,8 +54,6 @@ struct BatteryPolicyTests {
         #expect(!out.state.lowBatteryNotified)
     }
 
-    // MARK: - Configurable threshold
-
     @Test func customThresholdMovesAlertAndRearmBand() {
         let config = BatteryPolicy.Config(alertThreshold: 30)
 
@@ -81,8 +72,6 @@ struct BatteryPolicyTests {
         )
         #expect(!rearmed.state.lowBatteryNotified)
     }
-
-    // MARK: - Low Power Mode edge
 
     @Test func lowPowerModeOnEmitsTransition() {
         let out = decide(snapshot(lowPowerMode: true), .init())
@@ -103,11 +92,7 @@ struct BatteryPolicyTests {
         #expect(out.activities.isEmpty)
     }
 
-    // MARK: - Combined transitions
-
     @Test func plugInWhileLowAndLowPowerEmitsAllThree() {
-        // A read that crosses several edges at once still yields one activity each,
-        // in a stable order: charging, then low-battery, then low-power.
         let out = decide(
             snapshot(percent: 18, isCharging: false, isPluggedIn: true, lowPowerMode: true),
             .init()

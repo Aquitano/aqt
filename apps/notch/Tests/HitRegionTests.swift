@@ -2,9 +2,6 @@ import CoreGraphics
 import NotchCore
 import Testing
 
-/// `HitRegion.rect` is a pure function of a `LayoutSnapshot`, so the sizing and
-/// the centered-and-pinned-to-top positioning are table-tested here without a
-/// live window, panel, or `AppEnvironment`.
 struct HitRegionTests {
     private let notch = CGSize(width: 200, height: 32)
     /// midX = 500, maxY = 600.
@@ -35,8 +32,6 @@ struct HitRegionTests {
         #expect(abs(rect.width - w) < 0.001, "width", sourceLocation: sourceLocation)
         #expect(abs(rect.height - h) < 0.001, "height", sourceLocation: sourceLocation)
     }
-
-    // MARK: - Deterministic (font-independent) sizes
 
     @Test func hiddenIsNotchSizedAndPinnedTop() {
         // size == notch (200x32); centered: x = 500 - 100, pinned: y = 600 - 32.
@@ -77,7 +72,6 @@ struct HitRegionTests {
     }
 
     @Test func expandedTrayEmptyVsFilled() {
-        // Collections and visible expiry add one compact row to the tray body.
         expectRect(HitRegion.rect(snapshot(.expanded, tab: .tray, trayEmpty: true)), x: 230, y: 364, w: 540, h: 236)
         expectRect(HitRegion.rect(snapshot(.expanded, tab: .tray, trayEmpty: false)), x: 230, y: 282, w: 540, h: 318)
     }
@@ -105,7 +99,6 @@ struct HitRegionTests {
     }
 
     @Test func floatingTabBarAddsNothingDuringDropChooser() {
-        // The chooser replaces the tabs, so the dock (and its region) is absent.
         var floatingSnapshot = snapshot(.expanded, tab: .tray, dropActive: true)
         floatingSnapshot.tabBarStyle = .floating
         #expect(HitRegion.rect(floatingSnapshot)
@@ -124,8 +117,6 @@ struct HitRegionTests {
         #expect(abs(shoulders.maxY - inside.maxY) < 0.001)
     }
 
-    // MARK: - Structural (font-dependent) properties
-
     @Test func agentPillIsWiderThanNotchAndTallerThanNone() {
         let agent = HitRegion.rect(snapshot(.compact, compact: .agent(count: 1)))
         #expect(agent.width > notch.width)
@@ -133,8 +124,6 @@ struct HitRegionTests {
     }
 
     @Test func agentPillWidthStableAcrossSessionCounts() {
-        // One spinner regardless of session count: the pill must not resize as
-        // sessions come and go (only the count digits could ever widen it).
         let one = NotchLayout.compactExtraWidth(.agent(count: 1))
         let three = NotchLayout.compactExtraWidth(.agent(count: 3))
         let nine = NotchLayout.compactExtraWidth(.agent(count: 9))
@@ -143,7 +132,6 @@ struct HitRegionTests {
     }
 
     @Test func rectStaysCenteredOnPanelMidX() {
-        // Whatever the size, the content is horizontally centered in the panel.
         for snap in [snapshot(.hidden), snapshot(.compact, compact: .media), snapshot(.expanded, tab: .agents)] {
             let rect = HitRegion.rect(snap)
             #expect(abs(rect.midX - panel.midX) < 0.001)

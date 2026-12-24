@@ -4,8 +4,6 @@ import KeyboardShortcuts
 import NotchCore
 import SwiftUI
 
-/// Content of the standard Settings window: System Settings-style toolbar tabs,
-/// each a grouped Form binding directly to the shared `Settings` object.
 struct SettingsView: View {
     @Bindable var settings: Settings
     @Environment(AgentManager.self) private var agents
@@ -85,30 +83,24 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
-    // MARK: - Notch layout
-
     private var notchLayoutSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Layout",
+            footer: "Floating detaches the tab icons from the black panel into their own capsule under it. Shoulders draws them on the black band beside the cutout, in tab order, and gives the row back to the content."
+        ) {
             Picker("Tab bar", selection: $settings.notch.tabBarStyle) {
                 ForEach(TabBarStyle.allCases) { style in
                     Text(style.title).tag(style)
                 }
             }
-        } header: {
-            Text("Layout")
-        } footer: {
-            Text(
-                "Floating detaches the tab icons from the black panel into their own capsule under it. Shoulders draws them on the black band beside the cutout, in tab order, and gives the row back to the content."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 
-    // MARK: - Display
-
     private var tabsSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Tabs",
+            footer: "Drag visible tabs to reorder them. Home always stays available — the panel falls back to it when the chosen tab is hidden."
+        ) {
             ForEach(settings.notch.tabLayout) { tab in
                 tabRow(tab, visible: true)
             }
@@ -121,14 +113,6 @@ extension SettingsView {
                     Text(tab.title).tag(tab)
                 }
             }
-        } header: {
-            Text("Tabs")
-        } footer: {
-            Text(
-                "Drag visible tabs to reorder them. Home always stays available — the panel falls back to it when the chosen tab is hidden."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 
@@ -148,7 +132,10 @@ extension SettingsView {
     }
 
     private var displaySection: some View {
-        Section {
+        FootnotedSection(
+            title: "Display",
+            footer: "Automatic uses pill chrome on notchless screens. Physical camera housing space is always protected, including Always mode. Built-in falls back to the main display while unavailable."
+        ) {
             Picker("Show Notch on", selection: $settings.display.placement) {
                 Text(DisplayPlacement.builtIn.title).tag(DisplayPlacement.builtIn)
                 Text(DisplayPlacement.main.title).tag(DisplayPlacement.main)
@@ -208,14 +195,6 @@ extension SettingsView {
                 }
                 .controlSize(.small)
             }
-        } header: {
-            Text("Display")
-        } footer: {
-            Text(
-                "Automatic uses pill chrome on notchless screens. Physical camera housing space is always protected, including Always mode. Built-in falls back to the main display while unavailable."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 
@@ -225,7 +204,7 @@ extension SettingsView {
         }
         return DisplaySelectionPolicy.resolve(
             displays: displays, placement: settings.display.placement
-        ).targets.first
+        ).first
     }
 
     private func profileBinding(_ keyPath: WritableKeyPath<DisplayProfile, Double>) -> Binding<Double> {
@@ -243,8 +222,6 @@ extension SettingsView {
         )
     }
 
-    /// Forks the global widget layout into a display override (or drops it).
-    /// The forked set is then edited on that display's own home tab.
     private func customWidgetLayoutBinding(_ displayKey: String) -> Binding<Bool> {
         Binding(
             get: { settings.hasCustomWidgetLayout(for: displayKey) },
@@ -286,11 +263,9 @@ extension SettingsView {
         if !displays.contains(where: { $0.key == customizedDisplayKey }) {
             customizedDisplayKey = DisplaySelectionPolicy.resolve(
                 displays: displays, placement: settings.display.placement
-            ).targets.first?.key ?? displays.first?.key ?? ""
+            ).first?.key ?? ""
         }
     }
-
-    // MARK: - General
 
     private var generalSection: some View {
         Section("General") {
@@ -311,10 +286,11 @@ extension SettingsView {
 }
 
 extension SettingsView {
-    // MARK: - Agents
-
     private var agentsSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Agents",
+            footer: "Turning Watch off pauses agent monitoring without removing installed integrations."
+        ) {
             Toggle("Watch coding agents", isOn: Binding(
                 get: { settings.agents.enabled },
                 set: { agents.setWatchingEnabled($0) }
@@ -325,8 +301,6 @@ extension SettingsView {
                 Toggle("Notify when an agent starts", isOn: $settings.agents.notifyStarted)
                 Toggle("Auto-expand on needs-you", isOn: $settings.agents.autoExpandOnAttention)
                 Toggle("Stay quiet while its terminal is in front", isOn: $settings.agents.quietWhenFocused)
-                // Approve/deny from the notch is switched off build-wide for now
-                // (see AgentFeatures); the round-trip code stays in place.
                 if AgentFeatures.permissionApproval {
                     Toggle("Approve permission prompts from the notch", isOn: $settings.agents.permissionApproval)
                     if settings.agents.permissionApproval {
@@ -349,20 +323,9 @@ extension SettingsView {
                     soundPicker("Started sound", $settings.agents.soundStarted)
                 }
             }
-        } header: {
-            Text("Agents")
-        } footer: {
-            Text("Turning Watch off pauses agent monitoring without removing installed integrations.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
-    // MARK: - Agent integrations
-
-    /// Per-agent opt-in: enabling installs that CLI's hooks so the notch can watch
-    /// it. Lives here (not in the notch's Agents tab) so the tab stays a clean list
-    /// of what's running.
     private var agentIntegrationsSection: some View {
         Section {
             ForEach(agents.availableKinds) { kind in
@@ -373,14 +336,7 @@ extension SettingsView {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if let error = agents.integrationError {
-                    PixelLabel(
-                        title: error,
-                        systemName: "exclamationmark.triangle.fill",
-                        size: 13,
-                        tint: .orange
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    StatusLine.warning(error)
                 }
                 Text(
                     "Enabling installs an agent's opt-in hooks (e.g. ~/.claude/settings.json) so the notch can watch it; disabling removes them."
@@ -394,9 +350,7 @@ extension SettingsView {
     @ViewBuilder
     private func agentIntegrationRow(_ kind: AgentKind) -> some View {
         if kind == .t3code {
-            // t3 has no hook install: it's paired with the local t3 server via a
-            // one-time link, so this row is a paste field until connected. Never
-            // gated on isInstalled — `npx t3` leaves nothing on disk to detect.
+            // Never gated on isInstalled: `npx t3` leaves nothing on disk to detect.
             t3IntegrationRow
         } else if agents.isInstalled(kind) {
             Toggle(isOn: Binding(
@@ -501,8 +455,6 @@ extension SettingsView {
 }
 
 extension SettingsView {
-    // MARK: - Media
-
     private var mediaSection: some View {
         Section("Media") {
             Toggle("Show compact Now Playing", isOn: $settings.media.compactNowPlaying)
@@ -527,41 +479,13 @@ extension SettingsView {
             if settings.media.systemWideAdapter {
                 switch media.adapterState {
                 case .starting:
-                    PixelLabel(
-                        title: "Checking the bundled adapter…",
-                        systemName: "hourglass",
-                        size: 13,
-                        tint: .primary.opacity(0.6)
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    StatusLine.waiting("Checking the bundled adapter…")
                 case .active:
-                    PixelLabel(
-                        title: "System-wide Now Playing is active",
-                        systemName: "checkmark.circle.fill",
-                        size: 13,
-                        tint: .green
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.green)
+                    StatusLine.ok("System-wide Now Playing is active")
                 case .missing:
-                    PixelLabel(
-                        title: "The bundled adapter is missing; using Music and Spotify fallback.",
-                        systemName: "exclamationmark.triangle.fill",
-                        size: 13,
-                        tint: .orange
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    StatusLine.warning("The bundled adapter is missing; using Music and Spotify fallback.")
                 case let .unavailable(reason):
-                    PixelLabel(
-                        title: reason,
-                        systemName: "exclamationmark.triangle.fill",
-                        size: 13,
-                        tint: .orange
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    StatusLine.warning(reason)
                 case .notRequested:
                     EmptyView()
                 }
@@ -587,39 +511,22 @@ extension SettingsView {
                 Button("Open") { PrivacyPane.screenRecording.open() }
                     .controlSize(.small)
             } label: {
-                PixelLabel(
-                    title: "Allow Screen & System Audio Recording",
-                    systemName: "exclamationmark.triangle.fill",
-                    size: 13,
-                    tint: .orange
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
+                StatusLine.warning("Allow Screen & System Audio Recording")
             }
         case .starting:
-            PixelLabel(
-                title: "Starting live audio meter…",
-                systemName: "hourglass",
-                size: 13,
-                tint: .primary.opacity(0.6)
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            StatusLine.waiting("Starting live audio meter…")
         case .active:
-            PixelLabel(title: "Live audio meter is active", systemName: "checkmark.circle.fill", size: 13, tint: .green)
-                .font(.caption)
-                .foregroundStyle(.green)
+            StatusLine.ok("Live audio meter is active")
         case let .failed(reason):
-            PixelLabel(title: reason, systemName: "exclamationmark.triangle.fill", size: 13, tint: .orange)
-                .font(.caption)
-                .foregroundStyle(.orange)
+            StatusLine.warning(reason)
         }
     }
 
-    // MARK: - HUD
-
     private var hudSection: some View {
-        Section {
+        FootnotedSection(
+            title: "HUD",
+            footer: "Replacing intercepts the media keys and applies volume and brightness changes itself, so only Notch's HUD appears. Keys Notch can't drive (like external display brightness) fall back to the system."
+        ) {
             Toggle("Show volume/brightness HUD", isOn: $settings.hud.enabled)
             Toggle("Replace the system HUD", isOn: Binding(
                 get: { settings.hud.replacesSystem },
@@ -634,32 +541,18 @@ extension SettingsView {
                     Button("Open") { PrivacyPane.accessibility.open() }
                         .controlSize(.small)
                 } label: {
-                    PixelLabel(
-                        title: "Allow Accessibility access",
-                        systemName: "exclamationmark.triangle.fill",
-                        size: 13,
-                        tint: .orange
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    StatusLine.warning("Allow Accessibility access")
                 }
             }
-        } header: {
-            Text("HUD")
-        } footer: {
-            Text(
-                "Replacing intercepts the media keys and applies volume and brightness changes itself, so only Notch's HUD appears. Keys Notch can't drive (like external display brightness) fall back to the system."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
         .onAppear { accessibilityTrusted = AXIsProcessTrusted() }
     }
 
-    // MARK: - Battery
-
     private var batterySection: some View {
-        Section {
+        FootnotedSection(
+            title: "Battery",
+            footer: "The battery tile's leaf toggles Low Power Mode through a Shortcuts action — macOS offers no direct control. Install adds the bundled \"\(PowerModeController.shortcutName)\" shortcut; approve the one-time import in Shortcuts."
+        ) {
             Stepper(
                 "Low battery alert at \(settings.widgets.lowBatteryThreshold)%",
                 value: $settings.widgets.lowBatteryThreshold,
@@ -667,14 +560,7 @@ extension SettingsView {
                 step: 5
             )
             if powerMode.shortcutInstalled == true {
-                PixelLabel(
-                    title: "Low Power Mode shortcut installed",
-                    systemName: "checkmark.circle.fill",
-                    size: 13,
-                    tint: .green
-                )
-                .font(.caption)
-                .foregroundStyle(.green)
+                StatusLine.ok("Low Power Mode shortcut installed")
             } else {
                 LabeledContent {
                     Button("Install…") { powerMode.installShortcut() }
@@ -683,22 +569,12 @@ extension SettingsView {
                     Text("Low Power Mode shortcut")
                 }
             }
-        } header: {
-            Text("Battery")
-        } footer: {
-            Text(
-                "The battery tile's leaf toggles Low Power Mode through a Shortcuts action — macOS offers no direct control. Install adds the bundled \"\(PowerModeController.shortcutName)\" shortcut; approve the one-time import in Shortcuts."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
         .onAppear { powerMode.refreshAvailability() }
     }
 }
 
 extension SettingsView {
-    // MARK: - Widgets
-
     private var widgetsPane: some View {
         List {
             widgetRowSection(
@@ -740,13 +616,17 @@ extension SettingsView {
         .listStyle(.inset)
     }
 
-    /// One grid row of the home tab: enabled widgets in their layout order,
-    /// draggable like the tiles in Notification Center, then the row's disabled
-    /// ones. Turning a widget on appends it to the end of its row.
-    private func widgetRowSection(_ row: WidgetKind.Row, title: String, footer: String) -> some View {
+    private func widgetRowSection(
+        _ row: WidgetKind.Row,
+        title: LocalizedStringKey,
+        footer: LocalizedStringKey
+    ) -> some View {
         let enabled = settings.notch.widgetLayout.filter { $0.row == row }
         let disabled = WidgetKind.allCases.filter { $0.row == row && !enabled.contains($0) }
-        return Section {
+        return FootnotedSection(
+            title: title,
+            footer: footer
+        ) {
             ForEach(enabled) { kind in
                 widgetRow(kind, isOn: widgetBinding(kind))
             }
@@ -759,12 +639,6 @@ extension SettingsView {
                 widgetRow(kind, isOn: widgetBinding(kind))
                     .moveDisabled(true)
             }
-        } header: {
-            Text(title)
-        } footer: {
-            Text(footer)
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -844,8 +718,6 @@ extension SettingsView {
         .onAppear { shortcuts.refreshAvailable() }
     }
 
-    // MARK: - Tray
-
     private var traySection: some View {
         Section("Tray") {
             Stepper(
@@ -869,32 +741,26 @@ extension SettingsView {
         }
     }
 
-    // MARK: - Sharing
-
     private var sharingSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Sharing",
+            footer: "Used when you drop a file on the notch's share zone. Blip must be installed and offer a macOS share option."
+        ) {
             Picker("Share files with", selection: $settings.tray.shareMethod) {
                 ForEach(ShareMethod.allCases) { method in
                     Text(method.title).tag(method)
                 }
             }
-        } header: {
-            Text("Sharing")
-        } footer: {
-            Text(
-                "Used when you drop a file on the notch's share zone. Blip must be installed and offer a macOS share option."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 }
 
 extension SettingsView {
-    // MARK: - Permissions
-
     private var permissionsSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Permissions",
+            footer: "Opens the matching pane in System Settings so you can grant access. Input Monitoring (or Accessibility for HUD replacement) is what lets the volume and brightness keys reach Notch; a grant may need an app relaunch to take effect."
+        ) {
             ForEach(PrivacyPane.allCases) { pane in
                 LabeledContent {
                     Button("Open") { pane.open() }
@@ -911,19 +777,14 @@ extension SettingsView {
                     }
                 }
             }
-        } header: {
-            Text("Permissions")
-        } footer: {
-            Text(
-                "Opens the matching pane in System Settings so you can grant access. Input Monitoring (or Accessibility for HUD replacement) is what lets the volume and brightness keys reach Notch; a grant may need an app relaunch to take effect."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 
     private var diagnosticsSection: some View {
-        Section {
+        FootnotedSection(
+            title: "Recent problems",
+            footer: "Failures Notch recovered from on its own: files that would not read or write, agent hooks it could not install. Each one is also in Console under the com.aquitano.notch subsystem."
+        ) {
             if diagnostics.issues.isEmpty {
                 Text("Nothing has gone wrong since launch.")
                     .foregroundStyle(.secondary)
@@ -947,19 +808,10 @@ extension SettingsView {
                 Button("Clear") { diagnostics.clear() }
                     .controlSize(.small)
             }
-        } header: {
-            Text("Recent problems")
-        } footer: {
-            Text(
-                "Failures Notch recovered from on its own: files that would not read or write, agent hooks it could not install. Each one is also in Console under the com.aquitano.notch subsystem."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 
-    /// Live grant state for the panes the system lets us query cheaply; nil for
-    /// the rest (their state only shows up when the feature actually asks).
+    /// nil for panes whose state the system does not let us query cheaply.
     private static func status(of pane: PrivacyPane) -> Bool? {
         switch pane {
         case .inputMonitoring: CGPreflightListenEventAccess()
@@ -1028,9 +880,7 @@ private struct VirtualNotchPreview: View {
     }
 }
 
-/// The System Settings privacy panes this app may need, with best-effort deep
-/// links. The URLs target the legacy security preference but still route to the
-/// right pane on current macOS.
+/// These URLs target the legacy security preference but still open the right pane.
 private enum PrivacyPane: String, CaseIterable, Identifiable {
     case inputMonitoring
     case accessibility
@@ -1069,5 +919,45 @@ private enum PrivacyPane: String, CaseIterable, Identifiable {
     func open() {
         guard let url = URL(string: urlString) else { return }
         NSWorkspace.shared.open(url)
+    }
+}
+
+/// A titled form section with the grey explanation line used all over Settings.
+private struct FootnotedSection<Content: View>: View {
+    let title: LocalizedStringKey
+    let footer: LocalizedStringKey
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Section {
+            content
+        } header: {
+            Text(title)
+        } footer: {
+            Text(footer)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+@MainActor
+private enum StatusLine {
+    static func ok(_ title: String) -> some View {
+        line(title, "checkmark.circle.fill", icon: .green, text: .green)
+    }
+
+    static func warning(_ title: String) -> some View {
+        line(title, "exclamationmark.triangle.fill", icon: .orange, text: .orange)
+    }
+
+    static func waiting(_ title: String) -> some View {
+        line(title, "hourglass", icon: .primary.opacity(0.6), text: .secondary)
+    }
+
+    private static func line(_ title: String, _ symbol: String, icon: Color, text: Color) -> some View {
+        PixelLabel(title: title, systemName: symbol, size: 13, tint: icon)
+            .font(.caption)
+            .foregroundStyle(text)
     }
 }

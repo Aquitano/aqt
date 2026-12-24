@@ -1,25 +1,19 @@
 import AppKit
 import NotchCore
 
-/// Countdown engine behind the timer tab and the status-menu timers, surfaced
-/// as a `.timer` activity. The activity is sticky (no TTL) until it fires or is
-/// cancelled; completion emits a Quick Peek. A single `Task.sleep` backs the
-/// running timer — never a repeating timer.
+/// The activity has no TTL; it stays until the timer fires or is cancelled.
 @MainActor
 @Observable
 final class TimerManager {
     enum RunState: Equatable { case idle, running, paused }
 
     private(set) var runState: RunState = .idle
-    /// Phase of the running/paused timer; nil for a plain countdown.
+    /// nil for a plain countdown.
     private(set) var activePhase: PomodoroPhase?
     private(set) var endsAt: Date?
     private(set) var pausedRemaining: TimeInterval?
     private(set) var totalDuration: TimeInterval = 0
-    /// Focus sessions completed since launch; the timer tab renders these as dots.
     private(set) var completedFocusSessions = 0
-    /// The timer tab's pre-selected phase; a finished phase flips it to the other
-    /// one (see `PomodoroPolicy.next`) so the natural next session is one tap away.
     var selectedPhase: PomodoroPhase = .focus
 
     var isRunning: Bool {
@@ -120,8 +114,7 @@ final class TimerManager {
         totalDuration = 0
     }
 
-    /// The activity carries the countdown target; a paused timer swaps it for a
-    /// frozen remaining so the pill shows a static value instead of drifting.
+    /// A paused timer swaps the target for a frozen remaining time.
     private func republish(endsAt: Date, pausedRemaining: TimeInterval?) {
         clearActivity()
         let activity = Activity(

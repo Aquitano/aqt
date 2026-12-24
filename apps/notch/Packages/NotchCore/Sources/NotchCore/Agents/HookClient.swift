@@ -1,16 +1,8 @@
 import Darwin
 import Foundation
 
-/// Argv-dispatched clients that run in place of the app when the binary is
-/// invoked as a Claude hook or Codex notify program (see `NotchMain`). They
-/// never load AppKit/SwiftUI: read the event, write one JSON line to the agent
-/// socket, exit. Every failure path is swallowed and exits 0 so the host agent
-/// is never blocked, slowed, or made to fail by us.
+/// Every failure path exits 0, so the host agent is never blocked or made to fail by us. Never loads AppKit.
 package enum HookClient {
-    /// `Notch --agent-hook` — Claude Code hook. Event JSON arrives on stdin
-    /// (`hook_event_name`, `session_id`, `cwd`, `transcript_path`, ...). Almost
-    /// all events are fire-and-forget; PermissionRequest blocks on the app's
-    /// allow/deny decision.
     package static func runClaude() -> Never {
         let input = readStdin()
         let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
@@ -28,19 +20,13 @@ package enum HookClient {
             transcriptPath: json["transcript_path"] as? String,
             message: claudeMessage(json),
             pid: agentPID(),
-            // Present on PreToolUse/PostToolUse; lets the provider name the live verb
-            // ("Running Bash", "Editing") straight from the event.
             tool: json["tool_name"] as? String,
-            // Present on Notification: Claude's own classification of what it wants
-            // (permission prompt, idle nudge, information).
             notificationType: json["notification_type"] as? String
         ))
         exit(0)
     }
 
-    /// The line the notch shows for an event. `StopFailure` carries no `message`
-    /// of its own — name the error instead, so a turn that died on a rate limit
-    /// says so rather than just going quiet.
+    /// `StopFailure` carries no `message`, so name the error.
     private static func claudeMessage(_ json: [String: Any]) -> String? {
         if let message = json["message"] as? String {
             return message
@@ -51,10 +37,7 @@ package enum HookClient {
         return error.isEmpty ? nil : agentClip(error)
     }
 
-    /// Blocking PermissionRequest: send the request, wait (bounded) for the app's
-    /// decision, and print Claude's `hookSpecificOutput` for allow/deny. Any other
-    /// outcome — app not running, feature off ("ask"), timeout — prints nothing,
-    /// so Claude falls back to its normal terminal prompt.
+    /// Anything but allow or deny prints nothing, so Claude falls back to its terminal prompt.
     private static func runClaudePermission(_ json: [String: Any]) -> Never {
         let tool = json["tool_name"] as? String
         let requestId = UUID().uuidString
@@ -95,8 +78,6 @@ package enum HookClient {
         exit(0)
     }
 
-    /// One line the notch can show for the pending request, e.g.
-    /// "Bash: rm -rf build" or "Edit: Sources/App.swift".
     private static func permissionSummary(tool: String?, input: [String: Any]?) -> String? {
         let detail = (input?["command"] as? String)
             ?? (input?["file_path"] as? String)
@@ -110,7 +91,6 @@ package enum HookClient {
         }
     }
 
-    /// Dispatch by `--source` (used by both the app's argv branch and the tool).
     package static func dispatch(_ arguments: [String]) -> Never {
         if let index = arguments.firstIndex(of: "--source"), index + 1 < arguments.count {
             switch arguments[index + 1] {
@@ -122,8 +102,6 @@ package enum HookClient {
         runClaude()
     }
 
-    /// `--source statusline` — fed Claude's statusLine stdin JSON (which carries
-    /// account-wide `rate_limits`). Forwards usage to the socket; prints nothing.
     package static func runStatusLine() -> Never {
         let input = readStdin()
         let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
@@ -143,9 +121,6 @@ package enum HookClient {
         exit(0)
     }
 
-    /// Codex hooks.json command — event JSON on stdin (`hook_event_name`,
-    /// `session_id`, `cwd`, `tool_name`, `tool_input`, `prompt`,
-    /// `last_assistant_message`). Mapped to a normalized status envelope.
     package static func runCodexHook() -> Never {
         let input = readStdin()
         let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
@@ -191,25 +166,13 @@ package enum HookClient {
         exit(0)
     }
 
-    // MARK: - Plumbing
-
-    /// The agent process this hook belongs to. Claude runs hook commands through
-    /// a `/bin/sh -c` wrapper, so `getppid()` is a shell that has already exited
-    /// by the time the app reads the envelope — useless as a session's identity.
-    /// Walking up to the process actually running the CLI gives the app an exact
-    /// session-to-process binding, which is what lets it stop guessing which
-    /// transcript belongs to which agent.
+    /// Claude runs hooks through a `/bin/sh -c` wrapper, so `getppid()` is a shell that has already exited when the
+    /// app reads the envelope.
     private static func agentPID() -> pid_t {
         let lookup = ProcessLookup()
-        var current = getppid()
-        for _ in 0 ..< 6 {
-            if let path = lookup.path(of: current), isAgent(path, pid: current, lookup: lookup) {
-                return current
-            }
-            guard let parent = lookup.ppid(of: current), parent > 1, parent != current else { break }
-            current = parent
-        }
-        return getppid()
+        return lookup.firstAncestor(of: getppid(), maxDepth: 6) { pid in
+            lookup.path(of: pid).map { isAgent($0, pid: pid, lookup: lookup) } ?? false
+        } ?? getppid()
     }
 
     /// The `claude` CLI's executable is the versioned binary
@@ -250,8 +213,7 @@ package enum HookClient {
         close(fd)
     }
 
-    /// Send, then block (bounded) for one reply line. Nil on any failure or
-    /// timeout — callers treat that as "no decision".
+    /// Nil on any failure or timeout.
     private static func sendAwaitingReply(_ envelope: HookEnvelope, timeoutSeconds: Int) -> Data? {
         guard let fd = connectAndWrite(envelope) else { return nil }
         defer { close(fd) }
@@ -272,8 +234,7 @@ package enum HookClient {
         return data
     }
 
-    /// Connect to the agent socket and write the envelope line. Returns the open
-    /// fd on success (caller closes), nil on any failure.
+    /// The caller closes the returned descriptor.
     private static func connectAndWrite(_ envelope: HookEnvelope) -> Int32? {
         guard var line = try? JSONEncoder().encode(envelope) else { return nil }
         line.append(0x0A)
@@ -282,24 +243,9 @@ package enum HookClient {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
 
-        // If the app closes its end mid-write, write() would otherwise raise
-        // SIGPIPE and terminate us with a non-zero exit — which the host agent
-        // sees as a failed hook. Suppress it so the failure stays swallowed.
+        // write() would otherwise raise SIGPIPE and fail the host agent's hook when the app closes mid-write.
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-
-        let path = AgentSocket.url.path
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = path.utf8CString
-        guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { close(fd); return nil }
-        withUnsafeMutablePointer(to: &addr.sun_path) { dst in
-            dst.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dstC in
-                pathBytes.withUnsafeBufferPointer { src in
-                    dstC.update(from: src.baseAddress!, count: pathBytes.count)
-                }
-            }
-        }
 
         // Bound connect(): once the app's listen backlog fills, a blocking connect
         // has no timeout and would stall the host agent's turn (the hook entry may
@@ -307,12 +253,8 @@ package enum HookClient {
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, len)
-            }
-        }
+        guard let rc = AgentSocket.withAddress(AgentSocket.url.path, { Darwin.connect(fd, $0, $1) })
+        else { close(fd); return nil }
         if rc != 0 {
             guard errno == EINPROGRESS else { close(fd); return nil } // app not running: skip silently
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)

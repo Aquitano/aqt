@@ -2,7 +2,7 @@
 
 A native macOS notch / Dynamic-Island app for **macOS 26 (Tahoe)**: Now Playing, live
 activities + HUDs, a file tray with AirDrop, coding-agent watching (Claude Code, Codex &
-friends, including in-notch approval of permission prompts), and widgets (battery, calendar,
+friends), and widgets (battery, calendar,
 weather, Bluetooth battery, focus, clock, Shortcuts runner, quick note). First launch opens
 a welcome tour; an opt-in global hotkey (⌃⌥N) toggles the notch. Built per
 [`docs/archive/BUILD_PLAN.md`](docs/archive/BUILD_PLAN.md).
@@ -73,7 +73,7 @@ The app requests these lazily; deny-able without crashing:
 | Calendar widget                  | Calendars (full access)         | "Enable Calendar" in the widget                                      |
 | Weather                          | Location (optional)             | "Enable Location" in the widget                                      |
 | AirPods/BT battery               | — (system_profiler)             | none for battery; Bluetooth prompt only for future live AirPods      |
-| Focus badge                      | Focus status                    | on first launch                                                      |
+| Focus badge                      | Focus status                    | "Enable" in the widget                                               |
 | Battery, tray, AirDrop           | none                            | —                                                                    |
 
 ## Now Playing: the two paths
@@ -138,7 +138,7 @@ and file thumbnails remain native content rather than being stylized.
 `system_profiler`, perl I/O, system-audio analysis, file copies) runs off-main and hops back
 only to publish.
 
-**Almost no timers.** Nearly everything is push-based (Combine, NotificationCenter,
+**Almost no timers.** Nearly everything is push-based (NotificationCenter,
 DistributedNotificationCenter, IOKit/CoreAudio run-loop sources, async sequences). Activity
 TTLs are one-shot `Task.sleep`s. The two exceptions are slow refresh cadences with no push
 source: weather (15 min) and the calendar countdown (5 min). The panel is `orderOut` when

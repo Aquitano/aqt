@@ -57,8 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         env.persistence.flush()
     }
 
-    // MARK: - Hotkey
-
     private func setupHotkey() {
         let settings = env.settings
         hotkeyObserver = watch {
@@ -71,9 +69,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Onboarding
-
-    /// First-run welcome tour; also reachable from Settings via `.showOnboarding`.
     @objc private func showOnboarding() {
         if onboardingWindow == nil {
             let root = OnboardingView { [weak self] in
@@ -94,8 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
-
-    // MARK: - Status item
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -162,17 +155,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() {
         env.notch.collapseImmediately()
         NSApp.activate(ignoringOtherApps: true)
-        // macOS 14+ selector; fall back to the legacy one just in case.
-        if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-        }
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
     @objc private func quit() {
         NSApp.terminate(nil)
     }
-
-    // MARK: - Updates
 
     private static var updateFeedConfigured: Bool {
         !(Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? "").isEmpty
@@ -193,7 +181,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension Notification.Name {
-    /// Present the welcome tour (posted by Settings; AppDelegate owns the window).
     static let showOnboarding = Notification.Name("app.notch.showOnboarding")
 }
 

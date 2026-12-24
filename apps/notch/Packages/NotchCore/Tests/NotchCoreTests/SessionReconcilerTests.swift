@@ -2,8 +2,6 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// `SessionReconciler` is pure, so the grace-window / carry-forward / event rules
-/// are exercised here without the provider's actor, timers, or sockets.
 struct SessionReconcilerTests {
     private let t0 = Date(timeIntervalSince1970: 1000)
     /// Inside `StatusReducer.busyEvidenceTimeout` of `t0`, so these fixtures
@@ -20,6 +18,16 @@ struct SessionReconcilerTests {
             t3Thread: nil, terminalBundleID: nil, isDetached: false,
             prompt: "p", response: "r", verb: verb
         )
+    }
+
+    private func prior(
+        _ status: AgentStatus, detail: String? = nil, permissionRequestId: String? = nil
+    ) -> [String: AgentSession] {
+        ["s1": AgentSession(
+            id: "s1", kind: .claudeCode, project: "proj", cwd: "/Users/x/proj",
+            status: status, startedAt: t0, lastActivity: t0,
+            detail: detail, permissionRequestId: permissionRequestId
+        )]
     }
 
     private func hook(
@@ -50,7 +58,6 @@ struct SessionReconcilerTests {
     }
 
     @Test func idleStatusClearsActivityVerb() {
-        // A non-busy status must not carry a stale verb into the row.
         let out = run { $0.scan = [scanned("s1", busy: .idle, verb: "Running")] }
         #expect(out.sessions["s1"]?.activityVerb == nil)
     }
@@ -62,8 +69,6 @@ struct SessionReconcilerTests {
         }
         #expect(out.sessions["s1"] == nil)
     }
-
-    // MARK: - Hook-only grace window
 
     @Test func hookOnlySessionKeptWithinGrace() {
         let out = run {
@@ -86,9 +91,6 @@ struct SessionReconcilerTests {
     }
 
     @Test func hookStateWithoutCwdExpiresPastGraceInsteadOfLeaking() {
-        // A hookState entry with no matching cwd can't be surfaced; past the grace
-        // window it must be reported as expired so the caller can drop it, rather
-        // than lingering as a permanent entry.
         let out = run {
             $0.hookState = ["h1": hook("Notification", at: t0, message: "needs you")]
             $0.hookCwd = [:]
@@ -109,8 +111,6 @@ struct SessionReconcilerTests {
         #expect(out.expiredHookIDs.isEmpty)
     }
 
-    // MARK: - Events
-
     @Test func sessionStartHookEmitsStarted() {
         let out = run {
             $0.scan = [scanned("s1", at: t0)]
@@ -120,40 +120,21 @@ struct SessionReconcilerTests {
     }
 
     @Test func scanDiscoveryWithoutHookIsSilent() {
-        // A session that predates the app is discovered by the scan, not announced.
         let out = run { $0.scan = [scanned("s1")] }
         #expect(out.events.isEmpty)
     }
 
     @Test func disappearedSessionEmitsEnded() {
-        let prior = AgentSession(
-            id: "s1",
-            kind: .claudeCode,
-            project: "proj",
-            cwd: "/x",
-            status: .running,
-            startedAt: t0,
-            lastActivity: t0
-        )
-        let out = run { $0.previous = ["s1": prior] }
+        let out = run { $0.previous = prior(.running) }
         #expect(out.events.map(\.kind) == [.ended])
         #expect(out.sessions["s1"] == nil)
     }
 
     @Test func transitionToFinishedEmitsFinished() {
-        let prior = AgentSession(
-            id: "s1",
-            kind: .claudeCode,
-            project: "proj",
-            cwd: "/Users/x/proj",
-            status: .running,
-            startedAt: t0,
-            lastActivity: t0
-        )
         let out = run {
             $0.scan = [scanned("s1", at: t0)]
             $0.hookState = ["s1": hook("Stop", at: later)]
-            $0.previous = ["s1": prior]
+            $0.previous = prior(.running)
         }
         #expect(out.sessions["s1"]?.status == .finished)
         #expect(out.events.map(\.kind) == [.finished])
@@ -161,14 +142,12 @@ struct SessionReconcilerTests {
 
     @Test func repeatPermissionPromptFiresOncePerDistinctHookTime() {
         let promptHook = hook("Notification", at: later, message: "allow rm?")
-        // First reconcile surfaces the prompt.
         let first = run {
             $0.scan = [scanned("s1", at: t0)]
             $0.hookState = ["s1": promptHook]
         }
         #expect(first.events.map(\.kind) == [.needsAttention])
 
-        // Same hook time again (a plain re-reconcile) must not re-fire.
         let second = run {
             $0.scan = [scanned("s1", at: t0)]
             $0.hookState = ["s1": promptHook]
@@ -177,8 +156,6 @@ struct SessionReconcilerTests {
         }
         #expect(second.events.isEmpty)
 
-        // A second, distinct prompt (newer hook time) re-fires even though the
-        // status was already needsAttention.
         let third = run {
             $0.scan = [scanned("s1", at: t0)]
             $0.hookState = ["s1": hook("Notification", at: later.addingTimeInterval(5), message: "allow curl?")]
@@ -200,7 +177,6 @@ struct SessionReconcilerTests {
     }
 
     @Test func stopFailureFiresAttentionWithItsReason() {
-        // A turn killed by an API error used to leave the row "Thinking" silently.
         let out = run {
             $0.scan = [scanned("s1", busy: .running, at: t0, verb: "Thinking")]
             $0.hookState = ["s1": hook("StopFailure", at: later, message: "rate_limit — too many requests")]
@@ -211,15 +187,10 @@ struct SessionReconcilerTests {
     }
 
     @Test func permissionRequestIdClearsOnNewerHook() {
-        // Once any newer hook lands (answered, or timed out into the terminal
-        // prompt and the turn moved on), the Approve/Deny affordance must go away.
         let out = run {
             $0.scan = [scanned("s1", at: t0)]
             $0.hookState = ["s1": hook("PermissionResolved", at: later)]
-            $0.previous = ["s1": AgentSession(
-                id: "s1", kind: .claudeCode, project: "proj", cwd: "/Users/x/proj",
-                status: .needsAttention, startedAt: t0, lastActivity: t0, permissionRequestId: "r1"
-            )]
+            $0.previous = prior(.needsAttention, permissionRequestId: "r1")
         }
         #expect(out.sessions["s1"]?.permissionRequestId == nil)
         #expect(out.sessions["s1"]?.status == .running)
@@ -229,11 +200,7 @@ struct SessionReconcilerTests {
         let out = run {
             $0.scan = [scanned("s1", busy: .tool, at: t0)]
             $0.hookState = ["s1": hook("PermissionTimedOut", at: later)]
-            $0.previous = ["s1": AgentSession(
-                id: "s1", kind: .claudeCode, project: "proj", cwd: "/Users/x/proj",
-                status: .needsAttention, startedAt: t0, lastActivity: t0,
-                detail: "Bash: rm -rf build", permissionRequestId: "r1"
-            )]
+            $0.previous = prior(.needsAttention, detail: "Bash: rm -rf build", permissionRequestId: "r1")
         }
         #expect(out.sessions["s1"]?.permissionRequestId == nil)
         #expect(out.sessions["s1"]?.status == .needsAttention)
@@ -241,18 +208,9 @@ struct SessionReconcilerTests {
     }
 
     @Test func startedAtCarriesForwardFromPrevious() {
-        let prior = AgentSession(
-            id: "s1",
-            kind: .claudeCode,
-            project: "proj",
-            cwd: "/Users/x/proj",
-            status: .running,
-            startedAt: t0,
-            lastActivity: t0
-        )
         let out = run {
             $0.scan = [scanned("s1", at: later)] // newer mtime, but startedAt should stick to t0
-            $0.previous = ["s1": prior]
+            $0.previous = prior(.running)
         }
         #expect(out.sessions["s1"]?.startedAt == t0)
     }

@@ -2,24 +2,16 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// Aggregates the per-agent providers, owns the shared socket + process lookup +
-/// notifier, reconciles their sessions into one published list, and mirrors the
-/// noteworthy ones into the compact pill. Mirrors `MediaManager`'s role for the
-/// agent feature.
 @MainActor
 @Observable
 final class AgentManager {
     private(set) var sessions: [AgentSession] = []
-    /// Sessions the compact pill represents: busy or waiting on the user. Shared
-    /// by `syncPill` and the pill's per-session glyph strip so they can't disagree.
+    /// Busy or waiting on the user.
     var pillSessions: [AgentSession] {
         sessions.filter { $0.status.isBusy || $0.status == .needsAttention }
     }
 
-    /// Account-wide Claude usage limits (when enabled), from the statusLine.
     private(set) var usage: AgentUsage?
-    /// Last enable/install failure, for the Settings UI. Cleared on the next
-    /// successful toggle so stale errors don't linger.
     private(set) var integrationError: String?
     private(set) var permissionRequests: [String: PendingAgentPermission] = [:]
 
@@ -40,12 +32,9 @@ final class AgentManager {
     private var streamTask: Task<Void, Never>?
     private var streamGeneration = 0
 
-    /// Last pill summary signature (count + status + project), so the pill only
-    /// re-pops on a real change rather than every transcript write.
+    /// Count, status and project, so the pill re-pops on a real change and not on every transcript write.
     private var pillSignature: String?
 
-    /// Providers are configured once, but watching can be paused/resumed by the
-    /// master switch without uninstalling any per-agent integration.
     private var isRunning = false
 
     init(activities: ActivityManager, settings: Settings, persistence: Persistence, diagnostics: Diagnostics) {
@@ -77,11 +66,8 @@ final class AgentManager {
             hookGuard.start()
         }
 
-        // Deliver envelopes through one serial stream instead of an independent
-        // Task per envelope. Independent tasks have no ordering guarantee, so two
-        // hooks fired back-to-back (e.g. PostToolUse then Stop) could be processed
-        // reversed — leaving a session stuck "Thinking" after the turn finished.
-        // A single consumer routes them in arrival order.
+        // One consumer routes envelopes in arrival order. With a task per envelope, PostToolUse and Stop could swap
+        // and leave the session stuck on "Thinking".
         streamGeneration += 1
         let generation = streamGeneration
         let (stream, continuation) = AsyncStream.makeStream(of: (HookEnvelope, pid_t).self)
@@ -109,8 +95,6 @@ final class AgentManager {
         }
     }
 
-    /// Pause every provider and the shared socket while preserving the user's
-    /// installed integrations. Re-enabling calls `start()` on the same providers.
     func stop() {
         guard isRunning else { return }
         isRunning = false
@@ -132,8 +116,6 @@ final class AgentManager {
         syncPill()
     }
 
-    /// The single entry point for both master switches so persisted state and the
-    /// live subsystem can never disagree.
     func setWatchingEnabled(_ enabled: Bool) {
         settings.agents.enabled = enabled
         if enabled {
@@ -170,7 +152,6 @@ final class AgentManager {
                 settings: settings, enabledKey: \.agents.ohMyPiEnabled,
                 install: { try installer.installOhMyPi() }, uninstall: { try installer.removeOhMyPi() }
             ),
-            // t3 is a WebSocket client of the local t3 server, not a hook install.
             T3CodeProvider(settings: settings),
         ]
         for provider in providers {
@@ -183,8 +164,7 @@ final class AgentManager {
                 self.notifier.notify(event)
             }
         }
-        // Surface t3 protocol drift in the Settings footer; clearing only
-        // removes a drift report, never an unrelated enable error.
+        // Clearing removes only a drift report, never an unrelated enable error.
         if let t3 = providers.compactMap({ $0 as? T3CodeProvider }).first {
             t3.onDrift = { [weak self] message in
                 guard let self else { return }
@@ -197,7 +177,6 @@ final class AgentManager {
         }
     }
 
-    /// Opt-in: wrap (or unwrap) Claude's statusLine to surface usage limits.
     func setUsageLimits(_ enabled: Bool) {
         let installer = AgentConfigInstaller()
         integrationError = nil
@@ -217,13 +196,10 @@ final class AgentManager {
         }
     }
 
-    // MARK: - UI proxies
-
     func provider(for kind: AgentKind) -> AgentProviding? {
         providers.first { $0.kind == kind }
     }
 
-    /// Agents that have a provider this build (drives which Enable cards appear).
     var availableKinds: [AgentKind] {
         providers.map(\.kind)
     }
@@ -249,11 +225,8 @@ final class AgentManager {
             )
     }
 
-    /// Quit a detached session: its window is gone, so a signal is the only way
-    /// left to stop an agent that may still be working (and spending) unseen.
-    /// TERM alone does not land — the graceful-exit path wants the tty that died
-    /// under it, so the agent sits there ignoring it — hence the escalation to
-    /// KILL. The transcript is written as it goes, so it survives either way.
+    /// SIGTERM alone does not land: the agent's graceful exit waits on the tty that died under it. The transcript is
+    /// written as it goes, so it survives SIGKILL.
     func terminate(_ session: AgentSession) {
         guard let pid = session.pid, pid > 0 else { return }
         let startedAt = processLookup.startDate(of: pid)
@@ -278,7 +251,6 @@ final class AgentManager {
             .jump(toPID: pending.pid, cwd: pending.cwd)
     }
 
-    /// Pull fresh state now — used when the Agents tab appears.
     func refresh() {
         guard isRunning else { return }
         providers.forEach { $0.refresh() }
@@ -311,8 +283,6 @@ final class AgentManager {
         }
     }
 
-    /// Pair with a t3 server from a `t3 pair` link (the t3 row's opt-in;
-    /// pairing is async, so it can't ride the sync `enable()` path).
     func pairT3(link: String) async {
         guard let provider = provider(for: .t3code) as? T3CodeProvider else { return }
         integrationError = nil
@@ -323,7 +293,6 @@ final class AgentManager {
         }
     }
 
-    /// Paired t3 servers, for the Settings row.
     var t3Environments: [T3Environment] {
         (provider(for: .t3code) as? T3CodeProvider)?.environments ?? []
     }
@@ -331,8 +300,6 @@ final class AgentManager {
     func removeT3Environment(id: String) {
         (provider(for: .t3code) as? T3CodeProvider)?.removeEnvironment(id: id)
     }
-
-    // MARK: - Routing & reconciliation
 
     private func route(_ envelope: HookEnvelope, pid: pid_t) {
         guard isRunning else { return }
@@ -387,14 +354,7 @@ final class AgentManager {
         provider(for: kind)?.ingest(envelope, pid: pid)
     }
 
-    /// Answer a session's pending permission request from the notch. On delivery,
-    /// feed a synthetic hook so the row leaves needs-attention at once instead of
-    /// waiting for Claude's next real hook.
-    func respondToPermission(_ session: AgentSession, allow: Bool) {
-        guard let requestId = session.permissionRequestId else { return }
-        respondToPermission(requestId: requestId, decision: allow ? .allow : .deny)
-    }
-
+    /// On delivery, feeds a synthetic hook so the row leaves needs-attention without waiting for Claude's next one.
     func respondToPermission(requestId: String, decision: AgentPermissionDecision) {
         guard AgentFeatures.permissionApproval,
               settings.agents.permissionApproval,
@@ -510,9 +470,6 @@ final class AgentManager {
         syncPill()
     }
 
-    /// Mirror the active agents into the pill as one aggregate entry showing the
-    /// running count + the most important status (idle ones live in the Agents
-    /// tab). Only re-publish when that summary actually changes.
     private func syncPill() {
         let active = pillSessions
         guard let representative = active.first(where: { $0.status == .needsAttention })
@@ -529,7 +486,6 @@ final class AgentManager {
         let signature = "\(active.count)|\(status.rawValue)|\(representative.project)"
         guard signature != pillSignature else { return }
         pillSignature = signature
-        // Sticky (no TTL): removed above once no agent is busy or waiting.
         activities.publish(Activity(
             kind: .agent(
                 count: active.count,

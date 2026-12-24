@@ -5,9 +5,6 @@ import NotchCore
 import ScreenCaptureKit
 import SwiftUI
 
-/// Captures system output only while the compact audio meter is actually visible.
-/// ScreenCaptureKit supplies mono PCM buffers; `AudioSampleProcessor` reduces each
-/// buffer to three numbers off-main and this object publishes at most 30 fps.
 @MainActor
 @Observable
 final class AudioVisualizerManager {
@@ -38,7 +35,6 @@ final class AudioVisualizerManager {
         }
     )
 
-    /// Called from the compact view. Repeated calls are cheap and idempotent.
     func setActive(_ active: Bool) {
         guard desiredActive != active else { return }
         desiredActive = active

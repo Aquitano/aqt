@@ -3,12 +3,8 @@ import Darwin
 import Foundation
 import NotchCore
 
-/// Event-driven agent provider: builds and reconciles sessions purely from
-/// socket envelopes (Codex hooks, the OpenCode plugin, the oh-my-pi extension),
-/// which all emit a normalized `status`. Liveness is either the reporting
-/// process's pid (when the client runs *inside* the agent) or staleness (when it
-/// runs as a short-lived hook). Configured per agent; the same class serves all
-/// three (and future ones).
+/// Serves every agent whose client sends a normalized `status`. Liveness is the reporting process's pid when the
+/// client runs inside the agent, and staleness when it is a short-lived hook.
 @MainActor
 final class SocketAgentProvider: AgentProviding {
     enum Liveness { case processPid, staleness }
@@ -26,8 +22,7 @@ final class SocketAgentProvider: AgentProviding {
     private var sessions: [String: AgentSession] = [:]
     private var pruneTask: Task<Void, Never>?
     private static let staleAfter: TimeInterval = 30 * 60
-    /// While a pid-tracked session is busy, re-check its liveness on this cadence so
-    /// a process killed mid-turn (no "ended" envelope) is dropped promptly.
+    /// A process killed mid-turn never sends "ended".
     private static let livenessRecheck: TimeInterval = 8
 
     init(
@@ -49,8 +44,6 @@ final class SocketAgentProvider: AgentProviding {
     var isEnabled: Bool {
         settings[keyPath: enabledKey]
     }
-
-    // MARK: - Lifecycle
 
     func start() {
         guard isEnabled else { return }
@@ -90,12 +83,8 @@ final class SocketAgentProvider: AgentProviding {
         publish()
     }
 
-    // MARK: - Ingest
-
     func ingest(_ envelope: HookEnvelope, pid: pid_t) {
-        // A still-running agent keeps its hooks/plugin loaded after the user toggles
-        // the integration off; without this guard its envelopes rebuild and
-        // re-publish sessions while the feature is disabled.
+        // A running agent keeps its plugin loaded after the toggle goes off.
         guard isEnabled else { return }
         guard let sid = envelope.sessionId else { return }
         let raw = envelope.status ?? "busy"
@@ -146,8 +135,6 @@ final class SocketAgentProvider: AgentProviding {
         scheduleLivenessRecheck()
     }
 
-    // MARK: - Mapping + events
-
     private func mapStatus(_ raw: String, tool: String?) -> AgentStatus {
         switch raw {
         case "started", "busy": tool.map(Self.toolStatus) ?? .running
@@ -167,8 +154,7 @@ final class SocketAgentProvider: AgentProviding {
 
     private func emitEvents(sid _: String, previous: AgentSession?, session: AgentSession, message: String?) {
         if session.status == .needsAttention {
-            // Fire on entering attention (consecutive permission asks are separated
-            // by activity, so each transition is distinct; the notifier rate-limits).
+            // Each transition into attention is distinct; the notifier rate-limits.
             if previous?.status != .needsAttention {
                 onEvent?(AgentEvent(kind: .needsAttention, session: session, message: message ?? session.lastPrompt))
             }
@@ -182,8 +168,6 @@ final class SocketAgentProvider: AgentProviding {
             onEvent?(AgentEvent(kind: .finished, session: session, message: nil))
         }
     }
-
-    // MARK: - Liveness
 
     private func prune() {
         let now = Date()
@@ -212,10 +196,7 @@ final class SocketAgentProvider: AgentProviding {
         onEvent?(AgentEvent(kind: .ended, session: session, message: nil))
     }
 
-    /// Re-prune without further events. Staleness ages sessions out on a one-shot;
-    /// pid liveness re-checks on a cadence while any session is busy, re-arming
-    /// itself until nothing is busy, so a process killed mid-turn is dropped even
-    /// though no "ended" envelope ever arrives.
+    /// Staleness ages sessions out once; pid liveness re-arms until nothing is busy.
     private func scheduleLivenessRecheck() {
         pruneTask?.cancel()
         switch liveness {

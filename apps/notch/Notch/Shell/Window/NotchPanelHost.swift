@@ -2,15 +2,11 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// One display-local panel and SwiftUI tree. Feature data is shared through the
-/// app environment, while presentation state is local so all displays may keep a
-/// compact hover target without expanding in lockstep.
 @MainActor
 final class NotchPanelHost {
     let displayKey: String
     let state: NotchState
     let panel: NotchPanel
-    /// Hover target for the compact pill while `panel` is click-through.
     let hoverSensor: HoverSensorPanel
 
     private let env: AppEnvironment
@@ -20,9 +16,6 @@ final class NotchPanelHost {
     private var showsHUD = false
     private var controlsSharedRendering = false
 
-    /// The pointer moved over, entered, or left the panel while it was
-    /// interactive. The controller re-derives hover and click-through from the
-    /// pointer's position on every call.
     var onPointerEvent: (() -> Void)?
     var onHoverSensorEntered: (() -> Void)?
 
@@ -45,6 +38,7 @@ final class NotchPanelHost {
         hostingView.autoresizingMask = [.width, .height]
         hostingView.sizingOptions = []
         contentView.addSubview(hostingView)
+        contentView.trackPointer()
         contentView.onPointerEvent = { [weak self] in self?.onPointerEvent?() }
         panel.contentView = contentView
         panel.ignoresMouseEvents = true
@@ -102,25 +96,8 @@ final class NotchPanelHost {
     }
 }
 
-/// The panel's root view: hosts the SwiftUI tree and reports pointer motion
-/// over the whole panel frame. Hover is decided by the controller from the
-/// pointer's position against the content's hit rect, not by SwiftUI hit
-/// testing, so a blob that morphs under a stationary pointer or a gap between
-/// the blob and its floating dock cannot produce a spurious exit.
 private final class NotchContentView: NSView {
     var onPointerEvent: (() -> Void)?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in trackingAreas {
-            removeTrackingArea(area)
-        }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self
-        ))
-    }
 
     override func mouseEntered(with _: NSEvent) {
         onPointerEvent?()
@@ -132,5 +109,16 @@ private final class NotchContentView: NSView {
 
     override func mouseExited(with _: NSEvent) {
         onPointerEvent?()
+    }
+}
+
+extension NSView {
+    /// `.inVisibleRect` keeps the area on the view's bounds, so one call at setup is enough.
+    func trackPointer() {
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
     }
 }

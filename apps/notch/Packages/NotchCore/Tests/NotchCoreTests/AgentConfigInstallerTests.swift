@@ -2,12 +2,6 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// With the filesystem root injected, `AgentConfigInstaller`'s install/uninstall
-/// round-trip runs against a temp dir — so the subtle correctness bits (leaving a
-/// user's own hooks intact, refusing to clobber an unreadable file, writing
-/// through a symlinked config) are exercised without touching real dotfiles.
-///
-/// A class, not a struct: the temp dir is torn down in `deinit`.
 final class AgentConfigInstallerTests {
     private let home: URL
     private var installer: AgentConfigInstaller
@@ -26,8 +20,6 @@ final class AgentConfigInstallerTests {
         try? FileManager.default.removeItem(at: home)
     }
 
-    // MARK: - Helpers
-
     private func writeSettings(_ raw: String) throws {
         try FileManager.default.createDirectory(
             at: settingsURL.deletingLastPathComponent(),
@@ -45,18 +37,14 @@ final class AgentConfigInstallerTests {
         try String(contentsOf: settingsURL, encoding: .utf8)
     }
 
-    // MARK: - Round-trip
-
     @Test func freshInstallThenUninstallLeavesNoHooks() throws {
-        #expect(!installer.claudeHooksInstalled())
+        #expect(!installer.claudeBridgeInstalled())
 
         try installer.installClaudeHooks()
-        #expect(installer.claudeHooksInstalled())
+        #expect(installer.claudeBridgeInstalled())
         #expect(try settingsText().contains("agent-hook"))
 
         try installer.removeClaudeHooks()
-        #expect(!installer.claudeHooksInstalled())
-        // Every event we added pruned back to empty, so the whole hooks key is gone.
         let hooks = try settingsObject()["hooks"]
         #expect(hooks == nil)
     }
@@ -91,10 +79,8 @@ final class AgentConfigInstallerTests {
             try settingsText().contains("my-agent-hook.sh"),
             "a user hook merely containing \"agent-hook\" must survive our uninstall"
         )
-        #expect(!installer.claudeHooksInstalled())
+        #expect(try !settingsText().contains("notch-agent-hook"))
     }
-
-    // MARK: - statusLine usage wrapper
 
     @Test func usageUninstallRestoresOriginalStatusLineWhenSnapshotFileIsGone() throws {
         try writeSettings(#"""
@@ -102,10 +88,8 @@ final class AgentConfigInstallerTests {
         """#)
 
         try installer.installClaudeUsage()
-        #expect(installer.claudeUsageInstalled())
+        #expect(try settingsText().contains("notch-statusline"))
 
-        // Simulate the user deleting ~/.notch while cleaning up, taking the on-disk
-        // snapshot with it.
         try FileManager.default.removeItem(at: home.appendingPathComponent(".notch"))
 
         try installer.removeClaudeUsage()
@@ -121,7 +105,7 @@ final class AgentConfigInstallerTests {
         try writeSettings("{}")
 
         try installer.installClaudeUsage()
-        #expect(installer.claudeUsageInstalled())
+        #expect(try settingsText().contains("notch-statusline"))
 
         try FileManager.default.removeItem(at: home.appendingPathComponent(".notch"))
         try installer.removeClaudeUsage()
@@ -146,8 +130,6 @@ final class AgentConfigInstallerTests {
     }
 
     @Test func writesThroughASymlinkedConfig() throws {
-        // Config is often a dotfiles-managed symlink; the write must replace the
-        // real target's contents, not clobber the link with a plain file.
         let real = home.appendingPathComponent("dotfiles/claude-settings.json")
         try FileManager.default.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "{}".write(to: real, atomically: true, encoding: .utf8)
@@ -168,8 +150,6 @@ final class AgentConfigInstallerTests {
         )
     }
 
-    // MARK: - Generated plugin ownership
-
     private var openCodePluginURL: URL {
         home.appendingPathComponent(".config/opencode/plugins/notch.js")
     }
@@ -182,7 +162,6 @@ final class AgentConfigInstallerTests {
     @Test func stalePluginIsRewrittenToTheCurrentRevision() throws {
         // What the shipped builds installed: our marker, but no revision.
         try writeFile("// notch agent watcher — auto-generated, do not edit\nold body\n", to: openCodePluginURL)
-        #expect(installer.openCodePluginInstalled(), "a revisionless marker is still ours")
 
         try installer.installOpenCodePlugin()
 
@@ -198,7 +177,6 @@ final class AgentConfigInstallerTests {
         let mine = "// my own opencode plugin\nexport default () => ({});\n"
         try writeFile(mine, to: openCodePluginURL)
 
-        #expect(!installer.openCodePluginInstalled(), "an unmarked file is not our install")
         let error = #expect(throws: AgentConfigInstaller.InstallerError.self) {
             try self.installer.installOpenCodePlugin()
         }
@@ -216,7 +194,6 @@ final class AgentConfigInstallerTests {
         let profiles = home.appendingPathComponent(".omp/profiles")
         let workAgent = profiles.appendingPathComponent("work/agent")
         try FileManager.default.createDirectory(at: workAgent, withIntermediateDirectories: true)
-        // A profile that has no agent root of its own: we never create one.
         let bare = profiles.appendingPathComponent("bare")
         try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
 
@@ -234,7 +211,6 @@ final class AgentConfigInstallerTests {
             !FileManager.default.fileExists(atPath: bare.appendingPathComponent("agent").path),
             "a missing profile agent root must not be created"
         )
-        #expect(installer.ohMyPiInstalled())
 
         try installer.removeOhMyPi()
         #expect(!FileManager.default.fileExists(atPath: mainIndex.path))

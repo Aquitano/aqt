@@ -1,11 +1,5 @@
 import Foundation
 
-/// One live Claude session as it stands right now: a bound `claude` pid that is
-/// still running, and its own transcript parsed for status.
-///
-/// A pure value produced by `SessionProbe` and consumed by `SessionReconciler` —
-/// kept in the model layer (not the libproc adapter) so the reconciler and its
-/// tests don't depend on `ProcessLookup`.
 package struct ScannedSession: Sendable {
     package let sessionId: String
     package let cwd: String
@@ -17,11 +11,7 @@ package struct ScannedSession: Sendable {
     package let terminalName: String?
     package let herdrPaneID: String?
     package let t3Thread: T3ThreadRef?
-    /// The app drawing this session's terminal, for the "don't shout at me about
-    /// the window I'm looking at" check.
     package let terminalBundleID: String?
-    /// The hosting window is gone but the process kept running (see
-    /// `TerminalAttachment`), so there is nothing for a jump to land on.
     package let isDetached: Bool
     package let prompt: String?
     package let response: String?

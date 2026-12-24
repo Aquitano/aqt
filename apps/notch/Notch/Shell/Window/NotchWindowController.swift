@@ -2,11 +2,6 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// Coordinates one display-local panel host per selected screen. Feature data
-/// remains shared; each host renders its display's `NotchState`, which the
-/// `NotchCoordinator` owns and keeps mutually exclusive for expansion. This
-/// controller turns those machines into windows: frames, visibility, hover,
-/// click-through, drag routing, and the key-capable interactions.
 @MainActor
 final class NotchWindowController {
     private let env: AppEnvironment
@@ -15,8 +10,7 @@ final class NotchWindowController {
     }
 
     private var hosts: [String: NotchPanelHost] = [:]
-    /// The host a transient key-capable interaction (share sheet, text editing,
-    /// drag) is bound to while nothing is expanded; an expanded host always wins.
+    /// Used while nothing is expanded; an expanded host always wins.
     private var interactionHostKey: String?
     private var activeDisplayKey: String?
     private var activeDisplayCandidate: String?
@@ -25,17 +19,13 @@ final class NotchWindowController {
     private var compactHitRegions: [String: NSRect] = [:]
     private var observers: [Task<Void, Never>] = []
     private var mouseMonitors: [Any] = []
-    /// Global left-mouse-up monitor, installed only for the duration of a drag session.
     private var dragUpMonitor: Any?
-    /// Low-rate pointer poll for follow-the-pointer on several displays
-    /// (see `updatePointerDisplayPolling`).
     private var pointerDisplayTask: Task<Void, Never>?
 
     private var isDragSessionActive = false
     private var dragHostKey: String?
     private var cycleCooldown = false
 
-    /// Anchor for AppKit popovers such as the sharing picker.
     var panelContentView: NSView? {
         interactionHost?.panel.contentView
     }
@@ -49,10 +39,7 @@ final class NotchWindowController {
 
     init(env: AppEnvironment) {
         self.env = env
-        var inventory = DisplayInventory.current()
-        if inventory.isEmpty {
-            inventory = [DisplayInventory.fallback()]
-        }
+        let inventory = DisplayInventory.current()
         self.displayInventory = inventory
         self.activeDisplayKey = DisplayInventory.displayKey(
             containing: NSEvent.mouseLocation,
@@ -88,16 +75,13 @@ final class NotchWindowController {
         }
     }
 
-    // MARK: - Host inventory
-
     private func reconcileHosts() {
-        let selection = DisplaySelectionPolicy.resolve(
+        let targets = DisplaySelectionPolicy.resolve(
             displays: displayInventory,
             placement: env.settings.display.placement,
             followActiveDisplay: env.settings.display.followActive,
             activeDisplayKey: activeDisplayKey
         )
-        let targets = selection.targets.isEmpty ? [displayInventory[0]] : selection.targets
         let desiredKeys = Set(targets.map(\.key))
 
         let migration = prepareInteractionHostForRemoval(desiredKeys: desiredKeys)
@@ -139,11 +123,7 @@ final class NotchWindowController {
             }
         }
 
-        interactionHostKey = DisplayHostPolicy.interactionKey(
-            availableKeys: desiredKeys,
-            current: interactionHostKey,
-            active: activeDisplayKey
-        )
+        interactionHostKey = DisplayHostPolicy.key(preferring: interactionHostKey, activeDisplayKey, in: desiredKeys)
         // A programmatic expansion whose display went away reopens on the
         // display the pointer is on now.
         if migration == .restoreProgrammaticExpansion {
@@ -158,10 +138,7 @@ final class NotchWindowController {
     private func prepareInteractionHostForRemoval(desiredKeys: Set<String>) -> DisplayHostMigrationInstruction {
         guard let host = interactionHost else { return .keepPresentation }
         let key = host.displayKey
-        let hasTransientInteraction = host.panel.presentingShareSheet
-            || host.panel.editingText
-            || host.panel.interactingWithTray
-            || host.panel.previewing
+        let hasTransientInteraction = !host.panel.keyInteractions.isEmpty
             || (isDragSessionActive && dragHostKey == key)
         let instruction = DisplayHostMigrationPolicy.instruction(
             targetStillAvailable: desiredKeys.contains(key),
@@ -176,10 +153,7 @@ final class NotchWindowController {
         case .collapse:
             host.state.collapseImmediately()
         case .endTransientInteractionAndCollapse:
-            host.panel.presentingShareSheet = false
-            host.panel.editingText = false
-            host.panel.interactingWithTray = false
-            host.panel.previewing = false
+            host.panel.keyInteractions = []
             if dragHostKey == key {
                 endDragSession(host)
             }
@@ -188,15 +162,10 @@ final class NotchWindowController {
         return instruction
     }
 
-    /// HUD and shared capture lifecycle belong to one host. Rebuild the old role
-    /// holders first and the new primary last, so a secondary CompactView cannot
-    /// stop capture after the new primary has started it.
+    /// Old role holders first and the new primary last, so a secondary CompactView cannot stop capture after the new
+    /// primary started it.
     private func updateHostRoles() {
-        let primaryKey = DisplayHostPolicy.primaryKey(
-            availableKeys: Set(hosts.keys),
-            active: activeDisplayKey,
-            interaction: interactionHostKey
-        )
+        let primaryKey = DisplayHostPolicy.key(preferring: activeDisplayKey, interactionHostKey, in: Set(hosts.keys))
         let orderedKeys = hosts.keys.sorted { lhs, rhs in
             if lhs == primaryKey {
                 return false
@@ -216,11 +185,6 @@ final class NotchWindowController {
         }
     }
 
-    // MARK: - Presentation changes
-
-    /// A machine changed presentation (hover, a command, the coordinator's
-    /// exclusivity rule): the expanded display becomes the interaction host,
-    /// roles and window visibility follow.
     private func presentationsChanged(hudVisible: Bool) {
         // With a notch on every display the HUD belongs on the pointer's
         // display; resolve that now rather than tracking the pointer.
@@ -246,8 +210,6 @@ final class NotchWindowController {
             interactionHostKey = hosts.keys.sorted().first
         }
     }
-
-    // MARK: - Wiring
 
     private func wire() {
         let env = self.env
@@ -298,11 +260,7 @@ final class NotchWindowController {
     }
 
     private func topologyChanged() {
-        var inventory = DisplayInventory.current()
-        if inventory.isEmpty {
-            inventory = [DisplayInventory.fallback()]
-        }
-        displayInventory = inventory
+        displayInventory = DisplayInventory.current()
         if activeDisplayKey == nil || !displayInventory.contains(where: { $0.key == activeDisplayKey }) {
             activeDisplayKey = displayKeyAtPointer()
         }
@@ -317,14 +275,8 @@ final class NotchWindowController {
         renderingVisibilityChanged()
     }
 
-    // MARK: - Pointer and drag routing
-
-    /// Only local monitors, plus one global monitor for drags. Pointer moves reach
-    /// us via each host's `HoverSensorPanel` (while the panel is click-through) or
-    /// the panel itself (once interactive), so the app is not woken by every
-    /// system-wide mouse move, scroll, or click. Scroll and middle-click on the
-    /// compact pill arrive locally because the sensor has already made the panel
-    /// interactive by then.
+    /// Pointer moves arrive through each host's `HoverSensorPanel` or the panel itself, so the app is not woken by
+    /// every system-wide mouse move. Only drags need a global monitor.
     private func setupMouseTracking() {
         let localMove = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
             self?.pointerMoved()
@@ -354,9 +306,7 @@ final class NotchWindowController {
         applyPassthroughAtPointer()
     }
 
-    /// The pointer landed on a compact pill while its panel was click-through:
-    /// make the panel interactive so its own tracking area takes over, and
-    /// evaluate hover right away since the sensor already saw the pointer.
+    /// Evaluates hover right away because the sensor already saw the pointer.
     private func hoverSensorEntered(_ host: NotchPanelHost) {
         guard host.state.presentation == .compact, host.panel.isVisible else { return }
         if env.settings.display.placement == .all {
@@ -366,13 +316,8 @@ final class NotchWindowController {
         applyPassthrough(host, mouseLocation: NSEvent.mouseLocation)
     }
 
-    // MARK: - Pointer display tracking
-
-    /// Follow-the-pointer moves the single notch to whichever display the pointer
-    /// is on, which needs the pointer's position even when it is nowhere near a
-    /// notch. Poll at a low rate for that case only; with a notch on every display
-    /// the sensors and the HUD resolve the active display on demand, and a single
-    /// display needs nothing.
+    /// Follow-the-pointer needs the pointer's position away from any notch. With a notch on every display, or one
+    /// display, the sensors are enough.
     private func updatePointerDisplayPolling() {
         let wanted = displayInventory.count > 1
             && env.settings.display.placement != .all
@@ -405,10 +350,7 @@ final class NotchWindowController {
     private func considerActiveDisplay() {
         guard env.settings.display.followActive,
               !isDragSessionActive,
-              interactionHost?.panel.presentingShareSheet != true,
-              interactionHost?.panel.editingText != true,
-              interactionHost?.panel.interactingWithTray != true,
-              interactionHost?.panel.previewing != true,
+              interactionHost?.panel.keyInteractions.isEmpty != false,
               notch.expandedKey == nil,
               let candidate = displayKeyAtPointer(),
               candidate != activeDisplayKey else { return }
@@ -461,7 +403,7 @@ final class NotchWindowController {
 
     private func dragRepresentation() -> TrayRepresentationKind? {
         let identifiers = NSPasteboard(name: .drag).types?.map(\.rawValue) ?? []
-        return TrayDropCapabilities.preferredKind(for: identifiers)
+        return TrayDropCapabilities.preferred(in: identifiers)?.kind
     }
 
     private func dropZone(for point: NSPoint, host: NotchPanelHost) -> DropZone {
@@ -526,8 +468,6 @@ final class NotchWindowController {
         )
     }
 
-    // MARK: - Hit testing
-
     private func updatePassthrough() {
         compactHitRegions = hosts.reduce(into: [:]) { result, entry in
             let (key, host) = entry
@@ -536,11 +476,8 @@ final class NotchWindowController {
         applyPassthroughAtPointer()
     }
 
-    /// The rect the pointer counts as "on the notch" in every presentation: the
-    /// content rect with a small margin, extended past the top of the screen.
-    /// A pointer pushed into the notch parks on the screen's top edge, which a
-    /// plain `contains` excludes; using different rects for compact and expanded
-    /// made that pointer flip between inside and outside on every open.
+    /// A pointer pushed into the notch parks on the screen's top edge, which a plain `contains` excludes, so the
+    /// rect extends past it.
     private func hoverRect(for host: NotchPanelHost) -> NSRect {
         var rect = interactiveContentRect(for: host).insetBy(dx: -4, dy: -4)
         rect.size.height += 100
@@ -554,13 +491,9 @@ final class NotchWindowController {
         }
     }
 
-    /// The one place pointer position turns into state: hover (which drives
-    /// expand/collapse), whether the panel is interactive or click-through, and
-    /// the sensor rect. Hover is geometric — the pointer is inside the content's
-    /// hit rect — so the blob morphing under a stationary pointer or the gap
-    /// between the blob and its floating dock cannot produce a spurious exit.
-    /// The sensor shows only in the compact state, the only one where the panel
-    /// can be click-through while still needing to notice the pointer.
+    /// Hover is geometric, so a blob that morphs under a still pointer or the gap above the floating dock cannot
+    /// cause an exit. The sensor shows only while compact, the one state where the panel is click-through but must
+    /// notice the pointer.
     private func applyPassthrough(_ host: NotchPanelHost, mouseLocation: NSPoint) {
         guard host.panel.isVisible else {
             host.hoverSensor.update(rect: nil)
@@ -571,9 +504,7 @@ final class NotchWindowController {
             host.hoverSensor.update(rect: nil)
             return
         }
-        // The cache is refreshed after a presentation change lands; while
-        // expanded, compute fresh so the first pointer moves after the open
-        // are judged against the expanded rect, not the pill's.
+        // The cache refreshes only after the change lands, so compute fresh while expanded.
         let hit = host.state.presentation == .expanded
             ? hoverRect(for: host)
             : compactHitRegions[host.displayKey] ?? hoverRect(for: host)
@@ -629,14 +560,7 @@ final class NotchWindowController {
             tab: host.state.expandedTab,
             hasInfoRow: env.settings.hasInfoRowWidgets(for: host.displayKey),
             trayEmpty: env.tray.items.isEmpty,
-            compact: NotchLayout.compactContent(
-                hasMedia: env.settings.media.compactNowPlaying && !env.media.track.isEmpty,
-                agentCount: env.activities.compactActivity?.agentCount,
-                activityLabel: env.activities.compactActivity.map {
-                    ActivityPresenter.compactLabel(for: $0.kind)
-                },
-                trayItemCount: env.tray.items.count
-            ),
+            compact: env.compactContent,
             dropActive: host.state.isDropActive,
             tabBarStyle: env.settings.notch.tabBarStyle
         )
@@ -648,8 +572,6 @@ final class NotchWindowController {
         }
         env.setRenderingActive(active)
     }
-
-    // MARK: - Activity cycling
 
     private func scrollWheel(_ event: NSEvent) {
         // Scroll over the expanded timer tab adjusts the dial. Routed from here
@@ -695,76 +617,23 @@ final class NotchWindowController {
         }
     }
 
-    // MARK: - Key-capable interactions
-
-    func beginShareSheet(_ perform: () -> Void) {
+    /// Moves the keyboard to the host under the pointer and holds it there until `endKeyInteraction`.
+    func beginKeyInteraction(_ interaction: NotchPanel.KeyInteraction, perform: () -> Void = {}) {
         chooseInteractionHostAtPointer()
         guard let host = interactionHost else { return }
+        let fromTray = interaction == .tray || interaction == .preview
         for other in hosts.values where other.displayKey != host.displayKey {
-            other.panel.presentingShareSheet = false
-            other.panel.editingText = false
-            other.panel.interactingWithTray = false
-            other.panel.previewing = false
+            // A share sheet or a text field on another display survives a tray interaction here.
+            other.panel.keyInteractions.formIntersection(fromTray ? [.shareSheet, .textEditing] : [])
         }
-        host.panel.presentingShareSheet = true
+        host.panel.keyInteractions.formUnion(interaction == .preview ? [.tray, .preview] : [interaction])
         host.panel.makeKeyAndOrderFront(nil)
         perform()
     }
 
-    func endShareSheet() {
-        for host in hosts.values where host.panel.presentingShareSheet {
-            host.panel.presentingShareSheet = false
+    func endKeyInteraction(_ interaction: NotchPanel.KeyInteraction) {
+        for host in hosts.values {
+            host.panel.keyInteractions.remove(interaction)
         }
-    }
-
-    func beginTextEditing() {
-        chooseInteractionHostAtPointer()
-        guard let host = interactionHost else { return }
-        for other in hosts.values where other.displayKey != host.displayKey {
-            other.panel.presentingShareSheet = false
-            other.panel.editingText = false
-            other.panel.interactingWithTray = false
-            other.panel.previewing = false
-        }
-        host.panel.editingText = true
-        host.panel.makeKeyAndOrderFront(nil)
-    }
-
-    func endTextEditing() {
-        for host in hosts.values where host.panel.editingText {
-            host.panel.editingText = false
-        }
-    }
-
-    func beginTrayInteraction() {
-        chooseInteractionHostAtPointer()
-        guard let host = interactionHost else { return }
-        for other in hosts.values where other.displayKey != host.displayKey {
-            other.panel.interactingWithTray = false
-            other.panel.previewing = false
-        }
-        host.panel.interactingWithTray = true
-        host.panel.makeKeyAndOrderFront(nil)
-    }
-
-    func endTrayInteraction() {
-        for host in hosts.values where host.panel.interactingWithTray {
-            host.panel.interactingWithTray = false
-        }
-    }
-
-    func beginPreviewing() {
-        beginTrayInteraction()
-        interactionHost?.panel.previewing = true
-    }
-
-    func endPreviewing() {
-        for host in hosts.values where host.panel.previewing {
-            host.panel.previewing = false
-        }
-    }
-
-    var window: NSWindow? {
-        interactionHost?.panel
     }
 }

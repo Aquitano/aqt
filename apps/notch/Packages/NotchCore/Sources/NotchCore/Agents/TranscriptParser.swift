@@ -1,35 +1,17 @@
 import Foundation
 
-/// What one reverse pass over a Claude transcript tail tells us: whether the
-/// turn is still in progress (and doing what), the git branch, and the latest
-/// prompt/response for the expanded preview.
 package struct TranscriptState: Equatable, Sendable {
     package var branch: String?
-    /// Busy-vs-idle inferred from the transcript structure (a pending `tool_use`
-    /// or an unanswered prompt is busy; a text-only final turn is idle).
     package var busy: AgentStatus
     package var verb: String?
     package var prompt: String?
     package var response: String?
-    /// Timestamp of the newest entry, which is when the session actually last did
-    /// something. The file's mtime is not that: transcripts get touched by backup
-    /// and sync tools, which would keep a long-dead session looking fresh.
+    /// The newest entry, not the file's mtime: backup and sync tools touch transcripts.
     package var lastEntryAt: Date?
 }
 
-/// Parses Claude's `*.jsonl` transcripts into a `TranscriptState`. Operates on
-/// the raw tail bytes, never a path — so it's exercisable with fixtures and has
-/// no dependency on a live session on disk. The file I/O that produces those
-/// bytes lives in `SessionProbe`.
 package enum TranscriptParser {
-    /// One reverse pass over the transcript tail collecting branch, busy status,
-    /// the latest user prompt, and the latest assistant reply. Lines that aren't
-    /// valid JSON objects are skipped.
-    ///
-    /// The default is `.idle`: a tail with nothing to say about the turn is the
-    /// absence of evidence, not evidence of work. Defaulting to `.running` made
-    /// every freshly cleared chat — and anything the tail window couldn't reach —
-    /// show up as a busy session that never stopped.
+    /// Defaults to `.idle`: a tail that says nothing about the turn is not evidence of work.
     package static func parse(_ data: Data) -> TranscriptState {
         var branch: String?
         var status: AgentStatus = .idle
@@ -68,9 +50,7 @@ package enum TranscriptParser {
                         status = .running
                         verb = "Thinking"
                     } else {
-                        // A terminal assistant message (end_turn / max_tokens) ends the
-                        // turn: nothing left to run, so the session is idle until the
-                        // user speaks again.
+                        // end_turn or max_tokens: nothing left to run.
                         status = .idle
                         verb = nil
                     }
@@ -86,17 +66,12 @@ package enum TranscriptParser {
                 }
             case "user":
                 guard let message = obj["message"] as? [String: Any] else { break }
-                // A slash command echoes itself into the transcript as user entries,
-                // and `/clear` writes them into a brand-new one. They start no turn:
-                // counting them as a prompt made every fresh chat read as running,
-                // with "<command-name>/clear</command-name>" as its preview.
+                // A slash command echoes itself as user entries but starts no turn.
                 if isLocalCommand(message) {
                     break
                 }
                 if !foundStatus {
-                    // Esc writes a "[Request interrupted by user]" user entry and no
-                    // Stop hook ever fires, so without this the session lingers busy
-                    // until the next action or process death.
+                    // Esc fires no Stop hook, so the marker is the only end of the turn.
                     if isInterrupt(message) {
                         status = .idle
                         verb = nil
@@ -122,8 +97,6 @@ package enum TranscriptParser {
         )
     }
 
-    /// The synthetic user entry Claude writes when the user presses Esc mid-turn
-    /// ("[Request interrupted by user]" / "...for tool use]"). Ends the turn.
     private static func isInterrupt(_ message: [String: Any]) -> Bool {
         userText(message)?.hasPrefix("[Request interrupted by user") == true
     }
@@ -141,16 +114,12 @@ package enum TranscriptParser {
         return localCommandPrefixes.contains { text.hasPrefix($0) }
     }
 
-    /// A user transcript entry is a real prompt only when it's something the user
-    /// actually said: not tool output, not an interrupt marker, not a command echo.
     private static func userPrompt(_ message: [String: Any]) -> String? {
         guard !isInterrupt(message), !isLocalCommand(message) else { return nil }
         return userText(message)
     }
 
-    /// The plain text of a user entry — the bare string form, or its `text`
-    /// blocks joined. Nil for entries carrying a `tool_result`, which are tool
-    /// output rather than anything the user wrote.
+    /// Nil for a `tool_result`, which is tool output and not the user's text.
     private static func userText(_ message: [String: Any]) -> String? {
         if let string = message["content"] as? String {
             return string.isEmpty ? nil : string

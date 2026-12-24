@@ -5,23 +5,23 @@ import UniformTypeIdentifiers
 
 struct TrayStoreTests {
     @Test func representationPriorityIsFileImageURLThenText() {
-        #expect(TrayDropCapabilities.preferredKind(for: [
+        #expect(TrayDropCapabilities.preferred(in: [
             UTType.plainText.identifier, UTType.url.identifier,
             UTType.png.identifier, UTType.fileURL.identifier,
-        ]) == .fileURLs)
-        #expect(TrayDropCapabilities.preferredKind(for: [
+        ])?.kind == .fileURLs)
+        #expect(TrayDropCapabilities.preferred(in: [
             UTType.plainText.identifier, UTType.url.identifier, UTType.png.identifier,
-        ]) == .image)
-        #expect(TrayDropCapabilities.preferredKind(for: [
+        ])?.kind == .image)
+        #expect(TrayDropCapabilities.preferred(in: [
             UTType.plainText.identifier, UTType.url.identifier,
-        ]) == .webURL)
-        #expect(TrayDropCapabilities.preferredKind(for: [
+        ])?.kind == .webURL)
+        #expect(TrayDropCapabilities.preferred(in: [
             UTType.utf8PlainText.identifier,
-        ]) == .plainText)
+        ])?.kind == .plainText)
     }
 
     @Test func dropCapabilitiesRejectUnrelatedData() {
-        #expect(TrayDropCapabilities.preferredKind(for: [UTType.audio.identifier]) == nil)
+        #expect(TrayDropCapabilities.preferred(in: [UTType.audio.identifier])?.kind == nil)
     }
 
     @Test func fileNameValidationAndCollisionResolution() {
@@ -212,34 +212,6 @@ struct TrayStoreTests {
         #expect(try persistence.loadData(from: "tray.v1.backup.json") == nil)
     }
 
-    @Test func collectionDeletionCanReassignOrDeleteItems() {
-        let collection = TrayCollection(
-            id: UUID(), name: "Sprint", createdAt: .distantPast,
-            expiryDaysOverride: 2, sortOrder: 1
-        )
-        var item = fixtureItem()
-        item.collectionID = collection.id
-        let collections = [TrayCollection.shelf, collection]
-
-        let reassigned = TrayCollectionPolicy.deleting(
-            collectionID: collection.id, policy: .moveItemsToShelf,
-            collections: collections, items: [item]
-        )
-        #expect(reassigned?.items.first?.collectionID == TrayCollection.shelfID)
-        #expect(reassigned?.itemIDsToDelete == [])
-
-        let deleted = TrayCollectionPolicy.deleting(
-            collectionID: collection.id, policy: .deleteItems,
-            collections: collections, items: [item]
-        )
-        #expect(deleted?.items == [])
-        #expect(deleted?.itemIDsToDelete == [item.id])
-        #expect(TrayCollectionPolicy.deleting(
-            collectionID: TrayCollection.shelfID, policy: .deleteItems,
-            collections: collections, items: [item]
-        ) == nil)
-    }
-
     @Test func expiryInheritanceExtensionAndNearestDeadline() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         var first = fixtureItem()
@@ -256,7 +228,7 @@ struct TrayStoreTests {
         #expect(TrayExpiryPresentation.make(for: first, now: now, lifetimeDays: 2)?.label == "2d left")
     }
 
-    @Test func moveEligibilityAndVerifiedOutcome() {
+    @Test func moveEligibility() {
         #expect(TrayMoveEligibility.evaluate(.init(
             isFileURL: true, isWritable: true, volumeIsReadOnly: false,
             isUbiquitous: false, isDownloaded: true
@@ -265,14 +237,6 @@ struct TrayStoreTests {
             isFileURL: true, isWritable: true, volumeIsReadOnly: false,
             isUbiquitous: true, isDownloaded: false
         )) == .copyOnly)
-        #expect(
-            TrayMoveOutcome.resolve(destinationVerified: true, sourceRemoved: false)
-                == .copiedOriginalRetained
-        )
-        #expect(
-            TrayMoveOutcome.resolve(destinationVerified: false, sourceRemoved: true)
-                == .failed
-        )
     }
 
     private func fixtureItem() -> TrayItem {

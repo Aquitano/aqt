@@ -86,8 +86,6 @@ final class WindowService: @unchecked Sendable {
         }
     }
 
-    // MARK: - Queue-only helpers
-
     private static func onScreenWindows() -> [WindowInfo] {
         let info = signposter.withIntervalSignpost("Window enumeration") {
             CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)

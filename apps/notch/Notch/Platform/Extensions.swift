@@ -1,30 +1,21 @@
-import NotchCore
 import SwiftUI
 
 extension EnvironmentValues {
-    /// The physical notch size, injected by the window controller.
     @Entry var notchGeometry: CGSize = NotchMetrics.fallbackNotchSize
 
-    /// Per-display expanded width, injected from the same geometry snapshot as
-    /// the physical/virtual notch size.
     @Entry var notchExpandedWidth: CGFloat = NotchMetrics.expandedWidth
 
-    /// True for the one host allowed to start/stop shared capture work. Secondary
-    /// compact mirrors render shared samples but never own their lifecycle.
+    /// Only one host may start or stop shared capture; the others render its samples.
     @Entry var notchControlsSharedRendering: Bool = true
 
     /// Whether this host draws detached pill chrome instead of a top-edge notch.
     @Entry var notchUsesVirtualChrome: Bool = false
 
-    /// The hosting display's stable key, for per-display settings resolution.
-    /// Empty (the default) resolves to the global settings.
+    /// Empty resolves to the global settings.
     @Entry var notchDisplayKey: String = ""
 }
 
-// MARK: - Color helpers
-
 extension Color {
-    /// Parse "#RRGGBB" / "RRGGBB" (EventKit calendar colors come through as hex).
     init?(hex: String) {
         var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("#") {
@@ -41,11 +32,8 @@ extension Color {
     }
 }
 
-// MARK: - Time formatting
-
 extension TimeInterval {
-    /// "3:07" (or "1:03:07" past an hour) clock string; "0:00" for non-finite or
-    /// negative values. Without the hour component a 90-minute value read "90:00".
+    /// "3:07", or "1:03:07" past an hour; "0:00" for non-finite or negative values.
     var clockString: String {
         guard isFinite, self >= 0 else { return "0:00" }
         let total = Int(self.rounded())

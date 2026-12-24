@@ -18,10 +18,7 @@ package enum PersistenceError: Error, LocalizedError {
     }
 }
 
-/// JSON persistence rooted at ~/Library/Application Support/Notch. Reads and
-/// synchronous writes throw; the fire-and-forget `save` runs off-main so adding
-/// or removing tray items never stalls layout, and hands its failures to
-/// `onFailure` (Diagnostics in the app, nothing in tests).
+/// `save` runs off-main and hands its failures to `onFailure`.
 package final class Persistence: @unchecked Sendable {
     package let rootDirectory: URL
     private let encoder: JSONEncoder
@@ -46,15 +43,13 @@ package final class Persistence: @unchecked Sendable {
         decoder.dateDecodingStrategy = .iso8601
     }
 
-    /// Resolve (and create) a subdirectory under the root.
     package func directory(named name: String) -> URL {
         let url = rootDirectory.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
-    /// nil when the file does not exist; throws when it exists but is unreadable
-    /// or does not decode.
+    /// nil when the file does not exist.
     package func load<T: Decodable>(_ type: T.Type, from fileName: String) throws(PersistenceError) -> T? {
         guard let data = try loadData(from: fileName) else { return nil }
         return try decode(type, from: data, file: fileName)
@@ -79,7 +74,6 @@ package final class Persistence: @unchecked Sendable {
         }
     }
 
-    /// Encodes now, writes off-main, and reports a failed write to `onFailure`.
     package func save(_ value: some Encodable, to fileName: String) {
         let url = rootDirectory.appendingPathComponent(fileName)
         let data: Data
@@ -138,8 +132,7 @@ package final class Persistence: @unchecked Sendable {
         }
     }
 
-    /// Drain pending writes during orderly app termination so the last note or
-    /// tray mutation cannot be lost merely because disk I/O is asynchronous.
+    /// Called at termination so the last asynchronous write is not lost.
     package func flush() {
         writeQueue.sync {}
     }

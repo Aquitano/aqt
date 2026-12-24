@@ -1,7 +1,6 @@
 import Foundation
 
-/// Produces unsigned 8-bit, mono PCM WAV data. Notes use a tiny attack/release
-/// envelope to avoid speaker clicks while retaining a deliberately crunchy edge.
+/// The attack and release envelope avoids speaker clicks.
 package enum RetroSoundSynthesizer {
     private static let sampleRate = 22050
 

@@ -1,18 +1,8 @@
 import Foundation
 import NotchCore
 
-/// Turns the session bindings hooks gave us into the current picture: drops the
-/// ones whose process is gone, reads each survivor's own transcript, and fills
-/// in the terminal details the first time it sees a session.
-///
-/// Its predecessor enumerated every process on the machine, matched the `claude`
-/// ones to a working directory, and then guessed which of that directory's
-/// transcripts belonged to which process by file mtime. Every guess was a bug
-/// waiting to happen: a live process adopting a dead session's transcript, two
-/// agents in one directory swapping identities, a backup tool touching a file
-/// and making a week-old session look like the freshest one there. Hooks carry
-/// the session id, the pid and the transcript path, so none of that is needed —
-/// a session is exactly what a hook said it was, for as long as its process lives.
+/// Drops bindings whose process is gone, reads each survivor's transcript, and fills in terminal details the first
+/// time it sees a session.
 struct SessionProbe: Sendable {
     let lookup: ProcessLookup
 
@@ -21,8 +11,7 @@ struct SessionProbe: Sendable {
 
     struct Result: Sendable {
         let sessions: [ScannedSession]
-        /// The bindings as they now stand: dead ones dropped, terminal details
-        /// filled in on first sight. The caller adopts and persists these.
+        /// The caller adopts and persists these.
         let bindings: [AgentSessionBinding]
     }
 
@@ -38,9 +27,7 @@ struct SessionProbe: Sendable {
         return Result(sessions: sessions, bindings: live)
     }
 
-    /// Whether the bound process is still the one we bound to. Comparing start
-    /// times as well as the pid is what stops a recycled number from
-    /// resurrecting a session that ended hours ago.
+    /// Comparing start times stops a recycled pid from resurrecting an ended session.
     func isLive(_ binding: AgentSessionBinding) -> Bool {
         guard let startedAt = lookup.startDate(of: binding.pid) else { return false }
         return abs(startedAt.timeIntervalSince1970 - binding.startedAt) < 0.001
@@ -62,8 +49,6 @@ struct SessionProbe: Sendable {
             prompt: state.prompt, response: state.response, verb: state.verb
         )
     }
-
-    // MARK: - Terminal details (resolved once per session)
 
     private func resolveTerminal(_ binding: AgentSessionBinding) -> AgentSessionBinding {
         guard !binding.terminalResolved else { return binding }
@@ -132,8 +117,6 @@ struct SessionProbe: Sendable {
         case nil: nil
         }
     }
-
-    // MARK: - Transcript tail
 
     private static func readTail(_ url: URL, maxBytes: Int) -> Data? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }

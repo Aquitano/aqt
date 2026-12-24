@@ -1,32 +1,24 @@
 import NotchCore
 import SwiftUI
 
-/// Owns the active `MediaController`, publishes Now Playing state, and decodes
-/// artwork off-main. Selects the system-wide adapter when available, otherwise
-/// per-app scripting (Music / Spotify).
 @MainActor
 @Observable
 final class MediaManager {
     private(set) var track: NowPlayingTrack = .empty
     private(set) var artwork: NSImage?
-    private(set) var capabilities: MediaCapabilities = []
-    private(set) var isAvailable = false
 
-    /// Where the system-wide adapter ended up, for the Settings UI — the toggle
-    /// alone can't show that the adapter was requested but silently fell back.
+    /// Settings shows this because the toggle alone cannot tell that the adapter fell back.
     enum AdapterState: Equatable {
         case notRequested
         case starting
         case active
-        /// Artifacts found nowhere (bundle or Application Support): Settings
-        /// offers the guided install instead of a bare error.
+        /// The bundled artifacts were not found.
         case missing
         case unavailable(String)
     }
 
     private(set) var adapterState: AdapterState = .notRequested
 
-    /// Wall-clock of the last snapshot, so views can interpolate the seek bar.
     private(set) var lastUpdate = Date()
 
     private let activities: ActivityManager
@@ -34,7 +26,6 @@ final class MediaManager {
     private let settings: Settings
 
     private var controller: MediaControlling?
-    private var renderingActive = true
     private var settingsObserver: Task<Void, Never>?
 
     init(activities: ActivityManager, imageCache: ImageCache, settings: Settings) {
@@ -56,7 +47,6 @@ final class MediaManager {
         wire(controller)
         controller.start()
         self.controller = controller
-        self.capabilities = controller.capabilities
         Log.media.info("Media controller: \(String(describing: type(of: controller)))")
 
         if settings.media.systemWideAdapter {
@@ -85,7 +75,6 @@ final class MediaManager {
         controller?.stop()
         wire(adapter)
         controller = adapter
-        capabilities = adapter.capabilities
         adapter.start()
         // start() may synchronously report a launch failure and install the
         // scripting fallback. Do not overwrite that failure state with active.
@@ -102,8 +91,7 @@ final class MediaManager {
         }
     }
 
-    /// The adapter's perl bridge died; swap in per-app scripting so playback control
-    /// keeps working instead of freezing on the last track forever.
+    /// The adapter's perl process died; without this, playback control freezes on the last track.
     private func fallBackToScripting() {
         guard controller is AdapterMediaController else { return }
         controller?.stop()
@@ -111,7 +99,6 @@ final class MediaManager {
         wire(scripting)
         scripting.start()
         controller = scripting
-        capabilities = scripting.capabilities
         adapterState = .unavailable("The adapter stopped; using per-app control instead.")
         Log.media.notice("Media adapter stream died; fell back to scripting")
     }
@@ -120,24 +107,11 @@ final class MediaManager {
         controller?.send(command)
     }
 
-    func setRenderingActive(_ active: Bool) {
-        renderingActive = active
-    }
-
-    var canSeek: Bool {
-        capabilities.contains(.seek)
-    }
-
-    /// Interpolated playback position for the current instant.
     func position(asOf date: Date = Date()) -> TimeInterval {
         track.position(asOf: date, lastUpdate: lastUpdate)
     }
 
-    // MARK: - State updates
-
-    /// Media owns whether a now-playing activity exists. Publishing (rather than
-    /// a silent insert) surfaces the compact pill when playback starts while the
-    /// notch is hidden.
+    /// Publishing rather than inserting surfaces the pill when playback starts while the notch is hidden.
     private func syncNowPlayingActivity(active: Bool) {
         if active {
             guard !activities.contains(channel: .nowPlaying) else { return }
@@ -151,7 +125,6 @@ final class MediaManager {
         let identityChanged = newTrack.identity != track.identity
         track = newTrack
         lastUpdate = Date()
-        isAvailable = true
         syncNowPlayingActivity(active: settings.media.compactNowPlaying && !newTrack.isEmpty)
         if newTrack.isEmpty || identityChanged {
             artwork = nil

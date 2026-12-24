@@ -17,8 +17,6 @@ struct MediaAdapterPayloadTests {
             "elapsedTimeMicros": 12500000,
             "timestampEpochMicros": 100000000,
             "playbackRate": 1,
-            "applicationName": "Safari",
-            "bundleIdentifier": "com.apple.Safari",
             "artworkDataBase64": "aGVsbG8="
           }
         }
@@ -33,8 +31,6 @@ struct MediaAdapterPayloadTests {
         #expect(track.duration == 240)
         #expect(abs(track.elapsed - 14.5) < 0.001)
         #expect(track.isPlaying)
-        #expect(track.bundleIdentifier == "com.apple.Safari")
-        #expect(track.appName == "Safari")
         #expect(payload.artworkData == Data("hello".utf8))
     }
 

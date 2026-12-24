@@ -1,10 +1,5 @@
-import NotchCore
 import SwiftUI
 
-/// Auto-dismissing volume/brightness capsule that sits just below the notch:
-/// glyph, a quiet name, the level bar, and the percentage. Visibility and the
-/// open/close transition are owned by `HUDManager` and the root view; this is a
-/// pure readout, so it never drives its own animation loop.
 struct HUDOverlayView: View {
     let namespace: Namespace.ID
 
@@ -57,8 +52,6 @@ struct HUDOverlayView: View {
         .animation(.easeOut(duration: 0.15), value: clampedValue)
     }
 
-    /// Brightness reads warm (a sun-yellow bar); volume stays white. Muted dims
-    /// the bar rather than hiding it, so the level survives the state.
     private var barTint: Color {
         switch hud.kind {
         case .brightness: .yellow

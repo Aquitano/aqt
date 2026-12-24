@@ -3,9 +3,6 @@ import EventKit
 import NotchCore
 import SwiftUI
 
-/// Glass card listing the next few calendar events, or an access prompt when
-/// calendar permission hasn't been granted. Lives inside the expanded panel,
-/// so glass on the card is fine.
 struct CalendarWidgetView: View {
     @Environment(CalendarManager.self) private var calendar
 
@@ -37,8 +34,6 @@ struct CalendarWidgetView: View {
         Array(calendar.events.prefix(maxEvents))
     }
 
-    // MARK: - Access prompt
-
     private var accessPrompt: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("See your next events at a glance.")
@@ -58,8 +53,6 @@ struct CalendarWidgetView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
-
-    // MARK: - Event row
 
     private func row(for event: CalendarEvent) -> some View {
         HStack(spacing: 8) {
@@ -87,8 +80,6 @@ struct CalendarWidgetView: View {
         .padding(.vertical, 2)
         .opacity(event.isInProgress ? 1 : 0.85)
     }
-
-    // MARK: - Helpers
 
     private func color(for event: CalendarEvent) -> Color {
         Color(hex: event.calendarColorHex ?? "") ?? .accentColor

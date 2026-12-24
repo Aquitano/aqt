@@ -3,24 +3,13 @@ import ApplicationServices
 import CoreGraphics
 import NotchCore
 
-/// Event tap on NX_SYSDEFINED media keys, in one of two modes:
-///
-/// - **Listen-only** (Input Monitoring): never consumes events, so the system
-///   still changes volume/brightness and draws its own HUD; we just observe.
-/// - **Consuming** (Accessibility): the handler applies the change itself and
-///   returns true to swallow the key, which is what hides the native HUD. A key
-///   the handler can't honour (external-display brightness, an unwritable
-///   device) passes through untouched so the system takes over — otherwise the
-///   key would be eaten with nothing happening.
-///
-/// The run-loop source lives on the main run loop, so events are handled on the
-/// main thread and the handler's decision is synchronous.
+/// Listen-only needs Input Monitoring, consuming needs Accessibility. A key the handler cannot honour passes
+/// through untouched, or it would be eaten with nothing happening.
+/// The run-loop source lives on the main run loop, so the handler's decision is synchronous.
 final class SystemDefinedTap: @unchecked Sendable {
     enum MediaKey { case volumeUp, volumeDown, mute, brightnessUp, brightnessDown }
 
-    /// Called on the main thread for every media key-down, auto-repeats
-    /// included. `fine` mirrors the system's Shift+Option quarter-step chord.
-    /// Return true to swallow the event (honoured in consuming mode only).
+    /// `fine` is the system's Shift+Option quarter step. Return true to swallow the event, in consuming mode only.
     var onMediaKey: ((MediaKey, _ fine: Bool) -> Bool)?
     var onFailure: (() -> Void)?
 
@@ -109,7 +98,6 @@ final class SystemDefinedTap: @unchecked Sendable {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
-    /// Returns true when the event must be swallowed.
     private func handle(_ cgEvent: CGEvent) -> Bool {
         guard let event = NSEvent(cgEvent: cgEvent), event.subtype.rawValue == 8 else { return false }
         let data1 = event.data1

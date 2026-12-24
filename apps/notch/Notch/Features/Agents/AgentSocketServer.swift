@@ -2,15 +2,9 @@ import Darwin
 import Foundation
 import NotchCore
 
-/// Listens on `~/.notch/agents.sock` for line-delimited `HookEnvelope` JSON from
-/// the hook/notify clients. Almost all traffic is fire-and-forget: the client
-/// connects, writes one line, and closes. The one exception is a blocking
-/// `PermissionRequest` hook, which keeps its connection open until `respond` is
-/// called with the user's decision (or the pending window lapses).
-///
-/// All socket I/O runs on a private queue; decoded envelopes are handed to the
-/// handler, which hops to the main actor. Push-based via `DispatchSource` — no
-/// polling. Technique reference: devmegablaster/Notch-Pilot (MIT).
+/// Listens on `~/.notch/agents.sock` for one JSON line per connection. A `PermissionRequest` connection stays open
+/// until `respond` is called or its window lapses.
+/// Technique reference: devmegablaster/Notch-Pilot (MIT).
 final class AgentSocketServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.aquitano.notch.agentsocket")
     /// Bound client concurrency so malformed local peers cannot consume the entire
@@ -27,20 +21,15 @@ final class AgentSocketServer: @unchecked Sendable {
     private var acceptSource: DispatchSourceRead?
     /// Invalidates reads/timeouts queued by an earlier stop/start cycle.
     private var generation = 0
-    /// True only after this server successfully bound the filesystem node. A
-    /// second app instance that detects an existing live listener must never
-    /// unlink that listener's socket when it later tears down.
+    /// A second app instance that finds a live listener must never unlink that listener's socket.
     private var ownsSocket = false
     private var handler: (@Sendable (HookEnvelope, pid_t) -> Void)?
     private var permissionTimeoutHandler: (@Sendable (String) -> Void)?
-    /// Open connections of blocked PermissionRequest hooks, by request id
-    /// (guarded by `queue`). Closed unanswered after `pendingWindow` — the hook
-    /// client treats that as "ask" and Claude falls back to its terminal prompt.
+    /// Open connections of blocked PermissionRequest hooks, by request id. Guarded by `queue`.
     private var pendingReplies: [String: Int32] = [:]
     private static let pendingWindow: TimeInterval = 130
 
-    /// Bind, listen, and start accepting. `onEnvelope` is invoked on the I/O
-    /// queue (its closure is responsible for hopping to the main actor).
+    /// `onEnvelope` runs on the I/O queue.
     func start(
         onEnvelope: @escaping @Sendable (HookEnvelope, pid_t) -> Void,
         onPermissionTimeout: @escaping @Sendable (String) -> Void = { _ in }
@@ -51,8 +40,6 @@ final class AgentSocketServer: @unchecked Sendable {
     func stop() {
         queue.async { [weak self] in self?.teardown() }
     }
-
-    // MARK: - Setup
 
     private func bind(
         _ onEnvelope: @escaping @Sendable (HookEnvelope, pid_t) -> Void,
@@ -85,27 +72,10 @@ final class AgentSocketServer: @unchecked Sendable {
             return
         }
 
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = path.utf8CString
-        guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
+        guard let bound = AgentSocket.withAddress(path, { Darwin.bind(fd, $0, $1) }) else {
             Log.agents.error("agent socket: path too long")
             close(fd)
             return
-        }
-        withUnsafeMutablePointer(to: &addr.sun_path) { dst in
-            dst.withMemoryRebound(to: CChar.self, capacity: pathBytes.count) { dstC in
-                pathBytes.withUnsafeBufferPointer { src in
-                    dstC.update(from: src.baseAddress!, count: pathBytes.count)
-                }
-            }
-        }
-
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, len)
-            }
         }
         guard bound == 0 else {
             Log.agents.error("agent socket: bind() failed errno=\(errno)")
@@ -161,11 +131,7 @@ final class AgentSocketServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - Permission replies
-
-    /// Answer a blocked PermissionRequest hook. `decision` is "allow" / "deny" /
-    /// "ask". Completion (on main) reports whether the reply was delivered —
-    /// false when the hook already timed out and Claude is showing its own prompt.
+    /// `completion` runs on main and is false when the hook already timed out.
     func respond(requestId: String, decision: String, completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
         queue.async { [weak self] in
             guard let self, let fd = self.pendingReplies.removeValue(forKey: requestId) else {
@@ -202,8 +168,6 @@ final class AgentSocketServer: @unchecked Sendable {
             }
         }
     }
-
-    // MARK: - Accept / read
 
     private func acceptConnections() {
         while true {
@@ -244,7 +208,6 @@ final class AgentSocketServer: @unchecked Sendable {
             guard let envelope = try? JSONDecoder().decode(HookEnvelope.self, from: Data(line)) else {
                 continue
             }
-            // A blocking permission hook stays connected awaiting the decision.
             if envelope.agent == AgentKind.claudeCode.rawValue,
                envelope.hook == "PermissionRequest", let requestId = envelope.requestId
             {
@@ -299,21 +262,7 @@ final class AgentSocketServer: @unchecked Sendable {
         guard fd >= 0 else { return false }
         defer { close(fd) }
 
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = path.utf8CString
-        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { return false }
-        withUnsafeMutablePointer(to: &address.sun_path) { destination in
-            destination.withMemoryRebound(to: CChar.self, capacity: bytes.count) { chars in
-                bytes.withUnsafeBufferPointer { chars.update(from: $0.baseAddress!, count: bytes.count) }
-            }
-        }
-        let length = socklen_t(MemoryLayout<sockaddr_un>.size)
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, length) == 0
-            }
-        }
+        return AgentSocket.withAddress(path) { connect(fd, $0, $1) } == 0
     }
 
     private func peerPID(of fd: Int32) -> pid_t {

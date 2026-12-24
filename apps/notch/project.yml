@@ -107,10 +107,8 @@ targets:
           DEVELOPMENT_TEAM: KRZZXX9G3M
           CODE_SIGN_IDENTITY: "Apple Development"
 
-  # Logic tests for the agent-watch pure modules. Host-less: the modules under
-  # test are Foundation-only and compiled straight into the bundle (same pattern
-  # as notch-hook reusing AgentModels), so the suite runs without launching the
-  # app — no AppKit, no TCC prompts.
+  # Host-less, so the suite runs without launching the app or raising TCC prompts.
+  # NotchCore covers everything else; these four files need SwiftUI.
   NotchTests:
     type: bundle.unit-test
     platform: macOS

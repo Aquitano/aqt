@@ -2,13 +2,7 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// The compact pill content hugging the bezel: a leading slot, the physical
-/// notch gap, and a trailing slot. The host already draws the black blob, so
-/// this view stays white-on-clear and never adds glass.
-///
-/// Idle is cheap on purpose. The audio meter is fed by real capture samples only
-/// while this compact media surface is visible and playing; everything else is
-/// data-driven and one-shot. No render loop and no `repeatForever`.
+/// No render loop and no `repeatForever`: the meter is fed by capture samples, and everything else is one-shot.
 struct CompactView: View {
     let namespace: Namespace.ID
 
@@ -28,9 +22,7 @@ struct CompactView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// One-shot attention pop on a new event. Applied to each slot's content (not
-    /// the full-width pill) so the icon/label scale about their own centers and
-    /// stay put — scaling the whole pill pushed the leading icon under the corner.
+    /// Applied to each slot, not the pill: scaling the whole pill pushed the leading icon under the corner.
     private func popping(_ view: some View) -> some View {
         view.phaseAnimator([0, 1, 2], trigger: activities.lastEventID) { content, phase in
             content.scaleEffect(popScale(phase))
@@ -70,14 +62,8 @@ struct CompactView: View {
         }
     }
 
-    // MARK: - Layout
-
-    /// Two equal slots flanking the fixed center gap. The slots fill the blob
-    /// (their width comes from the host frame, not a self-measured ideal) so the
-    /// content tracks the blob as its width animates — it can never overflow the
-    /// growing blob and clip against the rounded corners mid-transition. The
-    /// horizontal padding tracks the blob's shoulder so the leading icon keeps a
-    /// constant gap from the *visible* edge at every width, not just at rest.
+    /// The slots take their width from the host frame, so the content tracks the blob as it animates and never clips
+    /// against the corners.
     private func pill(
         leading: some View,
         trailing: some View
@@ -95,8 +81,6 @@ struct CompactView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
     }
-
-    // MARK: - Media slots
 
     private var showCompactMedia: Bool {
         settings.media.compactNowPlaying && !media.track.isEmpty
@@ -150,11 +134,6 @@ struct CompactView: View {
         .accessibilityLabel("Album art")
     }
 
-    // MARK: - Agent slots
-
-    /// One retro spinner for the aggregate state (regardless of session count)
-    /// + the aggregate status ("Running"). Ease the tint between states so a
-    /// status shift reads as a transition, not a hard cut.
     private func agentLeading(status: AgentStatus) -> some View {
         HStack(spacing: NotchLayout.agentStatusGap) {
             PixelWorkingIndicator(active: status.isBusy, tint: agentPixelTint(status))
@@ -167,8 +146,7 @@ struct CompactView: View {
         }
     }
 
-    /// Bold count + a quiet monospaced unit, mirroring the reserved width in
-    /// `NotchLayout.compactAgentSlotWidth`.
+    /// Mirrors the width reserved in `NotchLayout.compactAgentSlotWidth`.
     private func agentTrailing(count: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: NotchLayout.agentCountGap) {
             Text("\(count)")
@@ -184,14 +162,10 @@ struct CompactView: View {
 
     private func agentPixelTint(_ status: AgentStatus) -> Color {
         switch status {
-        // Attention/finished share the canonical palette; busy sessions render
-        // in the spinner's retro working green.
         case .needsAttention, .finished: ActivityPresenter.agentTint(status)
         default: ActivityPresenter.agentWorkingTint
         }
     }
-
-    // MARK: - Activity slots
 
     private func activityIcon(_ activity: Activity) -> some View {
         PixelIcon(
@@ -203,10 +177,7 @@ struct CompactView: View {
 
     @ViewBuilder
     private func activityLabel(_ activity: Activity) -> some View {
-        // A running timer ticks once a second via a scoped TimelineView — it only
-        // mounts while the compact pill is on-screen (collapsed/occluded panels
-        // are ordered out), so idle stays a zero render loop. A paused timer is a
-        // static value, so it skips the TimelineView entirely.
+        // The pill is ordered out when hidden, so the TimelineView only ticks on screen.
         if case let .timer(_, endsAt, pausedRemaining) = activity.kind {
             if let pausedRemaining {
                 Text(pausedRemaining.clockString)
@@ -224,9 +195,6 @@ struct CompactView: View {
             }
         } else {
             let label = ActivityPresenter.compactLabel(for: activity.kind)
-            // The agent pill holds one width across states, so a status change
-            // (tool -> running) can cross-fade the label in place instead of
-            // hard-cutting. Keyed on the string, so it only animates on a change.
             Text(label)
                 .font(.system(size: NotchLayout.compactLabelFontSize, weight: .medium))
                 .lineLimit(1)
@@ -242,9 +210,7 @@ struct CompactView: View {
     }
 }
 
-/// Keeps high-frequency audio-level observation at the smallest possible leaf.
-/// Capture ownership still follows the primary display, but a 30 fps meter no
-/// longer invalidates and rebuilds the full compact media layout.
+/// A separate leaf so 30 fps level updates do not rebuild the compact layout.
 private struct CompactAudioVisualizer: View {
     @Environment(AudioVisualizerManager.self) private var visualizer
 
@@ -274,9 +240,7 @@ private struct CompactAudioVisualizer: View {
     }
 }
 
-/// Three real frequency bands (bass, mids, treble), quantized to whole-point
-/// heights to preserve the retro pixel edge. The analyzer already applies a fast
-/// attack and gentle release, so adding another animation here would only add lag.
+/// The analyzer already applies attack and release; animating here would only add lag.
 private struct LiveAudioVisualizer: View {
     let levels: AudioLevels
 

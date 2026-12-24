@@ -1,11 +1,6 @@
 import NotchCore
 import SwiftUI
 
-/// The Agents tab: live sessions (tap to jump to the terminal) plus Claude usage
-/// limits. Sessions quiet for a while collapse to one-line rows under an "idle"
-/// rule, and the scroll edges fade so overflow reads as scrollable instead of
-/// clipped. Per-agent enable/install lives in the Settings window, so this view
-/// stays focused on what's actually running.
 struct AgentsView: View {
     @Environment(AgentManager.self) private var agents
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -95,8 +90,6 @@ struct AgentsView: View {
         }
     }
 
-    /// Soft fades where content continues past the visible edge — the standard
-    /// "there's more, scroll" affordance without a scrollbar.
     private var edgeFadeMask: some View {
         VStack(spacing: 0) {
             LinearGradient(
@@ -185,12 +178,8 @@ struct AgentsView: View {
         var collapsed: [AgentSession] = []
     }
 
-    /// The session forest flattened depth-first, so a sub-agent that spawns its own
-    /// sub-session (a grandchild, which OpenCode supports) still renders — indented
-    /// by depth — instead of vanishing between the top-level and direct-child passes.
-    /// A root whose whole subtree has been quiet past the idle threshold moves to
-    /// `collapsed` (one-line rows after the active cards); its stale sub-agent rows
-    /// are folded into it.
+    /// Flattened depth first, so a grandchild session still renders. A root whose whole subtree is quiet moves to
+    /// `collapsed` together with its children.
     private var sessionRows: Rows {
         let sessions = agents.sessions
         let ids = Set(sessions.map(\.id))
@@ -238,8 +227,6 @@ struct AgentsView: View {
         }
         return rows
     }
-
-    // MARK: - Usage limits
 
     private func usagePanel(_ usage: AgentUsage) -> some View {
         VStack(spacing: 9) {

@@ -1,10 +1,6 @@
 import NotchCore
 import SwiftUI
 
-/// Wall-clock tile, optionally with a second time zone. The scoped
-/// `TimelineView(.everyMinute)` only ticks while the expanded surface is
-/// rendered (hidden panels are ordered out), so idle costs nothing — the same
-/// pattern as the timer pill.
 struct ClockWidgetView: View {
     @Environment(Settings.self) private var settings
 

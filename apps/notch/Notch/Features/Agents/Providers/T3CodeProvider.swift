@@ -1,20 +1,13 @@
 import Foundation
 import NotchCore
 
-/// Watches T3 Code servers (Theo's agent harness) as a read-only client. In
-/// t3's model every server is its own "execution environment" — the desktop
-/// app's local backend and a remote box are separate servers with separate
-/// pairings — so this provider aggregates one `T3EnvironmentWatcher` per
-/// paired environment and merges their sessions. Pair each server once with a
-/// `t3 pair` link; there is nothing to install. All wire decoding lives in
-/// `T3Wire`; the watcher owns auth, the socket, and the reconnect loop.
+/// Every t3 server is its own environment with its own pairing, so there is one `T3EnvironmentWatcher` per pairing.
 @MainActor
 final class T3CodeProvider: AgentProviding {
     let kind: AgentKind = .t3code
     var onSessions: (([AgentSession]) -> Void)?
     var onEvent: ((AgentEvent) -> Void)?
-    /// Protocol-drift report for the Settings footer: a message when decoding
-    /// any environment's stream starts failing, nil once all decode cleanly.
+    /// A message while an environment's stream fails to decode, nil once all are clean.
     var onDrift: ((String?) -> Void)?
 
     private let settings: Settings
@@ -34,8 +27,6 @@ final class T3CodeProvider: AgentProviding {
         settings.agents.t3Environments
     }
 
-    // MARK: - Lifecycle
-
     func start() {
         guard isEnabled else { return }
         syncWatchers()
@@ -49,8 +40,7 @@ final class T3CodeProvider: AgentProviding {
         onSessions?([])
     }
 
-    /// Enabling requires at least one pairing (`pair(link:)` is the real
-    /// opt-in and flips the setting itself); this path only covers re-enabling.
+    /// `pair(link:)` is the real opt-in; this only re-enables.
     func enable() throws {
         guard !environments.isEmpty else { throw T3PairingError.notPaired }
         settings.agents.t3Enabled = true
@@ -72,12 +62,7 @@ final class T3CodeProvider: AgentProviding {
     /// t3 speaks its own WebSocket, not the hook socket.
     func ingest(_: HookEnvelope, pid _: pid_t) {}
 
-    // MARK: - Pairing
-
-    /// Trade a pairing link for a read-only bearer token and start watching
-    /// that server. The link must be the full URL (it carries the server
-    /// address); the token goes to the Keychain, never UserDefaults. Pairing a
-    /// server that's already known replaces its token in place.
+    /// The token goes to the Keychain. Pairing a known server replaces its token in place.
     func pair(link: String) async throws {
         guard let parsed = T3Wire.pairingLink(link) else { throw T3PairingError.invalidLink }
         guard let base = parsed.baseURL else { throw T3PairingError.missingBaseURL }
@@ -106,7 +91,6 @@ final class T3CodeProvider: AgentProviding {
         syncWatchers()
     }
 
-    /// Forget one server: stop watching, drop its token, remove the record.
     func removeEnvironment(id: String) {
         watchers[id]?.stop()
         watchers[id] = nil
@@ -122,8 +106,6 @@ final class T3CodeProvider: AgentProviding {
         publish()
         publishDrift()
     }
-
-    // MARK: - Watcher fan-out
 
     private func syncWatchers() {
         guard isEnabled else { return }
@@ -151,8 +133,6 @@ final class T3CodeProvider: AgentProviding {
     private func publishDrift() {
         onDrift?(driftByEnvironment.values.first)
     }
-
-    // MARK: - HTTP (pairing-time)
 
     private func fetchDescriptor(base: URL) async throws -> (id: String, label: String?) {
         var request = URLRequest(url: base.appendingPathComponent(".well-known/t3/environment"))
@@ -186,10 +166,6 @@ final class T3CodeProvider: AgentProviding {
     }
 }
 
-/// One paired t3 server's live subscription: ticket auth, the ws stream, the
-/// HTTP polling fallback, reconnect with backoff, and per-server drift/version
-/// state. Emits its own started/finished/needs-you events by diffing what it
-/// publishes; `T3CodeProvider` merely merges across watchers.
 @MainActor
 private final class T3EnvironmentWatcher {
     var onSessions: (([AgentSession]) -> Void)?
@@ -242,8 +218,6 @@ private final class T3EnvironmentWatcher {
             return (base, token)
         }
     }
-
-    // MARK: - Connection loop
 
     private func runLoop() async {
         var backoff: TimeInterval = 3
@@ -353,15 +327,10 @@ private final class T3EnvironmentWatcher {
         return sawChunk
     }
 
-    // MARK: - HTTP polling fallback
-
     private static let pollInterval: TimeInterval = 10
     private static let pollWindow: TimeInterval = 300
 
-    /// Degraded mode when the ws stream is unusable but the server is up: poll
-    /// `GET /api/orchestration/shell` (the same snapshot shape, no Effect-RPC
-    /// framing) so tracking and notifications keep working with ~10s latency.
-    /// Runs for one window, then returns so the loop can retry the ws stream.
+    /// Polls `GET /api/orchestration/shell` for one window, then returns so the loop can retry the stream.
     private func runPollFallback() async {
         Log.agents
             .notice(
@@ -383,7 +352,11 @@ private final class T3EnvironmentWatcher {
         // start the first poll seeds silently, mirroring the ws snapshot rule.
         var live = !published.isEmpty
         while !Task.isCancelled, Date() < deadline {
-            let decoded = try await T3Wire.shellSnapshotResponse(fetchShellSnapshot(base: base, token: token))
+            let decoded = try await T3Wire.shellSnapshotResponse(fetchAuthorized(
+                "api/orchestration/shell",
+                base: base,
+                token: token
+            ))
             if decoded.drift {
                 reportDrift()
             }
@@ -399,8 +372,11 @@ private final class T3EnvironmentWatcher {
         }
     }
 
-    private func fetchShellSnapshot(base: URL, token: String) async throws -> Data {
-        var request = URLRequest(url: base.appendingPathComponent("api/orchestration/shell"))
+    private func fetchAuthorized(
+        _ path: String, method: String = "GET", base: URL, token: String
+    ) async throws -> Data {
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -412,12 +388,7 @@ private final class T3EnvironmentWatcher {
         return data
     }
 
-    // MARK: - Version gate + drift
-
-    /// Best-effort version gate: read the unauthenticated environment
-    /// descriptor, log the server version, and warn once per version when it's
-    /// newer than the last one this decoder was verified against. Never blocks
-    /// the connection — drift detection is the actual tripwire.
+    /// Best effort; drift detection is the real tripwire. Warns once per version.
     private func checkServerVersion(base: URL) async {
         var request = URLRequest(url: base.appendingPathComponent(".well-known/t3/environment"))
         request.timeoutInterval = 5
@@ -456,20 +427,9 @@ private final class T3EnvironmentWatcher {
         onDrift?(nil)
     }
 
-    // MARK: - Plumbing
-
     private func fetchWebSocketTicket(base: URL, token: String) async throws -> String {
-        var request = URLRequest(url: base.appendingPathComponent("api/auth/websocket-ticket"))
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 10
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw T3PairingError.tokenRejected
-        }
-        guard http.statusCode == 200,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data = try await fetchAuthorized("api/auth/websocket-ticket", method: "POST", base: base, token: token)
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ticket = object["ticket"] as? String
         else {
             throw URLError(.badServerResponse)

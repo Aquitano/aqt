@@ -1,24 +1,14 @@
 import Foundation
 
-/// Merges a process/transcript scan and the per-session hook state into the
-/// published session set, resolves each status (via `StatusReducer`), and derives
-/// the notify-worthy transitions — all as a pure function.
-///
-/// This is the second-trickiest behaviour in the feature after the status
-/// decision: the grace-window purge of hook-only sessions, the carry-forward of
-/// detail the current cycle didn't re-observe, and the "fire each distinct
-/// permission prompt exactly once" dedup. Keeping it pure lets those rules be
-/// table-tested; the provider is left with only the side effects (publish,
-/// emit, purge its dictionaries).
+/// Merges the transcript scan and the hook state into the published sessions, and derives the events worth a
+/// notification.
 package enum SessionReconciler {
     package struct Inputs {
         package var scan: [ScannedSession] = []
         package var hookState: [String: HookSnapshot] = [:]
         package var hookCwd: [String: String] = [:]
         package var endedSessionIDs: Set<String> = []
-        /// The previously-published set, for carry-forward and transition detection.
         package var previous: [String: AgentSession] = [:]
-        /// Last attention-hook time surfaced per session (drives the prompt dedup).
         package var emittedAttentionAt: [String: Date] = [:]
         package var now: Date
         package var graceWindow: TimeInterval = 30
@@ -47,8 +37,7 @@ package enum SessionReconciler {
     package struct Output {
         package let sessions: [String: AgentSession]
         package let events: [AgentEvent]
-        /// Hook-only sessions that aged out past the grace window — the caller
-        /// drops their hook/cwd bookkeeping.
+        /// The caller drops their hook and cwd bookkeeping.
         package let expiredHookIDs: [String]
         /// The updated dedup map; replaces the caller's `emittedAttentionAt`.
         package let emittedAttentionAt: [String: Date]
@@ -72,11 +61,8 @@ package enum SessionReconciler {
             )
         }
 
-        // Hook-known sessions not yet seen by the scan. Keep one only briefly:
-        // a real session shows up in the scan within a reconcile or two, so a
-        // hook with no matching live process past the grace window is a crashed
-        // session that never sent SessionEnd — expire it instead of resurrecting
-        // a phantom (e.g. a stuck "needs you") on every rebuild.
+        // A real session shows up in the scan within a reconcile or two, so a hook without a live process past the
+        // grace window is a crash that never sent SessionEnd.
         for sid in input.hookState.keys where sessions[sid] == nil {
             if input.endedSessionIDs.contains(sid) {
                 continue
@@ -84,9 +70,7 @@ package enum SessionReconciler {
             guard let hook = input.hookState[sid] else { continue }
             let withinGrace = input.now.timeIntervalSince(hook.time) <= input.graceWindow
             guard let cwd = input.hookCwd[sid] else {
-                // No cwd to build a session from. Left as-is it would be a permanent
-                // hookState entry (skipped by both the surface and expiry branches),
-                // so expire it once past the grace window.
+                // Without a cwd it can never be shown, so expire it here.
                 if !withinGrace {
                     expiredHookIDs.append(sid)
                     emittedAttentionAt[sid] = nil
@@ -114,9 +98,7 @@ package enum SessionReconciler {
             session.status = resolved.status
             session.activityVerb = resolved.status.isBusy ? resolved.verb : nil
             session.detail = input.hookState[sid]?.message ?? session.detail
-            // Only while the latest hook is the blocked PermissionRequest; any newer
-            // hook means the request was answered (or timed out into the terminal
-            // prompt), so the row's Approve/Deny must disappear.
+            // Any newer hook means the request was answered or timed out, so Approve/Deny must disappear.
             if let hook = input.hookState[sid], hook.name == "PermissionRequest" {
                 session.permissionRequestId = hook.requestId
             }
@@ -146,9 +128,7 @@ package enum SessionReconciler {
         )
     }
 
-    /// Hooks that announce a *new* reason to look at a session, so each one earns
-    /// its own notification. `PermissionTimedOut` is deliberately absent: it
-    /// follows a prompt we already announced.
+    /// `PermissionTimedOut` is absent on purpose: it follows a prompt we already announced.
     private static let attentionHooks: Set<String> = ["Notification", "PermissionRequest", "StopFailure"]
 
     private static func deriveEvents(
@@ -159,9 +139,7 @@ package enum SessionReconciler {
     ) -> [AgentEvent] {
         var events: [AgentEvent] = []
         for (sid, session) in sessions {
-            // A fresh permission prompt surfaces even when the status was already
-            // needsAttention (two prompts in a row share the status). Keyed on the
-            // attention hook's time so each distinct prompt fires exactly once.
+            // Keyed on the hook's time, so two prompts in a row each fire once.
             if session.status == .needsAttention,
                let attentionTime = hookState[sid].flatMap({
                    attentionHooks.contains($0.name) ? $0.time : nil
@@ -194,7 +172,6 @@ package enum SessionReconciler {
         return events
     }
 
-    /// Project a scanned session onto just the facts the status reducer needs.
     private static func scanInput(_ scanned: ScannedSession) -> StatusReducer.Scan {
         StatusReducer.Scan(lastActivity: scanned.lastActivity, busy: scanned.busyStatus, verb: scanned.verb)
     }
