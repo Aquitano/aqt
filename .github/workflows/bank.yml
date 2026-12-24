@@ -23,6 +23,9 @@ on:
         ".github/actions/go-cache/**",
         ".github/workflows/bank.yml",
       ]
+  # GitHub drops a cache nobody used for a week, and this app can go longer without a pull request.
+  schedule:
+    - cron: "41 4 * * 1,4"
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,6 +48,7 @@ jobs:
           POSTGRES_DB: bank
         ports: ["5433:5432"]
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U bank -d bank"
           --health-interval 5s
           --health-timeout 5s
@@ -90,7 +94,7 @@ jobs:
 
   # Windows minutes bill at 2x, so this job waits for main or a manual run.
   windows:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     defaults:
       run:

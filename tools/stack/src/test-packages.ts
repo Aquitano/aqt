@@ -1,5 +1,6 @@
 // Runs the `test` script of every workspace package, or with TEST_SINCE set to a Git revision, only
-// of the packages that changes since then reach. An argument limits both to one directory.
+// of the packages that changes since then reach. Arguments limit both to a directory, and one that
+// starts with ! leaves a directory out.
 //
 // `bun test --changed` is no substitute: it does not follow imports into other workspace packages.
 import { dirname, resolve } from "node:path";
@@ -61,10 +62,14 @@ const since = process.env["TEST_SINCE"];
 const changed = since ? await changedFiles(since) : undefined;
 if (since && !changed) console.warn(`Cannot compare with ${since}, so every test runs.`);
 
-const [scope = "."] = process.argv.slice(2);
+const scopes = process.argv.slice(2);
+const excluded = scopes.filter((scope) => scope.startsWith("!")).map((scope) => scope.slice(1));
+const included = scopes.filter((scope) => !scope.startsWith("!"));
+const covers = (dirs: readonly string[], path: string) =>
+  dirs.some((dir) => `${path}/`.startsWith(`${dir}/`));
 const selected = (
   changed ? affectedPackages(packages, changed) : packages.filter(({ hasTests }) => hasTests)
-).filter(({ dir }) => scope === "." || `${dir}/`.startsWith(`${scope}/`));
+).filter(({ dir }) => (included.length === 0 || covers(included, dir)) && !covers(excluded, dir));
 
 if (selected.length === 0) {
   console.log(`No tests are affected by the changes since ${since}.`);
@@ -72,6 +77,9 @@ if (selected.length === 0) {
   const names = selected.map(({ name }) => name);
   console.log(`Testing ${names.join(", ")}`);
   const filters = names.flatMap((name) => ["--filter", name]);
-  const { exitCode } = await $`bun run ${filters} test`.cwd(WORKSPACE_ROOT).nothrow();
+  // One at a time: tests with a time limit fail when the suites compete for the CPU.
+  const { exitCode } = await $`bun run --sequential --no-exit-on-error ${filters} test`
+    .cwd(WORKSPACE_ROOT)
+    .nothrow();
   process.exitCode = exitCode;
 }

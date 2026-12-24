@@ -23,6 +23,9 @@ on:
         ".github/actions/go-cache/**",
         ".github/workflows/tracker.yml",
       ]
+  # GitHub drops a cache nobody used for a week, and this app can go longer without a pull request.
+  schedule:
+    - cron: "41 4 * * 1,4"
 permissions:
   contents: read
 concurrency:
@@ -44,6 +47,7 @@ jobs:
           POSTGRES_DB: tracker
         ports: ["5435:5432"]
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U tracker -d tracker"
           --health-interval 5s
           --health-timeout 5s

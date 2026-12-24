@@ -30,7 +30,10 @@ run = "mise run test:suites"
 
 [tasks."test:suites"]
 hide = true
-depends = ["test:packages", "bank:go:test", "tracker:go:test", "shared:go:test"]
+run = [
+  { task = "test:packages" },
+  { tasks = ["bank:go:test", "tracker:go:test", "shared:go:test"] },
+]
 
 [tasks."test:packages"]
 hide = true

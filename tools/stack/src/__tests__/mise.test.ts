@@ -12,7 +12,7 @@ const taskConfig = type({
   task_config: { includes: "string[]" },
   tasks: "Record<string, unknown>",
 });
-const taskStep = type("string").or({ task: "string" });
+const taskStep = type("string").or({ task: "string" }).or({ tasks: "string[]" });
 const taskDefinition = type({
   "depends?": "string[]",
   "wait_for?": "string[]",
