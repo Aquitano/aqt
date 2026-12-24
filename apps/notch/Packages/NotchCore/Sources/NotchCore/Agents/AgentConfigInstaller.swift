@@ -96,12 +96,8 @@ package struct AgentConfigInstaller {
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
+        "PermissionRequest",
     ]
-    /// Blocks on the user's decision, so it gets a longer timeout.
-    private static let claudePermissionEvent = "PermissionRequest"
-    private static var claudeAllHookEvents: [String] {
-        claudeHookEvents + [claudePermissionEvent]
-    }
 
     private static let codexHookEvents = [
         "PermissionRequest",
@@ -161,7 +157,7 @@ package struct AgentConfigInstaller {
     package func claudeBridgeInstalled() -> Bool {
         hasCommand(
             at: claudeSettingsURL,
-            events: Self.claudeAllHookEvents,
+            events: Self.claudeHookEvents,
             matching: { $0.contains("notch-agent-hook") }
         )
     }
@@ -180,17 +176,10 @@ package struct AgentConfigInstaller {
             command: launcherCommand(source: nil),
             timeout: 5
         )
-        // Outlasts the client's own 120s wait.
-        try installHooks(
-            at: claudeSettingsURL,
-            events: [Self.claudePermissionEvent],
-            command: launcherCommand(source: nil),
-            timeout: 150
-        )
     }
 
     package func removeClaudeHooks() throws {
-        try removeHooks(at: claudeSettingsURL, events: Self.claudeAllHookEvents)
+        try removeHooks(at: claudeSettingsURL, events: Self.claudeHookEvents)
     }
 
     package func installCodexHooks() throws {

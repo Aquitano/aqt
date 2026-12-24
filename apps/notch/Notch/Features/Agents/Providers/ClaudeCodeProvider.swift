@@ -166,8 +166,7 @@ final class ClaudeCodeProvider: AgentProviding {
             endedSessionIDs.remove(sid)
             hookState[sid] = HookSnapshot(
                 name: envelope.hook, time: Date(), message: envelope.message,
-                tool: envelope.tool, requestId: envelope.requestId,
-                notificationType: envelope.notificationType
+                tool: envelope.tool, notificationType: envelope.notificationType
             )
         }
         rebuild()

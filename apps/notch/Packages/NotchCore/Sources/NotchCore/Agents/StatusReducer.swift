@@ -5,7 +5,6 @@ package struct HookSnapshot: Equatable, Sendable {
     package let time: Date
     package let message: String?
     package let tool: String?
-    package var requestId: String?
     /// Claude's own classification, such as `idle_prompt`.
     package var notificationType: String?
 
@@ -14,14 +13,12 @@ package struct HookSnapshot: Equatable, Sendable {
         time: Date,
         message: String?,
         tool: String?,
-        requestId: String? = nil,
         notificationType: String? = nil
     ) {
         self.name = name
         self.time = time
         self.message = message
         self.tool = tool
-        self.requestId = requestId
         self.notificationType = notificationType
     }
 }
@@ -66,13 +63,9 @@ package enum StatusReducer {
                 // Died on an API error: no Stop hook ever fires, and the work didn't happen.
                 return Resolved(status: .needsAttention, verb: nil)
             case "PermissionRequest":
-                // The hook client is blocked on our reply.
-                return Resolved(status: .needsAttention, verb: nil)
-            case "PermissionTimedOut":
-                // Claude fell back to its terminal prompt, so it still needs the user.
                 return Resolved(status: .needsAttention, verb: nil)
             case "Stop", "SessionEnd": return Resolved(status: .finished, verb: nil)
-            case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PermissionResolved":
+            case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure":
                 // A failed tool fires only PostToolUseFailure.
                 return Resolved(status: .running, verb: "Thinking")
             case "PreToolUse":

@@ -301,16 +301,6 @@ extension SettingsView {
                 Toggle("Notify when an agent starts", isOn: $settings.agents.notifyStarted)
                 Toggle("Auto-expand on needs-you", isOn: $settings.agents.autoExpandOnAttention)
                 Toggle("Stay quiet while its terminal is in front", isOn: $settings.agents.quietWhenFocused)
-                if AgentFeatures.permissionApproval {
-                    Toggle("Approve permission prompts from the notch", isOn: $settings.agents.permissionApproval)
-                    if settings.agents.permissionApproval {
-                        Text(
-                            "Claude waits up to 2 minutes for your decision here before falling back to the terminal prompt."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                }
                 Toggle("Claude usage limits", isOn: Binding(
                     get: { settings.agents.usageLimits },
                     set: { agents.setUsageLimits($0) }

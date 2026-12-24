@@ -8,17 +8,13 @@ package enum HookClient {
         let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
         let event = (json["hook_event_name"] as? String) ?? "unknown"
 
-        if event == "PermissionRequest" {
-            runClaudePermission(json)
-        }
-
         send(HookEnvelope(
             agent: AgentKind.claudeCode.rawValue,
             hook: event,
             sessionId: json["session_id"] as? String,
             cwd: json["cwd"] as? String,
             transcriptPath: json["transcript_path"] as? String,
-            message: claudeMessage(json),
+            message: event == "PermissionRequest" ? permissionSummary(json) : claudeMessage(json),
             pid: agentPID(),
             tool: json["tool_name"] as? String,
             notificationType: json["notification_type"] as? String
@@ -37,48 +33,9 @@ package enum HookClient {
         return error.isEmpty ? nil : agentClip(error)
     }
 
-    /// Anything but allow or deny prints nothing, so Claude falls back to its terminal prompt.
-    private static func runClaudePermission(_ json: [String: Any]) -> Never {
+    private static func permissionSummary(_ json: [String: Any]) -> String? {
         let tool = json["tool_name"] as? String
-        let requestId = UUID().uuidString
-        let requestedAt = Date()
-        let permission = AgentPermissionExtractor.makeRequest(
-            toolName: tool,
-            input: json["tool_input"] as? [String: Any],
-            requestId: requestId,
-            requestedAt: requestedAt
-        )
-        let envelope = HookEnvelope(
-            agent: AgentKind.claudeCode.rawValue,
-            hook: "PermissionRequest",
-            sessionId: json["session_id"] as? String,
-            cwd: json["cwd"] as? String,
-            transcriptPath: json["transcript_path"] as? String,
-            message: permissionSummary(tool: tool, input: json["tool_input"] as? [String: Any]),
-            pid: agentPID(),
-            tool: tool,
-            requestId: requestId,
-            permission: permission
-        )
-        guard let reply = sendAwaitingReply(envelope, timeoutSeconds: 120),
-              let object = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any],
-              let decision = object["decision"] as? String,
-              decision == "allow" || decision == "deny" else { exit(0) }
-
-        var behavior: [String: Any] = ["behavior": decision]
-        if decision == "deny" {
-            behavior["reason"] = "Denied from the notch"
-        }
-        let output: [String: Any] = [
-            "hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": behavior],
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: output) {
-            FileHandle.standardOutput.write(data)
-        }
-        exit(0)
-    }
-
-    private static func permissionSummary(tool: String?, input: [String: Any]?) -> String? {
+        let input = json["tool_input"] as? [String: Any]
         let detail = (input?["command"] as? String)
             ?? (input?["file_path"] as? String)
             ?? (input?["url"] as? String)
@@ -127,12 +84,6 @@ package enum HookClient {
         let event = (json["hook_event_name"] as? String) ?? "unknown"
         let toolName = json["tool_name"] as? String
         let toolInput = json["tool_input"] as? [String: Any]
-        let permissionRequestId = event == "PermissionRequest" ? UUID().uuidString : nil
-        let permission = permissionRequestId.map {
-            AgentPermissionExtractor.makeRequest(
-                toolName: toolName, input: toolInput, requestId: $0
-            )
-        }
 
         var status = "busy"
         var message: String?
@@ -159,9 +110,7 @@ package enum HookClient {
             tool: toolName,
             prompt: prompt,
             response: response,
-            model: json["model"] as? String,
-            requestId: permissionRequestId,
-            permission: permission
+            model: json["model"] as? String
         ))
         exit(0)
     }
@@ -209,39 +158,13 @@ package enum HookClient {
     }
 
     private static func send(_ envelope: HookEnvelope) {
-        guard let fd = connectAndWrite(envelope) else { return }
-        close(fd)
-    }
-
-    /// Nil on any failure or timeout.
-    private static func sendAwaitingReply(_ envelope: HookEnvelope, timeoutSeconds: Int) -> Data? {
-        guard let fd = connectAndWrite(envelope) else { return nil }
-        defer { close(fd) }
-
-        var tv = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while data.last != 0x0A {
-            let n = read(fd, &buffer, buffer.count)
-            guard n > 0 else { return nil } // EOF (window lapsed) or timeout
-            data.append(contentsOf: buffer[0 ..< n])
-            if data.count > 4096 {
-                return nil
-            }
-        }
-        return data
-    }
-
-    /// The caller closes the returned descriptor.
-    private static func connectAndWrite(_ envelope: HookEnvelope) -> Int32? {
-        guard var line = try? JSONEncoder().encode(envelope) else { return nil }
+        guard var line = try? JSONEncoder().encode(envelope) else { return }
         line.append(0x0A)
-        guard line.count <= AgentPermissionLimits.maximumEnvelopeBytes else { return nil }
+        guard line.count <= AgentSocket.maximumEnvelopeBytes else { return }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { return }
+        defer { close(fd) }
 
         // write() would otherwise raise SIGPIPE and fail the host agent's hook when the app closes mid-write.
         var noSigPipe: Int32 = 1
@@ -254,15 +177,15 @@ package enum HookClient {
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
         guard let rc = AgentSocket.withAddress(AgentSocket.url.path, { Darwin.connect(fd, $0, $1) })
-        else { close(fd); return nil }
+        else { return }
         if rc != 0 {
-            guard errno == EINPROGRESS else { close(fd); return nil } // app not running: skip silently
+            guard errno == EINPROGRESS else { return } // app not running: skip silently
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            guard poll(&pfd, 1, 2000) == 1, pfd.revents & Int16(POLLOUT) != 0 else { close(fd); return nil }
+            guard poll(&pfd, 1, 2000) == 1, pfd.revents & Int16(POLLOUT) != 0 else { return }
             var soError: Int32 = 0
             var soLen = socklen_t(MemoryLayout<Int32>.size)
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &soLen) == 0,
-                  soError == 0 else { close(fd); return nil }
+                  soError == 0 else { return }
         }
 
         // Restore blocking with a send timeout so a stalled write can't hang either.
@@ -270,8 +193,6 @@ package enum HookClient {
         var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
 
-        let written = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        guard written == line.count else { close(fd); return nil }
-        return fd
+        _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
 }

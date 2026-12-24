@@ -86,12 +86,6 @@ struct StatusReducerTests {
             transcript: .init(status: .tool, verb: nil),
             expected: .init(status: .needsAttention, verb: nil)
         ),
-        FreshHook(name: "PermissionResolved", expected: .init(status: .running, verb: "Thinking")),
-        FreshHook(
-            name: "PermissionTimedOut",
-            transcript: .init(status: .tool, verb: nil),
-            expected: .init(status: .needsAttention, verb: nil)
-        ),
         FreshHook(name: "Stop", expected: .init(status: .finished, verb: nil)),
         FreshHook(name: "SessionEnd", expected: .init(status: .finished, verb: nil)),
         FreshHook(

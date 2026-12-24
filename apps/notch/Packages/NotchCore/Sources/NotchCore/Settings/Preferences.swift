@@ -101,7 +101,6 @@ package struct Preferences: Codable, Equatable {
         package var soundAttention = AgentSound.alert.rawValue
         package var soundFinished = AgentSound.complete.rawValue
         package var usageLimits = false
-        package var permissionApproval = false
     }
 }
 
@@ -223,7 +222,6 @@ extension Preferences {
         legacy.string("agentSoundAttention", &agents.soundAttention)
         legacy.string("agentSoundFinished", &agents.soundFinished)
         legacy.bool("agentUsageLimits", &agents.usageLimits)
-        legacy.bool("agentPermissionApproval", &agents.permissionApproval)
     }
 
     /// The pre-layout per-widget booleans, mapped to the ordered layout.

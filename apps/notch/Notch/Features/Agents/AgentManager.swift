@@ -13,7 +13,6 @@ final class AgentManager {
 
     private(set) var usage: AgentUsage?
     private(set) var integrationError: String?
-    private(set) var permissionRequests: [String: PendingAgentPermission] = [:]
 
     private let activities: ActivityManager
     private let settings: Settings
@@ -26,9 +25,6 @@ final class AgentManager {
     private let processLookup = ProcessLookup()
     private var providers: [AgentProviding] = []
     private var sessionsByKind: [AgentKind: [AgentSession]] = [:]
-    private var permissionDeadlineTasks: [String: Task<Void, Never>] = [:]
-    private var permissionCleanupTasks: [String: Task<Void, Never>] = [:]
-    private var permissionApprovalObserver: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var streamGeneration = 0
 
@@ -45,15 +41,6 @@ final class AgentManager {
         let notifier = AgentNotifier(activities: activities, settings: settings)
         self.notifier = notifier
         self.hookGuard = HookGuard(notifier: notifier)
-        self
-            .permissionApprovalObserver = watch(
-                initial: false,
-                { settings.agents.permissionApproval }
-            ) { [weak self] enabled in
-                if !enabled {
-                    self?.disablePermissionResponses()
-                }
-            }
     }
 
     func start() {
@@ -73,11 +60,6 @@ final class AgentManager {
         let (stream, continuation) = AsyncStream.makeStream(of: (HookEnvelope, pid_t).self)
         socketServer.start { [continuation] envelope, pid in
             continuation.yield((envelope, pid))
-        } onPermissionTimeout: { [weak self] requestId in
-            Task { @MainActor in
-                guard let self, self.streamGeneration == generation else { return }
-                self.permissionTimedOut(requestId)
-            }
         }
         streamTask = Task { @MainActor [weak self] in
             for await (envelope, pid) in stream {
@@ -105,11 +87,6 @@ final class AgentManager {
         providers.forEach { $0.stop() }
         hookGuard.stop()
 
-        permissionDeadlineTasks.values.forEach { $0.cancel() }
-        permissionDeadlineTasks = [:]
-        permissionCleanupTasks.values.forEach { $0.cancel() }
-        permissionCleanupTasks = [:]
-        permissionRequests = [:]
         sessionsByKind = [:]
         sessions = []
         usage = nil
@@ -246,11 +223,6 @@ final class AgentManager {
         }
     }
 
-    func jumpToTerminal(_ pending: PendingAgentPermission) {
-        TerminalJumper(processLookup: processLookup)
-            .jump(toPID: pending.pid, cwd: pending.cwd)
-    }
-
     func refresh() {
         guard isRunning else { return }
         providers.forEach { $0.refresh() }
@@ -313,151 +285,7 @@ final class AgentManager {
             return
         }
         guard let kind = AgentKind(rawValue: envelope.agent) else { return }
-        if envelope.hook == "PermissionRequest", let requestId = envelope.requestId,
-           !AgentFeatures.permissionApproval
-        {
-            // Approval is switched off build-wide: release the blocked hook at
-            // once so the agent falls back to its own terminal prompt, and skip
-            // the card bookkeeping entirely.
-            if kind == .claudeCode {
-                socketServer.respond(requestId: requestId, decision: "ask")
-            }
-        } else if envelope.hook == "PermissionRequest", let requestId = envelope.requestId {
-            let request = AgentPermissionWireValidator.validated(
-                envelope.permission, matchingRequestId: requestId
-            )
-            let receivedAt = Date()
-            let canRespond = kind == .claudeCode && settings.agents.permissionApproval
-            let deadline = min(
-                request?.replyDeadline ?? receivedAt.addingTimeInterval(120),
-                receivedAt.addingTimeInterval(120)
-            )
-            let risk = request.map {
-                PermissionRiskClassifier.classify(request: $0, cwd: envelope.cwd)
-            } ?? AgentPermissionRisk(level: .unknown, reasons: [.missingEvidence])
-            permissionRequests[requestId] = PendingAgentPermission(
-                id: requestId,
-                kind: kind, sessionId: envelope.sessionId, cwd: envelope.cwd, pid: pid,
-                request: request,
-                risk: risk, receivedAt: receivedAt, replyDeadline: deadline,
-                canRespond: canRespond, state: canRespond ? .pending : .expired
-            )
-            if canRespond {
-                schedulePermissionDeadline(requestId, deadline: deadline)
-            } else {
-                if kind == .claudeCode {
-                    socketServer.respond(requestId: requestId, decision: "ask")
-                }
-                schedulePermissionCleanup(requestId, after: 12)
-            }
-        }
         provider(for: kind)?.ingest(envelope, pid: pid)
-    }
-
-    /// On delivery, feeds a synthetic hook so the row leaves needs-attention without waiting for Claude's next one.
-    func respondToPermission(requestId: String, decision: AgentPermissionDecision) {
-        guard AgentFeatures.permissionApproval,
-              settings.agents.permissionApproval,
-              var pending = permissionRequests[requestId],
-              let next = AgentPermissionStateMachine.transition(
-                  from: pending.state, event: .respond(decision)
-              ) else { return }
-        pending.state = next
-        permissionRequests[requestId] = pending
-        permissionDeadlineTasks[requestId]?.cancel()
-        permissionDeadlineTasks[requestId] = nil
-        let generation = streamGeneration
-        socketServer.respond(requestId: requestId, decision: decision.rawValue) { [weak self] delivered in
-            Task { @MainActor in
-                guard let self, self.isRunning,
-                      self.streamGeneration == generation else { return }
-                guard var current = self.permissionRequests[requestId] else { return }
-                if delivered {
-                    guard let state = AgentPermissionStateMachine.transition(
-                        from: current.state, event: .delivered
-                    ) else { return }
-                    current.state = state
-                    self.permissionRequests[requestId] = current
-                    if let sessionId = current.sessionId {
-                        self.provider(for: current.kind)?.ingest(HookEnvelope(
-                            agent: current.kind.rawValue, hook: "PermissionResolved",
-                            sessionId: sessionId, cwd: current.cwd, pid: current.pid
-                        ), pid: current.pid)
-                    }
-                    self.schedulePermissionCleanup(requestId, after: 3)
-                } else {
-                    guard let state = AgentPermissionStateMachine.transition(
-                        from: current.state, event: .deliveryFailed
-                    ) else { return }
-                    current.state = state
-                    self.permissionRequests[requestId] = current
-                    self.publishPermissionTimeout(current)
-                    self.schedulePermissionCleanup(requestId, after: 5)
-                }
-            }
-        }
-    }
-
-    private func permissionTimedOut(_ requestId: String) {
-        guard isRunning, var pending = permissionRequests[requestId],
-              let state = AgentPermissionStateMachine.transition(
-                  from: pending.state, event: .expire
-              ) else { return }
-        pending.state = state
-        permissionRequests[requestId] = pending
-        publishPermissionTimeout(pending)
-        schedulePermissionCleanup(requestId, after: 8)
-    }
-
-    private func publishPermissionTimeout(_ pending: PendingAgentPermission) {
-        guard let sessionId = pending.sessionId else { return }
-        provider(for: pending.kind)?.ingest(HookEnvelope(
-            agent: pending.kind.rawValue, hook: "PermissionTimedOut", sessionId: sessionId,
-            cwd: pending.cwd, pid: pending.pid
-        ), pid: pending.pid)
-    }
-
-    private func schedulePermissionDeadline(_ requestId: String, deadline: Date) {
-        permissionDeadlineTasks[requestId]?.cancel()
-        permissionDeadlineTasks[requestId] = Task { @MainActor [weak self] in
-            let delay = max(0, deadline.timeIntervalSinceNow)
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.socketServer.respond(requestId: requestId, decision: "ask")
-            self.permissionTimedOut(requestId)
-            self.permissionDeadlineTasks[requestId] = nil
-        }
-    }
-
-    private func schedulePermissionCleanup(_ requestId: String, after delay: TimeInterval) {
-        permissionCleanupTasks[requestId]?.cancel()
-        permissionCleanupTasks[requestId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.permissionRequests[requestId] = nil
-            self.permissionCleanupTasks[requestId] = nil
-        }
-    }
-
-    private func disablePermissionResponses() {
-        let pendingIds = permissionRequests.compactMap { $0.value.state == .pending ? $0.key : nil }
-        for requestId in pendingIds {
-            guard var pending = permissionRequests[requestId] else { continue }
-            if pending.kind == .claudeCode {
-                socketServer.respond(requestId: requestId, decision: "ask")
-            }
-            pending.state = .expired
-            permissionRequests[requestId] = pending
-            permissionDeadlineTasks[requestId]?.cancel()
-            permissionDeadlineTasks[requestId] = nil
-            schedulePermissionCleanup(requestId, after: 8)
-        }
-    }
-
-    func copyPermissionSummary(_ pending: PendingAgentPermission, session: AgentSession?) {
-        let summary = AgentPermissionAuditSummary.make(pending: pending, session: session)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(summary, forType: .string)
     }
 
     private func updateSessions(_ sessions: [AgentSession], for kind: AgentKind) {

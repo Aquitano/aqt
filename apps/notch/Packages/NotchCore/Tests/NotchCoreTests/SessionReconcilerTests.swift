@@ -21,19 +21,19 @@ struct SessionReconcilerTests {
     }
 
     private func prior(
-        _ status: AgentStatus, detail: String? = nil, permissionRequestId: String? = nil
+        _ status: AgentStatus, detail: String? = nil
     ) -> [String: AgentSession] {
         ["s1": AgentSession(
             id: "s1", kind: .claudeCode, project: "proj", cwd: "/Users/x/proj",
             status: status, startedAt: t0, lastActivity: t0,
-            detail: detail, permissionRequestId: permissionRequestId
+            detail: detail
         )]
     }
 
     private func hook(
-        _ name: String, at: Date, message: String? = nil, tool: String? = nil, requestId: String? = nil
+        _ name: String, at: Date, message: String? = nil, tool: String? = nil
     ) -> HookSnapshot {
-        HookSnapshot(name: name, time: at, message: message, tool: tool, requestId: requestId)
+        HookSnapshot(name: name, time: at, message: message, tool: tool)
     }
 
     private func run(_ build: (inout SessionReconciler.Inputs) -> Void) -> SessionReconciler.Output {
@@ -165,13 +165,12 @@ struct SessionReconcilerTests {
         #expect(third.events.map(\.kind) == [.needsAttention])
     }
 
-    @Test func permissionRequestStampsIdAndFiresAttention() {
+    @Test func permissionRequestFiresAttention() {
         let out = run {
             $0.scan = [scanned("s1", at: t0)]
-            $0.hookState = ["s1": hook("PermissionRequest", at: later, message: "Bash: rm -rf build", requestId: "r1")]
+            $0.hookState = ["s1": hook("PermissionRequest", at: later, message: "Bash: rm -rf build")]
         }
         #expect(out.sessions["s1"]?.status == .needsAttention)
-        #expect(out.sessions["s1"]?.permissionRequestId == "r1")
         #expect(out.sessions["s1"]?.detail == "Bash: rm -rf build")
         #expect(out.events.map(\.kind) == [.needsAttention])
     }
@@ -184,27 +183,6 @@ struct SessionReconcilerTests {
         #expect(out.sessions["s1"]?.status == .needsAttention)
         #expect(out.sessions["s1"]?.detail == "rate_limit — too many requests")
         #expect(out.events.map(\.kind) == [.needsAttention])
-    }
-
-    @Test func permissionRequestIdClearsOnNewerHook() {
-        let out = run {
-            $0.scan = [scanned("s1", at: t0)]
-            $0.hookState = ["s1": hook("PermissionResolved", at: later)]
-            $0.previous = prior(.needsAttention, permissionRequestId: "r1")
-        }
-        #expect(out.sessions["s1"]?.permissionRequestId == nil)
-        #expect(out.sessions["s1"]?.status == .running)
-    }
-
-    @Test func permissionRequestIdClearsOnTimeoutButNeedsAttentionRemains() {
-        let out = run {
-            $0.scan = [scanned("s1", busy: .tool, at: t0)]
-            $0.hookState = ["s1": hook("PermissionTimedOut", at: later)]
-            $0.previous = prior(.needsAttention, detail: "Bash: rm -rf build", permissionRequestId: "r1")
-        }
-        #expect(out.sessions["s1"]?.permissionRequestId == nil)
-        #expect(out.sessions["s1"]?.status == .needsAttention)
-        #expect(out.sessions["s1"]?.detail == "Bash: rm -rf build")
     }
 
     @Test func startedAtCarriesForwardFromPrevious() {

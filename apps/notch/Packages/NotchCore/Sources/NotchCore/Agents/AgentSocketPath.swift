@@ -1,6 +1,9 @@
 import Foundation
 
 package enum AgentSocket {
+    /// Both ends refuse a longer line.
+    package static let maximumEnvelopeBytes = 64 * 1024
+
     package static var url: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".notch", isDirectory: true)

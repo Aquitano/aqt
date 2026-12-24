@@ -42,12 +42,6 @@ package enum AgentKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The permission round trip is implemented but switched off: requests are answered "ask", so the agent shows its
-/// own terminal prompt.
-package enum AgentFeatures {
-    package static let permissionApproval = false
-}
-
 package enum AgentStatus: String, Codable, Sendable {
     case running // generating / thinking
     case editing // applying a file edit (Edit/Write/MultiEdit)
@@ -135,7 +129,6 @@ package struct AgentSession: Identifiable, Equatable, Sendable {
     package var isDetached: Bool = false
     package var activityVerb: String?
     package var parentSessionID: String?
-    package var permissionRequestId: String?
 
     package init(
         id: String,
@@ -157,8 +150,7 @@ package struct AgentSession: Identifiable, Equatable, Sendable {
         terminalBundleID: String? = nil,
         isDetached: Bool = false,
         activityVerb: String? = nil,
-        parentSessionID: String? = nil,
-        permissionRequestId: String? = nil
+        parentSessionID: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -180,7 +172,6 @@ package struct AgentSession: Identifiable, Equatable, Sendable {
         self.isDetached = isDetached
         self.activityVerb = activityVerb
         self.parentSessionID = parentSessionID
-        self.permissionRequestId = permissionRequestId
     }
 }
 
@@ -253,10 +244,6 @@ package struct HookEnvelope: Codable, Sendable {
     package var model: String?
     package var project: String?
     package var parent: String?
-    /// Correlates a blocking PermissionRequest hook with the app's decision reply.
-    package var requestId: String?
-    /// Optional so older hooks and app versions stay wire-compatible.
-    package var permission: AgentPermissionRequest? = nil
 
     // Set when status == "usage".
     package var fiveHourUsed: Double?
@@ -280,8 +267,6 @@ package struct HookEnvelope: Codable, Sendable {
         model: String? = nil,
         project: String? = nil,
         parent: String? = nil,
-        requestId: String? = nil,
-        permission: AgentPermissionRequest? = nil,
         fiveHourUsed: Double? = nil,
         sevenDayUsed: Double? = nil,
         fiveHourResetsAt: Double? = nil,
@@ -302,8 +287,6 @@ package struct HookEnvelope: Codable, Sendable {
         self.model = model
         self.project = project
         self.parent = parent
-        self.requestId = requestId
-        self.permission = permission
         self.fiveHourUsed = fiveHourUsed
         self.sevenDayUsed = sevenDayUsed
         self.fiveHourResetsAt = fiveHourResetsAt

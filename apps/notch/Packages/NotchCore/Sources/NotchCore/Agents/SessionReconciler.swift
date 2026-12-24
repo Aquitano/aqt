@@ -98,10 +98,6 @@ package enum SessionReconciler {
             session.status = resolved.status
             session.activityVerb = resolved.status.isBusy ? resolved.verb : nil
             session.detail = input.hookState[sid]?.message ?? session.detail
-            // Any newer hook means the request was answered or timed out, so Approve/Deny must disappear.
-            if let hook = input.hookState[sid], hook.name == "PermissionRequest" {
-                session.permissionRequestId = hook.requestId
-            }
             if let prev = input.previous[sid] {
                 session.startedAt = prev.startedAt
                 // Keep previously-captured detail if this cycle didn't see it.
@@ -128,7 +124,6 @@ package enum SessionReconciler {
         )
     }
 
-    /// `PermissionTimedOut` is absent on purpose: it follows a prompt we already announced.
     private static let attentionHooks: Set<String> = ["Notification", "PermissionRequest", "StopFailure"]
 
     private static func deriveEvents(
