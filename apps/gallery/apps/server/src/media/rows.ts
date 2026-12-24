@@ -55,7 +55,6 @@ export const mediaRows = {
         kind: exhibition.kind,
         name: exhibition.name,
         tagline: exhibition.tagline,
-        description: exhibition.description,
         theme: exhibition.theme,
         coverImageUrl: exhibition.coverImageUrl,
         coverArtworkId: exhibition.coverArtworkId,

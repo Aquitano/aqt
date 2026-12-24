@@ -1,6 +1,7 @@
 {
   "extends": "@aqt/config/tsconfig.app.json",
   "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "paths": {
       "@/*": ["./src/*"]
     }

@@ -1,7 +1,4 @@
-import type { AppRouter } from "@aqt/gallery-server/api/routers/index";
-import type { inferRouterOutputs } from "@trpc/server";
-
-type VisitStats = inferRouterOutputs<AppRouter>["exhibitions"]["stats"];
+import type { RouterOutputs } from "@/utils/trpc";
 
 function StatTile({ label, value }: { label: string; value: number }) {
   return (
@@ -21,7 +18,7 @@ export function VisitStatsStrip({
   stats,
   isPublished,
 }: {
-  stats: VisitStats | undefined;
+  stats: RouterOutputs["exhibitions"]["stats"] | undefined;
   isPublished: boolean;
 }) {
   if (!isPublished) {

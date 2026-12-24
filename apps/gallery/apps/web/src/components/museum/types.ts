@@ -1,7 +1,4 @@
-import type { AppRouter } from "@aqt/gallery-server/api/routers/index";
-import type { inferRouterOutputs } from "@trpc/server";
-
-type RouterOutputs = inferRouterOutputs<AppRouter>;
+import type { RouterOutputs } from "@/utils/trpc";
 
 export type LobbyExhibition = RouterOutputs["exhibitions"]["lobby"]["exhibitions"][number];
 
@@ -28,31 +25,8 @@ export function kindLabel(kind: ExhibitionKind) {
 export type GalleryTheme = ExhibitionPayload["theme"];
 export type ArtworkData = ExhibitionPayload["rooms"][number]["artworks"][number];
 
-/** Normalized shape the 3D renderer consumes. */
-export type GalleryContent = {
-  id: string;
-  slug: string;
-  name: string;
-  tagline: string | null;
-  description: string | null;
-  theme: GalleryTheme;
-  rooms: {
-    id: string;
-    name: string;
-    description: string | null;
-    layout: { width?: number; depth?: number; height?: number } | null;
-    artworks: ArtworkData[];
-  }[];
-};
-
-export function exhibitionToContent(e: ExhibitionPayload): GalleryContent {
-  return {
-    id: e.id,
-    slug: e.slug,
-    name: e.name,
-    tagline: e.tagline,
-    description: e.description,
-    theme: e.theme,
-    rooms: e.rooms,
-  };
-}
+/** The part of an exhibition the 3D renderer needs. */
+export type GalleryContent = Pick<
+  ExhibitionPayload,
+  "id" | "name" | "tagline" | "description" | "theme" | "rooms"
+>;

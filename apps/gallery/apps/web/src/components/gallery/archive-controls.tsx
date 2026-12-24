@@ -14,208 +14,157 @@ import { useTRPC } from "@/utils/trpc";
 
 import { ARTWORK_TYPES, type ArtworkType } from "./types";
 
-export type ArchiveSort = "newest" | "oldest" | "title" | "rating";
+/** The filter inputs of `artworks.list`; an absent one is off. */
+export type ArchiveFilters = {
+  scope?: "mine" | "all";
+  sort: "newest" | "oldest" | "title" | "rating";
+  artworkType?: ArtworkType;
+  tagId?: string;
+  artistId?: string;
+};
 
-/** Mirrors `artworks.list`'s scope: your own archive, or everyone's published works too. */
-export type ArchiveScope = "mine" | "all";
-
-/** A tag or artist id, or `"all"` when that filter is off. */
-export type ArchiveFilterId = string;
-
-const SORTS: { value: ArchiveSort; label: string }[] = [
+const SORTS: Option<ArchiveFilters["sort"]>[] = [
   { value: "newest", label: "Newest" },
   { value: "oldest", label: "Oldest" },
   { value: "title", label: "Title A–Z" },
   { value: "rating", label: "Top rated" },
 ];
 
-const TYPES: { value: ArtworkType | "all"; label: string }[] = [
-  { value: "all", label: "All types" },
-  ...ARTWORK_TYPES,
-];
-
-const SCOPES: { value: ArchiveScope; label: string }[] = [
+const SCOPES: Option<NonNullable<ArchiveFilters["scope"]>>[] = [
   { value: "all", label: "Everyone" },
   { value: "mine", label: "Mine" },
 ];
 
-/**
- * Filter + sort toolbar for the archive views. Mirrors the inputs accepted by
- * `artworks.list` (scope / sort / artworkType / tagId); "all" maps to an unset
- * filter. The scope menu only renders where a caller wires it, and the tag
- * menu only once the user has at least one tag.
- */
+const byName = ({ id, name }: { id: string; name: string }) => ({ value: id, label: name });
+
+type Option<T extends string> = { value: T; label: string };
+
+function FilterMenu<T extends string>({
+  icon,
+  options,
+  value,
+  onChange,
+  active = false,
+}: {
+  icon: ReactNode;
+  options: Option<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  active?: boolean;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant={active ? "secondary" : "outline"} size="sm" />}>
+        {icon}
+        {options.find((option) => option.value === value)?.label ?? options[0]?.label}
+        <ChevronDown className="text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-72 min-w-40">
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option.value} value={option.value}>
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** A filter that can be off, listed first as `allLabel`. */
+function OptionalFilter<T extends string>({
+  allLabel,
+  options,
+  value,
+  onChange,
+  icon,
+}: {
+  allLabel: string;
+  options: Option<T>[];
+  value: T | undefined;
+  onChange: (value: T | undefined) => void;
+  icon: ReactNode;
+}) {
+  return (
+    <FilterMenu<T | "all">
+      icon={icon}
+      options={[{ value: "all", label: allLabel }, ...options]}
+      value={value ?? "all"}
+      onChange={(next) => onChange(next === "all" ? undefined : next)}
+      active={value !== undefined}
+    />
+  );
+}
+
+/** Filter and sort toolbar for the archive views. The scope menu shows where
+ * `filters` carries a scope, and the tag and artist menus once there are any. */
 export function ArchiveControls({
   lead,
-  scope,
-  onScope,
-  sort,
-  onSort,
-  artworkType,
-  onArtworkType,
-  tagId,
-  onTagId,
-  artistId = "all",
-  onArtistId,
+  filters,
+  onFilters,
   count,
   action,
-  showType = true,
-  showTag = true,
-  showArtist = true,
 }: {
   lead?: ReactNode;
-  scope?: ArchiveScope;
-  onScope?: (value: ArchiveScope) => void;
-  sort: ArchiveSort;
-  onSort: (value: ArchiveSort) => void;
-  artworkType: ArtworkType | "all";
-  onArtworkType: (value: ArtworkType | "all") => void;
-  tagId: ArchiveFilterId;
-  onTagId: (value: ArchiveFilterId) => void;
-  artistId?: ArchiveFilterId;
-  onArtistId?: (value: ArchiveFilterId) => void;
+  filters: ArchiveFilters;
+  onFilters: (filters: ArchiveFilters) => void;
   count?: number;
   action?: ReactNode;
-  showType?: boolean;
-  showTag?: boolean;
-  showArtist?: boolean;
 }) {
   const trpc = useTRPC();
-  const tags = useQuery(trpc.tags.list.queryOptions());
-  const tagList = tags.data ?? [];
-  // Only load artists when the filter is actually rendered.
-  const artists = useQuery({
-    ...trpc.artists.list.queryOptions(),
-    enabled: showArtist && Boolean(onArtistId),
-  });
-  const artistList = artists.data ?? [];
-
-  const sortLabel = SORTS.find((s) => s.value === sort)?.label ?? "Newest";
-  const scopeLabel = SCOPES.find((s) => s.value === scope)?.label ?? "Everyone";
-  const typeLabel = TYPES.find((t) => t.value === artworkType)?.label ?? "All";
-  const activeTag = tagList.find((t) => t.id === tagId);
-  const activeArtist = artistList.find((a) => a.id === artistId);
+  const { data: tags = [] } = useQuery(trpc.tags.list.queryOptions());
+  const { data: artists = [] } = useQuery(trpc.artists.list.queryOptions());
 
   return (
     <div className="flex flex-wrap items-center gap-2 py-4">
       {lead ? <div className="mr-2">{lead}</div> : null}
-      {scope && onScope ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant={scope === "all" ? "outline" : "secondary"} size="sm" />}
-          >
-            <Globe />
-            {scopeLabel}
-            <ChevronDown className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-40">
-            <DropdownMenuRadioGroup
-              value={scope}
-              onValueChange={(value) => onScope(value as ArchiveScope)}
-            >
-              {SCOPES.map((option) => (
-                <DropdownMenuRadioItem key={option.value} value={option.value}>
-                  {option.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+      {filters.scope ? (
+        <FilterMenu
+          icon={<Globe />}
+          options={SCOPES}
+          value={filters.scope}
+          onChange={(scope) => onFilters({ ...filters, scope })}
+          active={filters.scope === "mine"}
+        />
       ) : null}
-      <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
-          <ArrowDownWideNarrow />
-          {sortLabel}
-          <ChevronDown className="text-muted-foreground" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-40">
-          <DropdownMenuRadioGroup
-            value={sort}
-            onValueChange={(value) => onSort(value as ArchiveSort)}
-          >
-            {SORTS.map((option) => (
-              <DropdownMenuRadioItem key={option.value} value={option.value}>
-                {option.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-
-      {showType ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant={artworkType === "all" ? "outline" : "secondary"} size="sm" />}
-          >
-            <Shapes />
-            {typeLabel}
-            <ChevronDown className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-40">
-            <DropdownMenuRadioGroup
-              value={artworkType}
-              onValueChange={(value) => onArtworkType(value as ArtworkType | "all")}
-            >
-              {TYPES.map((option) => (
-                <DropdownMenuRadioItem key={option.value} value={option.value}>
-                  {option.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+      <FilterMenu
+        icon={<ArrowDownWideNarrow />}
+        options={SORTS}
+        value={filters.sort}
+        onChange={(sort) => onFilters({ ...filters, sort })}
+      />
+      <OptionalFilter
+        icon={<Shapes />}
+        allLabel="All types"
+        options={ARTWORK_TYPES}
+        value={filters.artworkType}
+        onChange={(artworkType) => onFilters({ ...filters, artworkType })}
+      />
+      {artists.length > 0 ? (
+        <OptionalFilter
+          icon={<User />}
+          allLabel="All artists"
+          options={artists.map(byName)}
+          value={filters.artistId}
+          onChange={(artistId) => onFilters({ ...filters, artistId })}
+        />
       ) : null}
-
-      {showArtist && onArtistId && artistList.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant={artistId === "all" ? "outline" : "secondary"} size="sm" />}
-          >
-            <User />
-            {activeArtist ? activeArtist.name : "All artists"}
-            <ChevronDown className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-72 min-w-44">
-            <DropdownMenuRadioGroup value={artistId} onValueChange={(value) => onArtistId(value)}>
-              <DropdownMenuRadioItem value="all">All artists</DropdownMenuRadioItem>
-              {artistList.map((artist) => (
-                <DropdownMenuRadioItem key={artist.id} value={artist.id}>
-                  {artist.name}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+      {tags.length > 0 ? (
+        <OptionalFilter
+          icon={<Tag />}
+          allLabel="All tags"
+          options={tags.map(byName)}
+          value={filters.tagId}
+          onChange={(tagId) => onFilters({ ...filters, tagId })}
+        />
       ) : null}
-
-      {showTag && tagList.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant={tagId === "all" ? "outline" : "secondary"} size="sm" />}
-          >
-            <Tag />
-            {activeTag ? activeTag.name : "All tags"}
-            <ChevronDown className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-72 min-w-40">
-            <DropdownMenuRadioGroup value={tagId} onValueChange={(value) => onTagId(value)}>
-              <DropdownMenuRadioItem value="all">All tags</DropdownMenuRadioItem>
-              {tagList.map((tag) => (
-                <DropdownMenuRadioItem key={tag.id} value={tag.id}>
-                  {tag.name}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-
       <div className="ml-auto flex items-center gap-3">
-        {typeof count === "number" ? (
+        {count === undefined ? null : (
           <span className="text-xs text-muted-foreground tabular-nums">
             {count} {count === 1 ? "work" : "works"}
           </span>
-        ) : null}
+        )}
         {action}
       </div>
     </div>

@@ -50,8 +50,11 @@ const CARDS: ArtworkCard[] = Array.from({ length: 24 }, (_, i) => {
     assetId: null,
     width,
     height,
-    thumbnailUrl: null,
-    originalUrl: `https://picsum.photos/seed/aqt-${i}/${width}/${height}`,
+    dimensions: null,
+    archivedAt: "2026-01-01",
+    mimeType: null,
+    originalUrl: null,
+    thumbnailUrl: `https://picsum.photos/seed/aqt-${i}/${width}/${height}`,
     tags: [],
   };
 });
@@ -86,7 +89,7 @@ const EXHIBIT: ExhibitWallData = {
       title: card.title,
       artistName: card.artist,
       year: card.year,
-      imageUrl: card.originalUrl,
+      imageUrl: card.thumbnailUrl,
       imageWidth: card.width,
       imageHeight: card.height,
     })),
@@ -213,15 +216,9 @@ function WallHarness() {
     >
       <ArchiveControls
         lead={<ExploreSwitch active="artworks" to="/dev/wall" />}
-        sort="newest"
-        onSort={() => {}}
-        artworkType="all"
-        onArtworkType={() => {}}
-        tagId="all"
-        onTagId={() => {}}
+        filters={{ sort: "newest" }}
+        onFilters={() => {}}
         count={CARDS.length}
-        showTag={false}
-        showArtist={false}
         action={
           <>
             <Button
@@ -241,13 +238,7 @@ function WallHarness() {
       />
       <MasonryWall>
         {CARDS.map((card, index) => (
-          <ArtworkTile
-            key={card.id}
-            artwork={card}
-            index={index}
-            selectable={selectMode}
-            demoSrc={card.originalUrl}
-          />
+          <ArtworkTile key={card.id} artwork={card} index={index} selectable={selectMode} />
         ))}
       </MasonryWall>
     </CosmosShell>

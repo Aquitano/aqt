@@ -54,9 +54,3 @@ export function resolveTheme(theme: GalleryTheme | null | undefined): ResolvedTh
     background: "#0b0a09",
   };
 }
-
-/** Fill any unset field so every editor control has a concrete value to bind
- * to. Unlike `resolveTheme`, this stays within the editable shape. */
-export function withThemeDefaults(theme: ThemeValue | null | undefined): Required<ThemeValue> {
-  return { ...THEME_DEFAULTS, ...(theme ?? {}) };
-}

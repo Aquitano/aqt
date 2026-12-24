@@ -11,10 +11,7 @@ export async function createContext({ context }: CreateContextOptions) {
   // (/mcp, /media/upload, owner preview on /public-image), so a leaked agent
   // token can't reach token management or any other procedure outside it.
   const session = await getSession(context.req.raw);
-  return {
-    auth: null,
-    session,
-  };
+  return { session };
 }
 
 export type Context = Awaited<ReturnType<typeof createContext>>;

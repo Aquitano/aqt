@@ -20,6 +20,9 @@ const timestamps = {
     .notNull(),
 };
 
+export const artworkTypes = ["painting", "photo", "sculpture", "print", "object", "other"] as const;
+export type ArtworkType = (typeof artworkTypes)[number];
+
 export const artist = pgTable(
   "artist",
   {
@@ -47,14 +50,14 @@ export const artwork = pgTable(
   {
     id: text("id").primaryKey(),
     // Clerk user id of the owner. No FK: identities live in Clerk, not in
-    // this database, so cascade-delete no longer applies.
+    // this database.
     userId: text("user_id").notNull(),
     title: text("title").notNull(),
     artist: text("artist"),
     artistId: text("artist_id").references(() => artist.id, {
       onDelete: "set null",
     }),
-    artworkType: text("artwork_type").default("other").notNull(),
+    artworkType: text("artwork_type").$type<ArtworkType>().default("other").notNull(),
     year: text("year"),
     medium: text("medium"),
     dimensions: text("dimensions"),
@@ -202,19 +205,17 @@ export const visitArtwork = pgTable(
   ],
 );
 
-export const artworkRelations = relations(artwork, ({ one, many }) => ({
-  artistRef: one(artist, {
-    fields: [artwork.artistId],
-    references: [artist.id],
+export const artworkRelations = relations(artwork, ({ one }) => ({
+  linkedArtist: one(artist, { fields: [artwork.artistId], references: [artist.id] }),
+  primaryAsset: one(mediaAsset, {
+    fields: [artwork.primaryAssetId],
+    references: [mediaAsset.id],
   }),
-  mediaAssets: many(mediaAsset),
-  customFields: many(artworkCustomField),
-  artworkTags: many(artworkTag),
 }));
 
-export const mediaAssetRelations = relations(mediaAsset, ({ one }) => ({
-  artwork: one(artwork, {
-    fields: [mediaAsset.artworkId],
-    references: [artwork.id],
-  }),
+export const visitRelations = relations(visit, ({ many }) => ({ artworks: many(visitArtwork) }));
+
+export const visitArtworkRelations = relations(visitArtwork, ({ one }) => ({
+  visit: one(visit, { fields: [visitArtwork.visitId], references: [visit.id] }),
+  artwork: one(artwork, { fields: [visitArtwork.artworkId], references: [artwork.id] }),
 }));

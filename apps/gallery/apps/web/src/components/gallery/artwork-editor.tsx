@@ -9,7 +9,6 @@ import {
   DropdownMenuTrigger,
 } from "@aqt/ui/components/dropdown-menu";
 import { Input } from "@aqt/ui/components/input";
-import { Label } from "@aqt/ui/components/label";
 import { Textarea } from "@aqt/ui/components/textarea";
 import { cn } from "@aqt/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
@@ -28,6 +27,7 @@ import {
 import type { ReactNode } from "react";
 
 import type { ArtistRow } from "./artist-dialog";
+import { FormField } from "./form-field";
 import { StarRating } from "./star-rating";
 import { TagInput } from "./tag-input";
 import { ARTWORK_TYPES, type ArtworkType } from "./types";
@@ -53,12 +53,6 @@ export type ArtworkFormValues = {
 
 export type CustomFieldRow = { id: string; label: string; value: string };
 
-export type ArtworkImage = {
-  url: string;
-  width: number | null;
-  height: number | null;
-};
-
 export function ArtworkEditor({
   image,
   form,
@@ -73,7 +67,7 @@ export function ArtworkEditor({
   onDiscard,
   onDelete,
 }: {
-  image: ArtworkImage | null;
+  image: { url: string; width: number | null; height: number | null } | null;
   form: ArtworkFormValues;
   onFormChange: (patch: Partial<ArtworkFormValues>) => void;
   customFields: CustomFieldRow[];
@@ -100,6 +94,12 @@ export function ArtworkEditor({
         .join(" · ")
     : "";
 
+  const field = (key: Exclude<keyof ArtworkFormValues, "rating" | "tags">) => ({
+    id: key,
+    value: form[key],
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      onFormChange({ [key]: event.target.value }),
+  });
   const updateField = (index: number, patch: Partial<CustomFieldRow>) =>
     onCustomFieldsChange(
       customFields.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)),
@@ -198,22 +198,13 @@ export function ArtworkEditor({
 
         <Section title="The work">
           <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-            <Field id="artist" label="Artist">
-              <Input
-                id="artist"
-                value={form.artist}
-                onChange={(event) => onFormChange({ artist: event.target.value })}
-              />
-            </Field>
-            <Field id="year" label="Year">
-              <Input
-                id="year"
-                value={form.year}
-                placeholder="c. 1480"
-                onChange={(event) => onFormChange({ year: event.target.value })}
-              />
-            </Field>
-            <Field id="type" label="Type">
+            <FormField id="artist" label="Artist">
+              <Input {...field("artist")} />
+            </FormField>
+            <FormField id="year" label="Year">
+              <Input placeholder="c. 1480" {...field("year")} />
+            </FormField>
+            <FormField id="type" label="Type">
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -240,34 +231,18 @@ export function ArtworkEditor({
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
-            </Field>
-            <Field id="medium" label="Medium">
-              <Input
-                id="medium"
-                value={form.medium}
-                placeholder="Oil on canvas"
-                onChange={(event) => onFormChange({ medium: event.target.value })}
-              />
-            </Field>
-            <Field id="dimensions" label="Dimensions">
-              <Input
-                id="dimensions"
-                value={form.dimensions}
-                placeholder="73.7 × 92.1 cm"
-                onChange={(event) => onFormChange({ dimensions: event.target.value })}
-              />
-            </Field>
-            <Field id="source" label="Source URL">
-              <Input
-                id="source"
-                type="url"
-                value={form.sourceUrl}
-                placeholder="https://"
-                onChange={(event) => onFormChange({ sourceUrl: event.target.value })}
-              />
-            </Field>
+            </FormField>
+            <FormField id="medium" label="Medium">
+              <Input placeholder="Oil on canvas" {...field("medium")} />
+            </FormField>
+            <FormField id="dimensions" label="Dimensions">
+              <Input placeholder="73.7 × 92.1 cm" {...field("dimensions")} />
+            </FormField>
+            <FormField id="sourceUrl" label="Source URL">
+              <Input type="url" placeholder="https://" {...field("sourceUrl")} />
+            </FormField>
           </div>
-          <Field label="Linked artist" hint="Bio and dates shown on the museum wall">
+          <FormField label="Linked artist" hint="Bio and dates shown on the museum wall">
             <div className="flex items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
@@ -314,73 +289,50 @@ export function ArtworkEditor({
                 <span className="text-[12.5px] text-muted-foreground">{artistMeta}</span>
               ) : null}
             </div>
-          </Field>
+          </FormField>
         </Section>
 
         <Section title="Your visit">
           <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-            <Field id="seen" label="Seen on">
-              <Input
-                id="seen"
-                type="date"
-                value={form.seenAt}
-                onChange={(event) => onFormChange({ seenAt: event.target.value })}
-              />
-            </Field>
-            <Field label="Rating">
+            <FormField id="seenAt" label="Seen on">
+              <Input type="date" {...field("seenAt")} />
+            </FormField>
+            <FormField label="Rating">
               <StarRating value={form.rating} onChange={(rating) => onFormChange({ rating })} />
-            </Field>
+            </FormField>
           </div>
-          <Field id="review" label="Review">
-            <Textarea
-              id="review"
-              value={form.review}
-              placeholder="How it held up in the room."
-              onChange={(event) => onFormChange({ review: event.target.value })}
-            />
-          </Field>
-          <Field id="thoughts" label="Thoughts">
-            <Textarea
-              id="thoughts"
-              value={form.thoughts}
-              placeholder="Loose notes, only for you."
-              onChange={(event) => onFormChange({ thoughts: event.target.value })}
-            />
-          </Field>
+          <FormField id="review" label="Review">
+            <Textarea placeholder="How it held up in the room." {...field("review")} />
+          </FormField>
+          <FormField id="thoughts" label="Thoughts">
+            <Textarea placeholder="Loose notes, only for you." {...field("thoughts")} />
+          </FormField>
         </Section>
 
         <Section title="On the wall" hint="What visitors read when they inspect the work in 3D">
-          <Field id="description" label="Description">
+          <FormField id="description" label="Description">
+            <Textarea {...field("description")} />
+          </FormField>
+          <FormField id="story" label="Story">
             <Textarea
-              id="description"
-              value={form.description}
-              onChange={(event) => onFormChange({ description: event.target.value })}
-            />
-          </Field>
-          <Field id="story" label="Story">
-            <Textarea
-              id="story"
-              value={form.story}
               placeholder="A short, engaging narrative shown beside the work."
-              onChange={(event) => onFormChange({ story: event.target.value })}
+              {...field("story")}
             />
-          </Field>
-          <Field id="facts" label="Fun facts" hint="One per line">
+          </FormField>
+          <FormField id="funFacts" label="Fun facts" hint="One per line">
             <Textarea
-              id="facts"
-              value={form.funFacts}
               placeholder={"Painted in a single sitting.\nIts blue pigment was newly imported."}
-              onChange={(event) => onFormChange({ funFacts: event.target.value })}
+              {...field("funFacts")}
             />
-          </Field>
-          <Field id="tags" label="Tags">
+          </FormField>
+          <FormField id="tags" label="Tags">
             <TagInput
               id="tags"
               value={form.tags}
               placeholder="Add a tag and press Enter"
               onChange={(tags) => onFormChange({ tags })}
             />
-          </Field>
+          </FormField>
         </Section>
 
         <Section title="Custom fields">
@@ -470,27 +422,5 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       </div>
       {children}
     </section>
-  );
-}
-
-function Field({
-  id,
-  label,
-  hint,
-  children,
-}: {
-  id?: string;
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <Label htmlFor={id} className="text-muted-foreground">
-        {label}
-        {hint ? <span className="font-normal text-muted-foreground/60">{hint}</span> : null}
-      </Label>
-      {children}
-    </div>
   );
 }
