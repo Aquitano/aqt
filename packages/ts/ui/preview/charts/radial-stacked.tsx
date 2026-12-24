@@ -17,8 +17,6 @@ import {
 import { TrendingUp } from "lucide-react";
 import { Label, PolarRadiusAxis, RadialBar, RadialBarChart } from "recharts";
 
-export const description = "A radial chart with stacked sections";
-
 const january = { month: "january", mobile: 570, desktop: 1260 };
 const chartData = [january];
 
