@@ -121,6 +121,19 @@ package final class Persistence: @unchecked Sendable {
         }
     }
 
+    /// Renames a file that did not load, so the next save cannot overwrite it. Returns the new name.
+    package func setAside(_ fileName: String) throws -> String {
+        let source = rootDirectory.appendingPathComponent(fileName)
+        var name = fileName + ".broken"
+        var number = 2
+        while FileManager.default.fileExists(atPath: rootDirectory.appendingPathComponent(name).path) {
+            name = "\(fileName).broken-\(number)"
+            number += 1
+        }
+        try FileManager.default.moveItem(at: source, to: rootDirectory.appendingPathComponent(name))
+        return name
+    }
+
     /// A missing file is not a failure; anything else is reported.
     package func removeFile(named fileName: String) {
         let url = rootDirectory.appendingPathComponent(fileName)

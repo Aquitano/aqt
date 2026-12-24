@@ -191,6 +191,28 @@ struct TrayStoreTests {
         #expect(try persistence.loadData(from: "tray.v1.backup.json") == nil)
     }
 
+    @Test func storeThatCannotBeReadSurvivesTheNextSave() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = Persistence(rootDirectory: root)
+        let store = root.appendingPathComponent("tray.json")
+
+        for shelf in ["first", "second"] {
+            try Data(shelf.utf8).write(to: store)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: store.path)
+            #expect(throws: PersistenceError.self) { try persistence.loadData(from: "tray.json") }
+
+            let kept = try root.appendingPathComponent(persistence.setAside("tray.json"))
+            persistence.save("new shelf", to: "tray.json")
+            persistence.flush()
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: kept.path)
+            #expect(try Data(contentsOf: kept) == Data(shelf.utf8))
+            #expect(try persistence.load(String.self, from: "tray.json") == "new shelf")
+        }
+        #expect(try persistence.loadData(from: "tray.json.broken") == Data("first".utf8))
+    }
+
     @Test func expiryInheritanceExtensionAndNearestDeadline() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         var first = fixtureItem()

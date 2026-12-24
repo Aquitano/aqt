@@ -21,9 +21,10 @@ final class TrayManager {
     private let imageCache: ImageCache
     private let settings: Settings
     private unowned let activities: ActivityManager
+    private let diagnostics: Diagnostics
     private let storeFile = "tray.json"
     private let legacyBackupFile = "tray.v1.backup.json"
-    private let corruptBackupFile = "tray.corrupt.backup.json"
+    private var canSave = true
     private let ingestionPipeline: TrayIngestionPipeline
     private var pruneTasks: [Task<Void, Never>] = []
     /// Bumped when a thumbnail finishes decoding so views reading `thumbnail(for:)`
@@ -39,11 +40,18 @@ final class TrayManager {
         collections.first(where: { $0.id == activeCollectionID }) ?? .shelf
     }
 
-    init(persistence: Persistence, imageCache: ImageCache, settings: Settings, activities: ActivityManager) {
+    init(
+        persistence: Persistence,
+        imageCache: ImageCache,
+        settings: Settings,
+        activities: ActivityManager,
+        diagnostics: Diagnostics
+    ) {
         self.persistence = persistence
         self.imageCache = imageCache
         self.settings = settings
         self.activities = activities
+        self.diagnostics = diagnostics
         self.storageRoot = persistence.directory(named: "CopiedItems")
         self.shareStagingRoot = persistence.directory(named: "ShareStaging")
         self.ingestionPipeline = TrayIngestionPipeline(storageRoot: self.storageRoot)
@@ -56,7 +64,14 @@ final class TrayManager {
     }
 
     private func loadStore() {
-        guard let data = try? persistence.loadData(from: storeFile) else { return }
+        let data: Data
+        do {
+            guard let stored = try persistence.loadData(from: storeFile) else { return }
+            data = stored
+        } catch {
+            setStoreAside(error.localizedDescription)
+            return
+        }
         let root = storageRoot
         let isReadable: (String) -> Bool = {
             FileManager.default.isReadableFile(atPath: root.appendingPathComponent($0).path)
@@ -77,11 +92,24 @@ final class TrayManager {
                 try persistence.saveSynchronously(result.store, to: storeFile)
                 show(result)
             } catch {
-                loadIssue = "The existing tray could not be migrated safely: \(error.localizedDescription)"
+                canSave = false
+                loadIssue = "The old tray was not migrated. Changes are lost on quit: \(error.localizedDescription)"
             }
         } else {
-            try? persistence.writeBackupIfMissing(data, to: corruptBackupFile)
-            loadIssue = "The tray index is unreadable; stored files were left untouched."
+            setStoreAside("\(storeFile) is not a valid tray index.")
+        }
+    }
+
+    /// Without the rename, the next save would replace the real shelf with this empty one.
+    private func setStoreAside(_ reason: String) {
+        loadIssue = "The tray index is unreadable; stored files were left untouched."
+        do {
+            let kept = try persistence.setAside(storeFile)
+            diagnostics.report(source: "Tray", message: "\(reason) The old index is kept as \(kept).")
+        } catch {
+            canSave = false
+            loadIssue = "The tray index is unreadable. Changes are lost on quit."
+            diagnostics.report(source: "Tray", message: "\(reason) Renaming it failed: \(error.localizedDescription)")
         }
     }
 
@@ -608,6 +636,7 @@ final class TrayManager {
     }
 
     private func persist() {
+        guard canSave else { return }
         persistence.save(
             TrayStore(
                 schemaVersion: TrayStore.currentSchemaVersion,

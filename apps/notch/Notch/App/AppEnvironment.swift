@@ -64,7 +64,8 @@ final class AppEnvironment {
             persistence: persistence,
             imageCache: imageCache,
             settings: settings,
-            activities: activities
+            activities: activities,
+            diagnostics: diagnostics
         )
         self.tray = tray
         self.screenshots = ScreenshotMonitor(settings: settings, activities: activities, tray: tray)
