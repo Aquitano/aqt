@@ -22,7 +22,7 @@ export const testOwner = (path: string, packages: readonly WorkspacePackage[]) =
 
 /**
  * The packages to test for these changed files. A file outside every app and package, such as the
- * lockfile, the toolchain or CI config, selects all of them.
+ * lockfile, the toolchain or CI config, selects all of them, and so does this selector itself.
  */
 export function affectedPackages(
   packages: readonly WorkspacePackage[],
@@ -32,7 +32,7 @@ export function affectedPackages(
   const reached = new Set<WorkspacePackage>();
   for (const file of changedFiles) {
     const dir = owner(file, packages)?.dir ?? /^apps\/[^/]+(?=\/)/.exec(file)?.[0];
-    if (dir === undefined) return everything;
+    if (dir === undefined || isInside(file, "tools/stack")) return everything;
     for (const candidate of packages) if (isInside(candidate.dir, dir)) reached.add(candidate);
   }
   // A Set visits members added while iterating, so this follows dependents of dependents.

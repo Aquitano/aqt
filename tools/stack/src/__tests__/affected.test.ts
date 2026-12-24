@@ -18,6 +18,7 @@ const packages = [
   pkg("apps/gallery"),
   pkg("apps/gallery/db", [], false),
   pkg("apps/bank/webui"),
+  pkg("tools/stack"),
 ];
 const everything = packages.filter(({ hasTests }) => hasTests).map(({ dir }) => dir);
 const select = (...files: string[]) => affectedPackages(packages, files).map(({ dir }) => dir);
@@ -50,5 +51,6 @@ test("a file outside every app and package selects everything", () => {
   for (const file of ["bun.lock", "mise.toml", "vite.config.ts", ".github/workflows/ts.yml"]) {
     expect(select("apps/stash/web/src/app.tsx", file)).toEqual(everything);
   }
+  expect(select("tools/stack/src/test-packages.ts")).toEqual(everything);
   expect(select()).toEqual([]);
 });

@@ -20,6 +20,9 @@ permissions:
 concurrency:
   group: tracker-windows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
+env:
+  # Without the workspace, as the tracker workflow checks it.
+  GOWORK: "off"
 jobs:
   agent:
     runs-on: windows-latest
