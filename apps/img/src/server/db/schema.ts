@@ -84,4 +84,3 @@ export const apiKeys = sqliteTable(
 export type Album = typeof albums.$inferSelect;
 export type Spread = typeof spreads.$inferSelect;
 export type Photo = typeof photos.$inferSelect;
-export type ApiKey = typeof apiKeys.$inferSelect;

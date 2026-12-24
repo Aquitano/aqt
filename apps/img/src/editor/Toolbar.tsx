@@ -54,7 +54,6 @@ export function Toolbar() {
   const setMode = useEditor((state) => state.setMode);
   const setPanel = useEditor((state) => state.setPanel);
   const addElement = useEditor((state) => state.addElement);
-  const select = useEditor((state) => state.select);
   const setEditing = useEditor((state) => state.setEditing);
   const insertSpread = useEditor((state) => state.insertSpread);
   const removeSpread = useEditor((state) => state.removeSpread);
@@ -67,7 +66,6 @@ export function Toolbar() {
     if (!spread) return;
     const element = textElementFor(targetPage(spread.elements, selection));
     addElement(spread.id, element);
-    select(element.id);
     setEditing(element.id);
   };
 
@@ -272,7 +270,7 @@ function History() {
 const SAVE_LABEL = {
   saved: "Saved",
   saving: "Saving",
-  error: "Not saved. Edit again to retry.",
+  error: "Not saved. Retrying.",
 } satisfies Record<SaveStatus, string>;
 
 function SaveDot() {

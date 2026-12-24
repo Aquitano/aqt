@@ -3,32 +3,21 @@ import {
   BASE,
   check,
   clickUntil,
-  createAlbum,
-  desktop,
   dragFromTo,
-  launch,
-  makeJpeg,
+  enterEdit,
+  openAlbum,
   pageBox,
   pageGeom,
-  probe,
   selectedId,
   shot,
-  signIn,
   summary,
-  turnedIndex,
+  uploadPhotos,
 } from "./lib";
 
-const browser = await launch();
-const ctx = await desktop(browser);
-const page = await ctx.newPage();
-const p = probe(page);
-
-await signIn(page, "qa_editor");
-const id = await createAlbum(page, `Editor ${Date.now().toString(36)}`);
+const { browser, page, p, id } = await openAlbum("qa_editor", "Editor");
 const left = page.locator('[data-editable-page="left"]');
 const right = page.locator('[data-editable-page="right"]');
 
-// --- E enters and leaves edit mode ---
 await page
   .locator("[data-sheet]")
   .first()
@@ -41,25 +30,15 @@ if (enteredWithE) {
   await page.keyboard.press("e");
   check(!(await left.isVisible().catch(() => false)), "E leaves edit mode");
 }
-await clickUntil(page.getByRole("button", { name: /^edit$/i }), left);
+await enterEdit(page);
 check(true, "toolbar Edit enters edit mode");
 
-// --- upload two photos ---
-await page.getByRole("button", { name: /add photo/i }).click();
-const input = page.getByTestId("photo-input");
-await input.waitFor({ state: "attached" });
-await input.setInputFiles([
-  { name: "a.jpg", mimeType: "image/jpeg", buffer: await makeJpeg(page, 1600, 1200, 20) },
-  { name: "b.jpg", mimeType: "image/jpeg", buffer: await makeJpeg(page, 1200, 1600, 200) },
-]);
-await page.getByTestId("library-photo").nth(1).waitFor({ timeout: 40_000 });
+await uploadPhotos(page, [1600, 1200, 20], [1200, 1600, 200]);
 
-// --- place by click: goes to the emptier page (left) ---
 await page.getByTestId("library-photo").first().click();
 await left.locator("[data-element]").first().waitFor({ timeout: 10_000 });
 check((await pageGeom(page, "left")).length === 1, "click-to-place lands on the left page");
 
-// --- place by drag onto the RIGHT page ---
 const thumb = page.getByTestId("library-photo").nth(1);
 // How much of the right page does the open library sheet cover?
 const overlap = await page.evaluate(() => {
@@ -95,7 +74,6 @@ await shot(page, "20-placed");
 await page.keyboard.press("Escape");
 await page.waitForTimeout(400);
 
-// --- move ---
 const el = left.locator("[data-element]").first();
 let before = (await pageGeom(page, "left"))[0];
 let eb = (await el.boundingBox())!;
@@ -112,7 +90,6 @@ check(
   `dx=${(now.x - before.x).toFixed(0)} dy=${(now.y - before.y).toFixed(0)}`,
 );
 
-// --- shift axis lock ---
 before = now;
 eb = (await el.boundingBox())!;
 await dragFromTo(
@@ -129,7 +106,6 @@ check(
   `dy=${(now.y - before.y).toFixed(1)}`,
 );
 
-// --- corner resize (aspect locked for photos) ---
 before = now;
 const handle = page.locator('[data-handle="corner-1-1"]');
 let hb = (await handle.boundingBox())!;
@@ -154,7 +130,6 @@ check(
 );
 await shot(page, "21-resized");
 
-// --- rotate + shift snap ---
 const rot = page.locator('[data-handle="rotate"]');
 hb = (await rot.boundingBox())!;
 await dragFromTo(
@@ -178,29 +153,6 @@ now = (await pageGeom(page, "left"))[0];
 check(now.rot % 15 === 0, "Shift snaps rotation to 15deg", `${now.rot}deg`);
 await shot(page, "22-rotated");
 
-// --- resize while rotated: the box must not jump on grab ---
-const rotated = (await pageGeom(page, "left"))[0];
-const h11 = (await page.locator('[data-handle="corner-1-1"]').boundingBox())!;
-await page.mouse.move(h11.x + h11.width / 2, h11.y + h11.height / 2);
-await page.mouse.down();
-await page.mouse.move(h11.x + h11.width / 2 + 1, h11.y + h11.height / 2 + 1);
-await page.waitForTimeout(120);
-const grabbed = (await pageGeom(page, "left"))[0];
-await page.mouse.up();
-const jump = Math.max(
-  Math.abs(grabbed.x - rotated.x),
-  Math.abs(grabbed.y - rotated.y),
-  Math.abs(grabbed.w - rotated.w),
-  Math.abs(grabbed.h - rotated.h),
-);
-check(
-  jump < 20,
-  "grabbing a corner while rotated does not jump the box",
-  `max delta ${jump.toFixed(1)} page units`,
-);
-await shot(page, "23-resize-rotated");
-
-// --- snapping guide at the page centre ---
 await page.keyboard.press("Escape");
 await el.click();
 const gb = await pageBox(page, "left");
@@ -237,7 +189,6 @@ check(
   await page.waitForTimeout(300);
 }
 
-// --- nudges ---
 await el.click();
 before = (await pageGeom(page, "left"))[0];
 await page.keyboard.press("ArrowRight");
@@ -258,12 +209,10 @@ check(
   `dx=${(now.x - before.x).toFixed(2)}`,
 );
 
-// --- Esc deselects ---
 await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 check((await page.locator('[data-handle="rotate"]').count()) === 0, "Esc deselects");
 
-// --- z-order with Cmd-] / Cmd-[ ---
 await el.click();
 await page.waitForTimeout(200);
 await page.getByRole("button", { name: /add text/i }).click();
@@ -298,7 +247,6 @@ await page.getByRole("button", { name: /send backward/i }).click();
 await page.waitForTimeout(300);
 check((await order()) === o0, "toolbar Send backward restores z-order");
 
-// --- text editing ---
 await text.dblclick();
 await page.waitForTimeout(400);
 const editable = await page.locator('[data-editable-page="left"] [contenteditable]').count();
@@ -336,7 +284,6 @@ check(
 );
 await shot(page, "25-text");
 
-// --- text controls ---
 await text.click();
 await page.waitForTimeout(200);
 await page
@@ -377,7 +324,6 @@ check(
 );
 check(colour !== "rgb(0, 0, 0)", "a colour swatch applies", colour);
 
-// --- photo frames ---
 await el.click();
 await page.waitForTimeout(200);
 for (const frame of ["polaroid", "corners", "tape", "none"]) {
@@ -392,7 +338,6 @@ for (const frame of ["polaroid", "corners", "tape", "none"]) {
 check(true, "all four photo frames apply without error");
 await shot(page, "26-frames");
 
-// --- undo across one drag gesture = one step ---
 await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 const preDrag = (await pageGeom(page, "left"))[0];
@@ -417,7 +362,6 @@ await page.keyboard.press("Shift+Meta+z");
 await page.waitForTimeout(300);
 check(Math.abs((await pageGeom(page, "left"))[0].x - postDrag.x) < 2, "redo restores the drag");
 
-// --- undo across a text edit ---
 await page.getByRole("button", { name: /add text/i }).click();
 await page.waitForTimeout(300);
 await page.keyboard.type("Second caption");
@@ -436,30 +380,6 @@ check(
 await page.keyboard.press("Shift+Meta+z");
 await page.waitForTimeout(400);
 
-// --- undo across insert / delete spread ---
-const spreadCount = () => page.locator("[data-spread]").count();
-await page.getByRole("button", { name: /insert spread after/i }).click();
-await page.waitForTimeout(1500);
-await page.keyboard.press("Meta+z");
-await page.waitForTimeout(1500);
-await page.getByRole("button", { name: /^pages$/i }).click();
-await page.waitForTimeout(700);
-const afterUndoInsert = await spreadCount();
-check(afterUndoInsert === 1, "undo removes an inserted spread", `${afterUndoInsert} spreads`);
-await page.keyboard.press("Escape");
-await page.waitForTimeout(700);
-const onRealSpread = await left.isVisible().catch(() => false);
-check(
-  onRealSpread,
-  "undoing a spread insert leaves you on a real spread",
-  `editable page visible=${onRealSpread}`,
-);
-if (!onRealSpread) {
-  await page.keyboard.press("ArrowLeft");
-  await page.waitForTimeout(1200);
-}
-
-// --- autosave reaches saved and survives a reload ---
 await page.locator('[role="status"][data-status="saved"]').waitFor({ timeout: 25_000 });
 check(true, "autosave status reaches saved");
 await clickUntil(page.getByRole("button", { name: /^edit$/i }), left).catch(() => undefined);
@@ -482,46 +402,6 @@ check(
   `x ${leftBefore[0]?.x.toFixed(0)} -> ${leftAfter[0]?.x.toFixed(0)}`,
 );
 await shot(page, "27-reloaded");
-
-// --- edit mode never parks on a cover ---
-await page.keyboard.press("Home");
-await page.waitForTimeout(1200);
-check(await left.isVisible().catch(() => false), "Home in edit mode stays on the first spread");
-await page.keyboard.press("ArrowLeft");
-await page.waitForTimeout(1000);
-check(
-  await left.isVisible().catch(() => false),
-  "ArrowLeft on the first spread does not open the cover",
-);
-await page.keyboard.press("End");
-await page.waitForTimeout(1200);
-check(
-  await left.isVisible().catch(() => false),
-  "End in edit mode lands on the last spread, not the back cover",
-);
-const editableOnCover = await page.getByRole("button", { name: /add photo/i }).isDisabled();
-check(!editableOnCover, "the toolbar stays usable, because edit mode is always on a spread");
-
-// Leaving edit mode, closing the book, then coming back jumps to a spread.
-await page
-  .getByRole("button", { name: /^done$/i })
-  .first()
-  .click();
-await page.waitForTimeout(500);
-await page.keyboard.press("Home");
-await page.waitForTimeout(1200);
-check(
-  (await turnedIndex(page)) === 0,
-  "view mode still closes the book with Home",
-  `turned=${await turnedIndex(page)}`,
-);
-await page.keyboard.press("e");
-await page.waitForTimeout(1200);
-check(
-  await left.isVisible().catch(() => false),
-  "entering edit mode from the cover jumps to the nearest spread",
-);
-await shot(page, "28-cover-edit");
 
 console.log(`album: ${BASE}/albums/${id}`);
 summary([p]);

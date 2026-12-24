@@ -13,7 +13,7 @@ export const albumInput = type({ title: "string > 0", cover });
 
 export const albumPatch = type({ "title?": "string > 0", "cover?": cover });
 
-export const spreadInput = type({
+const spreadInput = type({
   /** Keep ids on a get -> edit -> put round trip; omitted ids are minted. */
   "id?": "string > 0",
   elements: elementList,
@@ -34,6 +34,5 @@ export const photoInput = type({
 
 export type AlbumInput = typeof albumInput.infer;
 export type AlbumPatch = typeof albumPatch.infer;
-export type SpreadInput = typeof spreadInput.infer;
 export type BookInput = typeof bookInput.infer;
 export type PhotoInput = typeof photoInput.infer;

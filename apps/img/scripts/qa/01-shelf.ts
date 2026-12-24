@@ -31,7 +31,6 @@ for (const material of materials) {
 check(true, "created albums with linen / leather / cloth");
 await shot(page, "02-shelf-three");
 
-// --- dark mode from the shelf's own toggle ---
 const toggle = page.getByRole("button", { name: /^theme$/i });
 check(
   (await toggle.count()) > 0,

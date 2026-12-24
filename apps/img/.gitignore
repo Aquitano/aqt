@@ -17,9 +17,5 @@ dist-ssr
 __unconfig*
 .clerk
 
-# e2e smoke artifacts
-scripts/e2e-out
-scripts/e2e-out-dev.log
-
 # qa artifacts
 scripts/qa/out

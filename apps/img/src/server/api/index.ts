@@ -3,7 +3,6 @@ import { type, type Type } from "arktype";
 import { albumInput, albumPatch, bookInput, photoInput } from "@/domain/api";
 import * as albums from "@/server/albums";
 import { currentUserId } from "@/server/auth";
-import type { Album, Photo, Spread } from "@/server/db/schema";
 import * as photos from "@/server/photos";
 import * as spreads from "@/server/spreads";
 
@@ -15,18 +14,6 @@ import * as spreads from "@/server/spreads";
  */
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-
-/** Every body the API sends back. */
-type ApiPayload =
-  | Album
-  | Album[]
-  | Photo[]
-  | (Photo & { uploadUrl: string; thumbUploadUrl: string })
-  | { album: Album | undefined; spreads: Spread[] }
-  | { error: string }
-  | { slug: string; url: string }
-  | { userId: string }
-  | undefined;
 
 type Context = {
   userId: string;
@@ -47,10 +34,6 @@ function on(method: Method, path: string, handler: Route["handler"]) {
   routes.push({ method, segments: path.split("/").filter(Boolean), handler });
 }
 
-function json(data: ApiPayload, status = 200) {
-  return Response.json(data, { status });
-}
-
 const noContent = () => new Response(null, { status: 204 });
 
 /** Parses and validates a JSON body; 400 with ArkType's summary otherwise. */
@@ -63,19 +46,19 @@ async function body<T extends Type>(request: Request, schema: T): Promise<T["inf
   return result;
 }
 
-on("GET", "/me", async ({ userId }) => json({ userId }));
+on("GET", "/me", async ({ userId }) => Response.json({ userId }));
 
-on("GET", "/albums", async ({ userId }) => json(await albums.listAlbums(userId)));
+on("GET", "/albums", async ({ userId }) => Response.json(await albums.listAlbums(userId)));
 on("POST", "/albums", async ({ userId, request }) =>
-  json(await albums.createAlbum(userId, await body(request, albumInput)), 201),
+  Response.json(await albums.createAlbum(userId, await body(request, albumInput)), { status: 201 }),
 );
 on("GET", "/albums/:albumId", async ({ userId, params }) => {
   const book = await albums.getAlbum(params.albumId, userId);
-  return book ? json(book) : json({ error: "Not found" }, 404);
+  return book ? Response.json(book) : Response.json({ error: "Not found" }, { status: 404 });
 });
 on("PATCH", "/albums/:albumId", async ({ userId, params, request }) => {
   await albums.updateAlbum(params.albumId, userId, await body(request, albumPatch));
-  return json(await albums.findOwnedAlbum(params.albumId, userId));
+  return Response.json(await albums.findOwnedAlbum(params.albumId, userId));
 });
 on("DELETE", "/albums/:albumId", async ({ userId, params }) => {
   await albums.deleteAlbum(params.albumId, userId);
@@ -88,28 +71,31 @@ on("PUT", "/albums/:albumId/book", async ({ userId, params, request }) => {
     await albums.updateAlbum(params.albumId, userId, patch);
   }
   const rows = await spreads.replaceSpreads(params.albumId, userId, list);
-  return json({ album: await albums.findOwnedAlbum(params.albumId, userId), spreads: rows });
+  return Response.json({
+    album: await albums.findOwnedAlbum(params.albumId, userId),
+    spreads: rows,
+  });
 });
 
 on("POST", "/albums/:albumId/share", async ({ userId, params, origin }) => {
   const slug = await albums.enableShare(params.albumId, userId);
-  return json({ slug, url: `${origin}/s/${slug}` });
+  return Response.json({ slug, url: `${origin}/s/${slug}` });
 });
 on("DELETE", "/albums/:albumId/share", async ({ userId, params }) => {
   await albums.disableShare(params.albumId, userId);
   return noContent();
 });
 
-on("GET", "/photos", async ({ userId }) => json(await photos.listPhotos(userId)));
+on("GET", "/photos", async ({ userId }) => Response.json(await photos.listPhotos(userId)));
 on("POST", "/photos", async ({ userId, request }) => {
   const photo = await photos.createPhoto(userId, await body(request, photoInput));
-  return json(
+  return Response.json(
     {
       ...photo,
       uploadUrl: `/api/photos/${photo.id}`,
       thumbUploadUrl: `/api/photos/${photo.id}?thumb=1`,
     },
-    201,
+    { status: 201 },
   );
 });
 on("DELETE", "/photos/:photoId", async ({ userId, params }) => {
@@ -137,9 +123,9 @@ function match(method: string, path: string) {
 /** Entry point for the splat route; `path` is everything after `/api/v1/`. */
 export async function handleApi(request: Request, path: string) {
   const found = match(request.method, path);
-  if (!found) return json({ error: "Not found" }, 404);
+  if (!found) return Response.json({ error: "Not found" }, { status: 404 });
   const userId = await currentUserId();
-  if (!userId) return json({ error: "Unauthorized" }, 401);
+  if (!userId) return Response.json({ error: "Unauthorized" }, { status: 401 });
   try {
     return await found.route.handler({
       userId,
@@ -149,7 +135,10 @@ export async function handleApi(request: Request, path: string) {
     });
   } catch (error) {
     if (error instanceof Response) {
-      return json({ error: (await error.text()) || error.statusText }, error.status);
+      return Response.json(
+        { error: (await error.text()) || error.statusText },
+        { status: error.status },
+      );
     }
     throw error;
   }

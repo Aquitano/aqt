@@ -7,7 +7,7 @@ import { type } from "arktype";
 
 import { bookInput } from "@/domain/api";
 
-import { ApiError, createClient, type Album, type Book, type Photo } from "./client";
+import { createClient, errorMessage, type Album, type Book, type Photo } from "./client";
 import { loadConfig, saveConfig } from "./config";
 import { bookDocument, coverFrom, importPhotos } from "./ops";
 
@@ -40,17 +40,8 @@ type CommandOutput =
   | { slug: string; url: string }
   | { userId: string };
 
-type Flags = {
-  json: boolean;
-  url?: string;
-  key?: string;
-  material?: string;
-  color?: string;
-  out?: string;
-};
-
 async function main(argv: string[]) {
-  const { values, positionals } = parseArgs({
+  const { values: flags, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
@@ -63,9 +54,8 @@ async function main(argv: string[]) {
       help: { type: "boolean", short: "h", default: false },
     },
   });
-  const flags: Flags = values;
   const [command, ...rest] = positionals;
-  if (values.help || !command) return print(USAGE);
+  if (flags.help || !command) return print(USAGE);
 
   if (command === "login") {
     if (!flags.url || !flags.key) throw new UsageError("login needs --url and --key");
@@ -187,12 +177,6 @@ class UsageError extends Error {}
 try {
   await main(process.argv.slice(2));
 } catch (error) {
-  const message =
-    error instanceof ApiError
-      ? `${error.message} (${error.status})`
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  process.stderr.write(message + "\n");
+  process.stderr.write(errorMessage(error) + "\n");
   process.exit(error instanceof UsageError ? 2 : 1);
 }

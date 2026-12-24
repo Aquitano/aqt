@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
 
-import { cover } from "@/domain/element";
+import { albumInput, albumPatch } from "@/domain/api";
 import * as albumsService from "@/server/albums";
 import { requireUser } from "@/server/auth";
 
@@ -20,11 +20,11 @@ export const getShared = createServerFn({ method: "GET" })
   .handler(({ data }) => albumsService.getSharedAlbum(data.slug));
 
 export const create = createServerFn({ method: "POST" })
-  .validator(type({ title: "string > 0", cover }))
+  .validator(albumInput)
   .handler(async ({ data }) => albumsService.createAlbum(await requireUser(), data));
 
 export const update = createServerFn({ method: "POST" })
-  .validator(type({ albumId: "string", "title?": "string > 0", "cover?": cover }))
+  .validator(albumPatch.and(albumIdInput))
   .handler(async ({ data: { albumId, ...patch } }) => {
     await albumsService.updateAlbum(albumId, await requireUser(), patch);
     return { ok: true } as const;
