@@ -40,7 +40,7 @@ final class ManualClock: Clock, @unchecked Sendable {
     func sleep(until deadline: Instant, tolerance _: Duration?) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 lock.withLock {
                     if Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
