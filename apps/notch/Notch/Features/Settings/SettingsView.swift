@@ -8,7 +8,6 @@ struct SettingsView: View {
     @Bindable var settings: Settings
     @Environment(AgentManager.self) private var agents
     @Environment(MediaManager.self) private var media
-    @Environment(AudioVisualizerManager.self) private var visualizer
     @Environment(ShortcutsManager.self) private var shortcuts
     @Environment(PowerModeController.self) private var powerMode
     @Environment(TrayManager.self) private var tray
@@ -448,23 +447,6 @@ extension SettingsView {
     private var mediaSection: some View {
         Section("Media") {
             Toggle("Show compact Now Playing", isOn: $settings.media.compactNowPlaying)
-            Toggle("Live three-band audio visualizer", isOn: Binding(
-                get: { settings.media.audioVisualizer },
-                set: { enabled in
-                    settings.media.audioVisualizer = enabled
-                    if enabled {
-                        visualizer.requestPermission()
-                    } else {
-                        visualizer.setActive(false)
-                    }
-                }
-            ))
-            .disabled(!settings.media.compactNowPlaying)
-
-            if settings.media.audioVisualizer {
-                visualizerStatus
-            }
-
             Toggle("System-wide Now Playing (adapter)", isOn: $settings.media.systemWideAdapter)
             if settings.media.systemWideAdapter {
                 switch media.adapterState {
@@ -483,32 +465,6 @@ extension SettingsView {
             Text("The audited adapter is included with Notch. Changes to this toggle take effect after relaunch.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        }
-        .onAppear {
-            visualizer.refreshPermissionState(required: settings.media.audioVisualizer)
-        }
-    }
-
-    @ViewBuilder
-    private var visualizerStatus: some View {
-        switch visualizer.captureState {
-        case .idle:
-            Text("The meter captures only while compact Now Playing is visible and audio is playing.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .permissionRequired:
-            LabeledContent {
-                Button("Open") { PrivacyPane.screenRecording.open() }
-                    .controlSize(.small)
-            } label: {
-                StatusLine.warning("Allow Screen & System Audio Recording")
-            }
-        case .starting:
-            StatusLine.waiting("Starting live audio meter…")
-        case .active:
-            StatusLine.ok("Live audio meter is active")
-        case let .failed(reason):
-            StatusLine.warning(reason)
         }
     }
 
@@ -874,7 +830,6 @@ private struct VirtualNotchPreview: View {
 private enum PrivacyPane: String, CaseIterable, Identifiable {
     case inputMonitoring
     case accessibility
-    case screenRecording
     case calendars
     case automation
     case location
@@ -887,7 +842,6 @@ private enum PrivacyPane: String, CaseIterable, Identifiable {
         switch self {
         case .inputMonitoring: "Input Monitoring"
         case .accessibility: "Accessibility"
-        case .screenRecording: "Screen & System Audio Recording"
         case .calendars: "Calendars"
         case .automation: "Automation"
         case .location: "Location Services"
@@ -899,7 +853,6 @@ private enum PrivacyPane: String, CaseIterable, Identifiable {
         switch self {
         case .inputMonitoring: return base + "Privacy_ListenEvent"
         case .accessibility: return base + "Privacy_Accessibility"
-        case .screenRecording: return base + "Privacy_ScreenCapture"
         case .calendars: return base + "Privacy_Calendars"
         case .automation: return base + "Privacy_Automation"
         case .location: return base + "Privacy_LocationServices"

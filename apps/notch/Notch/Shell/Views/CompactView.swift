@@ -2,18 +2,16 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// No render loop and no `repeatForever`: the meter is fed by capture samples, and everything else is one-shot.
+/// No render loop and no `repeatForever`: every animation is one-shot.
 struct CompactView: View {
     let namespace: Namespace.ID
 
     @Environment(MediaManager.self) private var media
     @Environment(ActivityManager.self) private var activities
     @Environment(Settings.self) private var settings
-    @Environment(AppEnvironment.self) private var env
     @Environment(TrayManager.self) private var tray
 
     @Environment(\.notchGeometry) private var notchSize
-    @Environment(\.notchControlsSharedRendering) private var controlsSharedRendering
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -86,25 +84,9 @@ struct CompactView: View {
         settings.media.compactNowPlaying && !media.track.isEmpty
     }
 
-    private var visualizerRequested: Bool {
-        showCompactMedia
-            && settings.media.audioVisualizer
-            && media.track.isPlaying
-            && env.renderingActive
-    }
-
-    @ViewBuilder
+    /// Keeps the flanking slots symmetrical, so album art never shifts the physical notch off-centre.
     private var mediaTrailing: some View {
-        if settings.media.audioVisualizer {
-            CompactAudioVisualizer(
-                requested: visualizerRequested,
-                controlsCapture: controlsSharedRendering
-            )
-        } else {
-            // Keep the flanking slots symmetrical so album art never shifts the
-            // physical notch off-centre when the meter is disabled.
-            Color.clear.frame(width: 14, height: 12)
-        }
+        Color.clear.frame(width: 14, height: 12)
     }
 
     private var artSize: CGFloat {
@@ -207,69 +189,5 @@ struct CompactView: View {
     private func popScale(_ phase: Int) -> CGFloat {
         guard !reduceMotion else { return 1 }
         return phase == 1 ? 1.06 : 1.0
-    }
-}
-
-/// A separate leaf so 30 fps level updates do not rebuild the compact layout.
-private struct CompactAudioVisualizer: View {
-    @Environment(AudioVisualizerManager.self) private var visualizer
-
-    let requested: Bool
-    let controlsCapture: Bool
-
-    var body: some View {
-        LiveAudioVisualizer(levels: visualizer.levels)
-            .onChange(of: requested, initial: true) { _, active in
-                if controlsCapture {
-                    visualizer.setActive(active)
-                }
-            }
-            .onChange(of: controlsCapture) { wasControlling, isControlling in
-                if wasControlling {
-                    visualizer.setActive(false)
-                }
-                if isControlling {
-                    visualizer.setActive(requested)
-                }
-            }
-            .onDisappear {
-                if controlsCapture {
-                    visualizer.setActive(false)
-                }
-            }
-    }
-}
-
-/// The analyzer already applies attack and release; animating here would only add lag.
-private struct LiveAudioVisualizer: View {
-    let levels: AudioLevels
-
-    private let barCount = 3
-    private let barWidth: CGFloat = 3
-    private let maxHeight: CGFloat = 12
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            ForEach(0 ..< barCount, id: \.self) { index in
-                Rectangle()
-                    .fill(.white)
-                    .frame(width: barWidth, height: height(for: level(at: index)))
-            }
-        }
-        .frame(height: maxHeight, alignment: .bottom)
-        .accessibilityHidden(true)
-    }
-
-    private func level(at index: Int) -> Float {
-        switch index {
-        case 0: levels.low
-        case 1: levels.mid
-        default: levels.high
-        }
-    }
-
-    private func height(for level: Float) -> CGFloat {
-        let clamped = min(1, max(0, CGFloat(level)))
-        return 2 + round(clamped * 5) * 2
     }
 }

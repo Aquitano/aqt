@@ -5,9 +5,6 @@ extension EnvironmentValues {
 
     @Entry var notchExpandedWidth: CGFloat = NotchMetrics.expandedWidth
 
-    /// Only one host may start or stop shared capture; the others render its samples.
-    @Entry var notchControlsSharedRendering: Bool = true
-
     /// Whether this host draws detached pill chrome instead of a top-edge notch.
     @Entry var notchUsesVirtualChrome: Bool = false
 

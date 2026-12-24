@@ -14,7 +14,6 @@ final class NotchPanelHost {
     private let hostingView: NSHostingView<AnyView>
     private(set) var geometry: ScreenGeometry
     private var showsHUD = false
-    private var controlsSharedRendering = false
 
     var onPointerEvent: (() -> Void)?
     var onHoverSensorEntered: (() -> Void)?
@@ -46,17 +45,11 @@ final class NotchPanelHost {
         rebuildRoot()
     }
 
-    func update(
-        geometry: ScreenGeometry,
-        showsHUD: Bool,
-        controlsSharedRendering: Bool
-    ) {
+    func update(geometry: ScreenGeometry, showsHUD: Bool) {
         let geometryChanged = geometry != self.geometry
         let roleChanged = showsHUD != self.showsHUD
-            || controlsSharedRendering != self.controlsSharedRendering
         self.geometry = geometry
         self.showsHUD = showsHUD
-        self.controlsSharedRendering = controlsSharedRendering
 
         if geometryChanged {
             panel.setFrame(geometry.panelFrame, display: true)
@@ -89,7 +82,6 @@ final class NotchPanelHost {
             .environment(\.notchGeometry, geometry.notchSize)
             .environment(\.notchExpandedWidth, geometry.expandedWidth)
             .environment(\.notchUsesVirtualChrome, geometry.usesVirtualChrome)
-            .environment(\.notchControlsSharedRendering, controlsSharedRendering)
             .environment(\.notchDisplayKey, displayKey)
             .injectNotchEnvironment(env, state: state)
         hostingView.rootView = AnyView(root)

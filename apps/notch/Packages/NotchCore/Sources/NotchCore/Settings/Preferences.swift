@@ -53,9 +53,6 @@ package struct Preferences: Codable, Equatable {
         package init() {}
         package var systemWideAdapter = true
         package var compactNowPlaying = true
-        /// Capturing real system-audio levels requires an explicit privacy grant.
-        /// Opt-in so an update never surprises the user with a prompt.
-        package var audioVisualizer = false
     }
 
     package struct Tray: Codable, Equatable {
@@ -182,7 +179,6 @@ extension Preferences {
 
         legacy.bool("enableMediaAdapter", &p.media.systemWideAdapter)
         legacy.bool("showCompactNowPlaying", &p.media.compactNowPlaying)
-        legacy.bool("showAudioVisualizer", &p.media.audioVisualizer)
 
         legacy.int("trayTTLDays", &p.tray.ttlDays)
         legacy.bool("trayMoveEnabled", &p.tray.moveEnabled)

@@ -17,7 +17,6 @@ final class AppEnvironment {
 
     let activities: ActivityManager
     let media: MediaManager
-    let audioVisualizer: AudioVisualizerManager
     let hud: HUDManager
     let tray: TrayManager
     let screenshots: ScreenshotMonitor
@@ -35,8 +34,6 @@ final class AppEnvironment {
 
     /// Set by the AppDelegate once the window exists. Weak to avoid a retain cycle.
     @ObservationIgnored weak var windowController: NotchWindowController?
-
-    private(set) var renderingActive = true
 
     private var shareCoordinator: ShareCoordinator?
 
@@ -62,7 +59,6 @@ final class AppEnvironment {
         self.activities = activities
 
         self.media = MediaManager(activities: activities, imageCache: imageCache, settings: settings)
-        self.audioVisualizer = AudioVisualizerManager()
         self.hud = HUDManager(settings: settings, audio: audio, diagnostics: diagnostics)
         let tray = TrayManager(
             persistence: persistence,
@@ -112,14 +108,6 @@ final class AppEnvironment {
         weather.start()
         bluetooth.start()
         focus.start()
-    }
-
-    func setRenderingActive(_ active: Bool) {
-        guard renderingActive != active else { return }
-        renderingActive = active
-        if !active {
-            audioVisualizer.setActive(false)
-        }
     }
 
     /// The drop URLs die when the handler returns, so the bytes are copied into a staging folder first.
@@ -256,7 +244,6 @@ extension View {
             .environment(state)
             .environment(env.activities)
             .environment(env.media)
-            .environment(env.audioVisualizer)
             .environment(env.hud)
             .environment(env.tray)
             .environment(env.screenshots)

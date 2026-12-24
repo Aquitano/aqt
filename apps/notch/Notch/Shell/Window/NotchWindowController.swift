@@ -101,11 +101,7 @@ final class NotchWindowController {
                 virtualMode: env.settings.display.virtualNotchMode
             )
             if let host = hosts[display.key] {
-                host.update(
-                    geometry: geometry,
-                    showsHUD: false,
-                    controlsSharedRendering: false
-                )
+                host.update(geometry: geometry, showsHUD: false)
             } else {
                 let host = NotchPanelHost(
                     env: env, geometry: geometry,
@@ -162,26 +158,10 @@ final class NotchWindowController {
         return instruction
     }
 
-    /// Old role holders first and the new primary last, so a secondary CompactView cannot stop capture after the new
-    /// primary started it.
     private func updateHostRoles() {
         let primaryKey = DisplayHostPolicy.key(preferring: activeDisplayKey, interactionHostKey, in: Set(hosts.keys))
-        let orderedKeys = hosts.keys.sorted { lhs, rhs in
-            if lhs == primaryKey {
-                return false
-            }
-            if rhs == primaryKey {
-                return true
-            }
-            return lhs < rhs
-        }
-        for key in orderedKeys {
-            guard let host = hosts[key] else { continue }
-            host.update(
-                geometry: host.geometry,
-                showsHUD: key == primaryKey,
-                controlsSharedRendering: key == primaryKey
-            )
+        for (key, host) in hosts {
+            host.update(geometry: host.geometry, showsHUD: key == primaryKey)
         }
     }
 
@@ -243,13 +223,6 @@ final class NotchWindowController {
             watch({ (env.notch.states.mapValues(\.presentation), env.hud.isVisible) }) { [weak self] _, hudVisible in
                 self?.presentationsChanged(hudVisible: hudVisible)
             },
-            Task { @MainActor [weak self] in
-                for await _ in NotificationCenter.default.notifications(
-                    named: NSWindow.didChangeOcclusionStateNotification
-                ) {
-                    self?.renderingVisibilityChanged()
-                }
-            },
             watch({
                 _ = env.media.track
                 _ = env.activities.activities
@@ -272,7 +245,6 @@ final class NotchWindowController {
             host.applyVisibility(hudVisible: env.hud.isVisible)
         }
         updatePassthrough()
-        renderingVisibilityChanged()
     }
 
     /// Pointer moves arrive through each host's `HoverSensorPanel` or the panel itself, so the app is not woken by
@@ -564,13 +536,6 @@ final class NotchWindowController {
             dropActive: host.state.isDropActive,
             tabBarStyle: env.settings.notch.tabBarStyle
         )
-    }
-
-    private func renderingVisibilityChanged() {
-        let active = hosts.values.contains {
-            $0.panel.isVisible && $0.panel.occlusionState.contains(.visible)
-        }
-        env.setRenderingActive(active)
     }
 
     private func scrollWheel(_ event: NSEvent) {
