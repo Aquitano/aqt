@@ -179,27 +179,6 @@ struct TrayStoreTests {
         #expect((entries ?? []) == [])
     }
 
-    @Test func pipelineSameVolumeMovePublishesManagedPayloadAndRemovesSource() throws {
-        let root = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("move-me.txt")
-        try Data("move".utf8).write(to: source)
-        let storage = root.appendingPathComponent("storage", isDirectory: true)
-        let pipeline = TrayIngestionPipeline(storageRoot: storage)
-        let item = try pipeline.materializeMovingFile(
-            source, typeIdentifier: UTType.plainText.identifier,
-            context: .init(
-                collectionID: TrayCollection.shelfID, expiresAt: nil,
-                addedAt: Date(timeIntervalSince1970: 100)
-            )
-        )
-        #expect(!FileManager.default.fileExists(atPath: source.path))
-        #expect(FileManager.default.isReadableFile(
-            atPath: item.url(relativeTo: storage).path
-        ))
-        #expect(item.byteSize == 4)
-    }
-
     @Test func backupIsCreatedOnceAndCanBeRetiredAfterCleanLaunch() throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -226,17 +205,6 @@ struct TrayStoreTests {
         let updated = TrayExpiryPolicy.applying(days: 7, to: [first, second])
         #expect(updated[0].expiresAt == now.addingTimeInterval(7 * 86400))
         #expect(TrayExpiryPresentation.make(for: first, now: now, lifetimeDays: 2)?.label == "2d left")
-    }
-
-    @Test func moveEligibility() {
-        #expect(TrayMoveEligibility.evaluate(.init(
-            isFileURL: true, isWritable: true, volumeIsReadOnly: false,
-            isUbiquitous: false, isDownloaded: true
-        )) == .eligible)
-        #expect(TrayMoveEligibility.evaluate(.init(
-            isFileURL: true, isWritable: true, volumeIsReadOnly: false,
-            isUbiquitous: true, isDownloaded: false
-        )) == .copyOnly)
     }
 
     private func fixtureItem() -> TrayItem {

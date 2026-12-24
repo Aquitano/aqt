@@ -674,10 +674,6 @@ extension SettingsView {
             Button("Apply to Existing Unpinned Items") {
                 tray.applyGlobalTTLToExistingItems()
             }
-            Toggle("Allow Option-drag to move originals", isOn: $settings.tray.moveEnabled)
-            Text("When enabled, Option-drop removes eligible originals only after Notch verifies its managed copy.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             Toggle("Offer new screenshots in Notch", isOn: $settings.tray.offerScreenshots)
             Text(
                 "Watches only your configured screenshot folder and never copies a screenshot until you choose Add to Shelf."

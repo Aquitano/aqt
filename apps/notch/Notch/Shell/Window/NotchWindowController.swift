@@ -364,9 +364,6 @@ final class NotchWindowController {
             installDragUpMonitor()
         }
         guard let host = dragHost else { return }
-        host.state.isOptionMoveActive = env.settings.tray.moveEnabled
-            && NSEvent.modifierFlags.contains(.option)
-            && !originalFileURLsForDrop().isEmpty
         let zone = dropZone(for: mouse, host: host)
         if host.state.activeDropZone != zone {
             host.state.activeDropZone = zone
@@ -385,18 +382,6 @@ final class NotchWindowController {
     func dropZoneAtCursor() -> DropZone {
         let host = dragHost ?? hostAtCursor() ?? interactionHost
         return host.map { dropZone(for: NSEvent.mouseLocation, host: $0) } ?? .keep
-    }
-
-    func originalFileURLsForDrop() -> [URL] {
-        guard env.settings.tray.moveEnabled else { return [] }
-        let pasteboard = NSPasteboard(name: .drag)
-        let urls = pasteboard.readObjects(
-            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] ?? []
-        guard !urls.isEmpty,
-              urls.allSatisfy({ TrayManager.moveEligibility(for: $0) == .eligible })
-        else { return [] }
-        return urls
     }
 
     private func dragEnded() {

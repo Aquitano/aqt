@@ -58,7 +58,6 @@ package struct Preferences: Codable, Equatable {
     package struct Tray: Codable, Equatable {
         package init() {}
         package var ttlDays = 7
-        package var moveEnabled = false
         package var offerScreenshots = false
         package var lastCollectionID = TrayCollection.shelfID.uuidString
         package var shareMethod = ShareMethod.airdrop
@@ -181,7 +180,6 @@ extension Preferences {
         legacy.bool("showCompactNowPlaying", &p.media.compactNowPlaying)
 
         legacy.int("trayTTLDays", &p.tray.ttlDays)
-        legacy.bool("trayMoveEnabled", &p.tray.moveEnabled)
         legacy.bool("offerScreenshots", &p.tray.offerScreenshots)
         legacy.string("trayLastCollectionID", &p.tray.lastCollectionID)
         legacy.raw("shareMethod", &p.tray.shareMethod)

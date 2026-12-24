@@ -50,30 +50,3 @@ package enum TrayExpiryPolicy {
         }
     }
 }
-
-package struct TrayMoveSourceDescriptor: Equatable, Sendable {
-    package var isFileURL: Bool
-    package var isWritable: Bool
-    package var volumeIsReadOnly: Bool
-    package var isUbiquitous: Bool
-    package var isDownloaded: Bool
-
-    package init(isFileURL: Bool, isWritable: Bool, volumeIsReadOnly: Bool, isUbiquitous: Bool, isDownloaded: Bool) {
-        self.isFileURL = isFileURL
-        self.isWritable = isWritable
-        self.volumeIsReadOnly = volumeIsReadOnly
-        self.isUbiquitous = isUbiquitous
-        self.isDownloaded = isDownloaded
-    }
-}
-
-package enum TrayMoveEligibility: Equatable, Sendable {
-    case eligible
-    case copyOnly
-
-    package static func evaluate(_ source: TrayMoveSourceDescriptor) -> Self {
-        guard source.isFileURL, source.isWritable, !source.volumeIsReadOnly,
-              !source.isUbiquitous || source.isDownloaded else { return .copyOnly }
-        return .eligible
-    }
-}

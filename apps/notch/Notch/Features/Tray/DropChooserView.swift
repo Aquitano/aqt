@@ -11,7 +11,7 @@ struct DropChooserView: View {
             zone(
                 .keep,
                 title: keepTitle,
-                subtitle: keepSubtitle,
+                subtitle: "Add to Shelf",
                 systemImage: "tray.and.arrow.down.fill"
             )
             zone(
@@ -25,18 +25,11 @@ struct DropChooserView: View {
     }
 
     private var keepTitle: String {
-        if state.isOptionMoveActive {
-            return "Move to Shelf"
-        }
         switch state.activeDropRepresentation {
-        case .webURL: return "Keep Link"
-        case .plainText: return "Keep Text"
-        default: return "Keep"
+        case .webURL: "Keep Link"
+        case .plainText: "Keep Text"
+        default: "Keep"
         }
-    }
-
-    private var keepSubtitle: String {
-        state.isOptionMoveActive ? "Original removed after verification" : "Add to Shelf"
     }
 
     private var shareTitle: String {

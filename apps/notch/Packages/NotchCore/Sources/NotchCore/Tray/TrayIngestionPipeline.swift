@@ -58,20 +58,6 @@ package struct TrayIngestionPipeline: Sendable {
         }
     }
 
-    /// If anything fails after the move, the source is restored before the managed folder is removed.
-    package func materializeMovingFile(
-        _ source: URL,
-        typeIdentifier: String,
-        context: TrayIngestionContext
-    ) throws -> TrayItem {
-        try store(
-            name: source.lastPathComponent, kind: Self.fileKind(typeIdentifier),
-            typeIdentifier: typeIdentifier, context: context,
-            write: { try FileManager.default.moveItem(at: source, to: $0) },
-            undo: { try? FileManager.default.moveItem(at: $0, to: source) }
-        )
-    }
-
     private func store(
         name proposedName: String,
         kind: TrayItemKind,
@@ -79,8 +65,7 @@ package struct TrayIngestionPipeline: Sendable {
         sourceURL: String? = nil,
         text: String? = nil,
         context: TrayIngestionContext,
-        write: (URL) throws -> Void,
-        undo: (URL) -> Void = { _ in }
+        write: (URL) throws -> Void
     ) throws -> TrayItem {
         let name = try Self.validatedName(proposedName)
         let id = UUID()
@@ -89,18 +74,11 @@ package struct TrayIngestionPipeline: Sendable {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try write(destination)
-            let size: Int64
-            do {
-                size = try Self.byteSize(of: destination)
-            } catch {
-                undo(destination)
-                throw error
-            }
-            return TrayItem(
+            return try TrayItem(
                 id: id, kind: kind, displayName: name,
                 relativePath: "\(id.uuidString)/\(name)",
                 text: text, sourceURL: sourceURL,
-                typeIdentifier: typeIdentifier, byteSize: size,
+                typeIdentifier: typeIdentifier, byteSize: Self.byteSize(of: destination),
                 addedAt: context.addedAt, expiresAt: context.expiresAt,
                 collectionID: context.collectionID,
                 isPinned: context.expiresAt == nil

@@ -33,7 +33,6 @@ final class NotchState {
 
     var activeDropZone: DropZone?
     var activeDropRepresentation: TrayRepresentationKind?
-    var isOptionMoveActive = false
 
     /// Keeps the expanded body mounted until the close animation ends.
     var isCollapsing: Bool = false
@@ -126,7 +125,6 @@ final class NotchState {
         // the zone here would race that and misroute the drop to the shelf.
         isDropActive = false
         activeDropRepresentation = nil
-        isOptionMoveActive = false
     }
 
     /// Never `.hidden`: with the panel ordered out, hovering the notch could not reopen it.

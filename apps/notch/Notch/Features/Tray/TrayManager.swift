@@ -116,13 +116,7 @@ final class TrayManager {
     }
 
     /// Returns immediately (correct drop animation); ingestion continues async.
-    func handleDrop(
-        _ providers: [NSItemProvider],
-        moveOriginalURLs: [URL] = []
-    ) -> Bool {
-        if settings.tray.moveEnabled, !moveOriginalURLs.isEmpty {
-            return moveOriginalFiles(moveOriginalURLs, collectionID: activeCollectionID)
-        }
+    func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         guard !providers.isEmpty else { return false }
         let batch = ProviderBatch<TrayItem>()
         for provider in providers {
@@ -613,73 +607,6 @@ final class TrayManager {
         }
     }
 
-    private func moveOriginalFiles(_ urls: [URL], collectionID: UUID) -> Bool {
-        var seen = Set<String>()
-        let sources = urls.filter {
-            $0.isFileURL && seen.insert($0.standardizedFileURL.path).inserted
-        }
-        guard !sources.isEmpty else { return false }
-        let pipeline = ingestionPipeline
-        let root = storageRoot
-        let context = ingestionContext(collectionID: collectionID)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcomes = sources.map { Self.moveIn($0, root: root, pipeline: pipeline, context: context) }
-            let items = outcomes.compactMap(\.item)
-            let retained = outcomes.count(where: { $0.item != nil && $0.originalRetained })
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.add(items, failedCount: outcomes.count - items.count)
-                if retained > 0 {
-                    self.warn("Copied; Original Retained", "\(retained) source item(s) could not be removed")
-                } else if !items.isEmpty {
-                    self.activities.peek(
-                        title: "Moved to \(self.activeCollection.name)",
-                        message: items.count == 1 ? items[0].displayName : "\(items.count) items",
-                        symbol: "tray.and.arrow.down.fill", tint: .success
-                    )
-                }
-            }
-        }
-        return true
-    }
-
-    /// Renames on the same volume. Across volumes it copies, checks the copy, and only then deletes the original.
-    private nonisolated static func moveIn(
-        _ source: URL,
-        root: URL,
-        pipeline: TrayIngestionPipeline,
-        context: TrayIngestionContext
-    ) -> (item: TrayItem?, originalRetained: Bool) {
-        guard moveEligibility(for: source) == .eligible else {
-            return (try? pipeline.materialize(fileInput(source), context: context), true)
-        }
-        let coordinator = NSFileCoordinator()
-        if isSameVolume(source, root),
-           let moved = coordinateSameVolumeMove(
-               source: source, coordinator: coordinator, pipeline: pipeline, context: context
-           )
-        {
-            return (moved, false)
-        }
-
-        var error: NSError?
-        var copy: TrayItem?
-        coordinator.coordinate(readingItemAt: source, options: [], error: &error) { url in
-            copy = try? pipeline.materialize(fileInput(url), context: context)
-        }
-        guard let copy else { return (nil, true) }
-        guard error == nil, verifyManaged(item: copy, root: root) else {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent(copy.id.uuidString, isDirectory: true))
-            return (nil, true)
-        }
-
-        var removed = false
-        coordinator.coordinate(writingItemAt: source, options: .forDeleting, error: &error) { url in
-            removed = (try? FileManager.default.removeItem(at: url)) != nil
-        }
-        return (copy, !removed || error != nil)
-    }
-
     private func persist() {
         persistence.save(
             TrayStore(
@@ -778,61 +705,6 @@ final class TrayManager {
         }
         return UTType(filenameExtension: url.pathExtension)?.identifier
             ?? UTType.data.identifier
-    }
-
-    nonisolated static func moveEligibility(for source: URL) -> TrayMoveEligibility {
-        let values = try? source.resourceValues(forKeys: [
-            .volumeIsReadOnlyKey, .isUbiquitousItemKey,
-            .ubiquitousItemDownloadingStatusKey,
-        ])
-        let descriptor = TrayMoveSourceDescriptor(
-            isFileURL: source.isFileURL,
-            isWritable: FileManager.default.isWritableFile(
-                atPath: source.deletingLastPathComponent().path
-            ),
-            volumeIsReadOnly: values?.volumeIsReadOnly ?? true,
-            isUbiquitous: values?.isUbiquitousItem ?? false,
-            isDownloaded: values?.isUbiquitousItem != true
-                || values?.ubiquitousItemDownloadingStatus == .current
-        )
-        return TrayMoveEligibility.evaluate(descriptor)
-    }
-
-    private nonisolated static func isSameVolume(_ source: URL, _ destinationRoot: URL) -> Bool {
-        let sourceID = try? source.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
-        let destinationID = try? destinationRoot.resourceValues(
-            forKeys: [.volumeIdentifierKey]
-        ).volumeIdentifier
-        guard let sourceID, let destinationID else { return false }
-        return String(describing: sourceID) == String(describing: destinationID)
-    }
-
-    private nonisolated static func coordinateSameVolumeMove(
-        source: URL,
-        coordinator: NSFileCoordinator,
-        pipeline: TrayIngestionPipeline,
-        context: TrayIngestionContext
-    ) -> TrayItem? {
-        var coordinationError: NSError?
-        var item: TrayItem?
-        coordinator.coordinate(
-            writingItemAt: source, options: .forMoving, error: &coordinationError
-        ) { coordinatedURL in
-            item = try? pipeline.materializeMovingFile(
-                coordinatedURL,
-                typeIdentifier: inferredTypeIdentifier(for: coordinatedURL),
-                context: context
-            )
-        }
-        return coordinationError == nil ? item : nil
-    }
-
-    private nonisolated static func verifyManaged(item: TrayItem, root: URL) -> Bool {
-        let url = item.url(relativeTo: root)
-        guard FileManager.default.isReadableFile(atPath: url.path),
-              let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
-        else { return false }
-        return values.isDirectory == true || Int64(values.fileSize ?? -1) == item.byteSize
     }
 
     private nonisolated static func webURL(from value: NSSecureCoding?) -> URL? {
