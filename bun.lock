@@ -344,7 +344,6 @@
     "apps/turnstash/bench": {
       "name": "@aqt/turnstash-bench",
       "devDependencies": {
-        "@aqt/turnstash-api": "workspace:*",
         "@types/bun": "catalog:",
         "effect": "catalog:",
         "typescript": "catalog:",

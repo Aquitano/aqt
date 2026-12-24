@@ -7,7 +7,6 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@aqt/turnstash-api": "workspace:*",
     "@types/bun": "catalog:",
     "effect": "catalog:",
     "typescript": "catalog:"
