@@ -52,7 +52,10 @@ async function changedFiles(since: string): Promise<string[] | undefined> {
 }
 
 const packages = await workspacePackages();
-const testFiles = await $`git ls-files -z -- '*.test.ts' '*.test.tsx'`.cwd(WORKSPACE_ROOT).text();
+const testFiles =
+  await $`git ls-files --cached --others --exclude-standard -z -- '*.test.ts' '*.test.tsx'`
+    .cwd(WORKSPACE_ROOT)
+    .text();
 const uncovered = paths(testFiles).filter((path) => testOwner(path, packages) === undefined);
 if (uncovered.length > 0) {
   throw new Error(`No package.json with a test script covers:\n${uncovered.join("\n")}`);

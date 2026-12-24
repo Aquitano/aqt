@@ -3,6 +3,10 @@ description: >-
   Restore Go's build, test and lint caches, so a pull request runs only the tests whose code, files
   or environment differ from the last run on main. Runs outside pull requests forget the cached test
   results and run everything. A changed toolchain, lint or CI config matches no cache.
+inputs:
+  tools:
+    description: Identifies the versions of programs that the tests run, which Go does not track
+    default: none
 outputs:
   key:
     description: The key to save the caches under
@@ -25,8 +29,8 @@ runs:
         path: |
           ~/.cache/go-build
           ~/.cache/golangci-lint
-        key: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ github.sha }}
-        restore-keys: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-
+        key: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ inputs.tools }}-${{ github.sha }}
+        restore-keys: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ inputs.tools }}-
     - name: Forget cached test results
       if: github.event_name != 'pull_request'
       shell: bash

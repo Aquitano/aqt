@@ -60,10 +60,16 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: go
-      # The disk scanner's extraction tests call these tools.
-      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl tesseract-ocr poppler-utils
+      # The disk scanner's extraction tests call these tools, so another version of one reruns the tests.
+      - id: tools
+        run: |
+          tools=(libimage-exiftool-perl tesseract-ocr poppler-utils)
+          sudo apt-get update && sudo apt-get install -y "${tools[@]}"
+          echo "versions=$(dpkg-query --show "${tools[@]}" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/go-cache
         id: go-cache
+        with:
+          tools: ${{ steps.tools.outputs.versions }}
       - run: mise run bank:go:test
       - uses: actions/cache/save@v6
         if: steps.go-cache.outputs.save == 'true'

@@ -25,7 +25,7 @@ run = "mise run test:suites"
 
 [tasks."test:all"]
 description = "Run every TypeScript and Go test, ignoring cached results"
-env = { GOFLAGS = "-count=1" }
+env = { GOFLAGS = "-count=1", TEST_SINCE = "" }
 run = "mise run test:suites"
 
 [tasks."test:suites"]
