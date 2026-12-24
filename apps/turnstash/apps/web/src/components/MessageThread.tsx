@@ -9,7 +9,7 @@ import { Link } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { absurd } from "effect/Function";
 import { ReceiptTextIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 
 import { isUnauthorized } from "../api";
@@ -33,9 +33,18 @@ import { ToolRun } from "./ToolRun";
 
 type Selection = ReturnType<typeof useExportSelection>;
 
-interface Selections {
-  readonly messages: Selection;
-  readonly turns: Selection;
+interface ThreadProps {
+  readonly conversationId: string;
+  readonly turns: ReadonlyArray<TurnView>;
+  readonly onInspect: (requestId: string) => void;
+  readonly messageKey?: string | undefined;
+  readonly query?: string | undefined;
+  readonly layoutReady: boolean;
+}
+
+interface ThreadContext extends Omit<ThreadProps, "turns" | "layoutReady"> {
+  readonly outcomes: ReadonlyMap<string, ToolOutcome>;
+  readonly selection: { readonly messages: Selection; readonly turns: Selection };
 }
 
 const billedTokens = (request: RequestSummary) =>
@@ -48,8 +57,23 @@ const billedTokens = (request: RequestSummary) =>
 const requestLabel = (request: RequestSummary) =>
   `${request.modelId} · ${request.costUsd === null ? "unpriced" : usd(request.costUsd)} · ${compact(billedTokens(request))} tok`;
 
-const quietButton =
-  "-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-left outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50";
+const InspectButton = ({
+  request,
+  onInspect,
+}: {
+  readonly request: RequestSummary;
+  readonly onInspect: (requestId: string) => void;
+}) => (
+  <button
+    type="button"
+    className="-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-left outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+    title="Inspect this request"
+    onClick={() => onInspect(request.id)}
+  >
+    <ReceiptTextIcon className="size-3 shrink-0" aria-hidden="true" />
+    {requestLabel(request)}
+  </button>
+);
 
 export const Requests = ({
   requests,
@@ -60,18 +84,7 @@ export const Requests = ({
 }) => {
   const [only, ...rest] = requests;
   if (only === undefined) return null;
-  if (rest.length === 0)
-    return (
-      <button
-        type="button"
-        className={quietButton}
-        title="Inspect this request"
-        onClick={() => onInspect(only.id)}
-      >
-        <ReceiptTextIcon className="size-3 shrink-0" aria-hidden="true" />
-        {requestLabel(only)}
-      </button>
-    );
+  if (rest.length === 0) return <InspectButton request={only} onInspect={onInspect} />;
   const cost = requests.reduce((sum, request) => sum + (request.costUsd ?? 0), 0);
   const unpriced = requests.filter((request) => request.costUsd === null).length;
   return (
@@ -81,15 +94,7 @@ export const Requests = ({
       <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
         {requests.map((request) => (
           <li key={request.id}>
-            <button
-              type="button"
-              className={quietButton}
-              title="Inspect this request"
-              onClick={() => onInspect(request.id)}
-            >
-              <ReceiptTextIcon className="size-3 shrink-0" aria-hidden="true" />
-              {requestLabel(request)}
-            </button>
+            <InspectButton request={request} onInspect={onInspect} />
           </li>
         ))}
       </ul>
@@ -123,20 +128,18 @@ const MessageActions = ({
   group,
   label,
   messageKeys,
-  conversationId,
-  selection,
+  thread: { conversationId, selection },
 }: {
   readonly group: keyof typeof reveal;
   readonly label: string;
   readonly messageKeys: MessageKeys;
-  readonly conversationId: string;
-  readonly selection: Selection;
+  readonly thread: ThreadContext;
 }) => (
   <Actions group={group}>
     <SelectForExport
       label={`Select ${label} for export`}
       messageKeys={messageKeys}
-      selection={selection}
+      selection={selection.messages}
     />
     <BookmarkButton
       conversationId={conversationId}
@@ -172,12 +175,10 @@ const Clamp = ({
 
 const TurnHeader = ({
   turn,
-  conversationId,
-  selection,
+  thread: { conversationId, selection },
 }: {
   readonly turn: TurnView;
-  readonly conversationId: string;
-  readonly selection: Selection;
+  readonly thread: ThreadContext;
 }) => (
   <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
     <span className="font-medium text-foreground">Turn {turn.turnIndex + 1}</span>
@@ -193,7 +194,7 @@ const TurnHeader = ({
           <SelectForExport
             label={`Select turn ${turn.turnIndex + 1} for export`}
             messageKeys={[turn.messageKey]}
-            selection={selection}
+            selection={selection.turns}
           />
           <BookmarkButton
             conversationId={conversationId}
@@ -207,19 +208,14 @@ const TurnHeader = ({
 
 const MessageBlock = ({
   block,
-  conversationId,
-  query,
   targeted,
-  selection,
-  onInspect,
+  thread,
 }: {
   readonly block: Extract<Block, { kind: "message" }>;
-  readonly conversationId: string;
-  readonly query: string | undefined;
   readonly targeted: boolean;
-  readonly selection: Selection;
-  readonly onInspect: (requestId: string) => void;
+  readonly thread: ThreadContext;
 }) => {
+  const { conversationId, query, onInspect } = thread;
   const { message, parts, requests } = block;
   const rendered = parts.map((part, index) => (
     <MessagePartView
@@ -247,8 +243,7 @@ const MessageBlock = ({
       group="block"
       label={`${message.role} message ${message.seq + 1}`}
       messageKeys={[message.messageKey]}
-      conversationId={conversationId}
-      selection={selection}
+      thread={thread}
     />
   );
   const meta =
@@ -315,62 +310,34 @@ const MessageBlock = ({
   );
 };
 
-interface BlockProps {
-  readonly block: Block;
-  readonly outcomes: ReadonlyMap<string, ToolOutcome>;
-  readonly conversationId: string;
-  readonly messageKey: string | undefined;
-  readonly query: string | undefined;
-  readonly selection: Selections;
-  readonly onInspect: (requestId: string) => void;
-}
-
 const BlockContent = ({
   block,
-  outcomes,
-  conversationId,
-  messageKey,
-  query,
   targeted,
-  selection,
-  onInspect,
-}: BlockProps & { readonly targeted: boolean }) => {
+  thread,
+}: {
+  readonly block: Block;
+  readonly targeted: boolean;
+  readonly thread: ThreadContext;
+}) => {
   switch (block.kind) {
     case "turn":
-      return (
-        <TurnHeader turn={block.turn} conversationId={conversationId} selection={selection.turns} />
-      );
+      return <TurnHeader turn={block.turn} thread={thread} />;
     case "message":
-      return (
-        <MessageBlock
-          block={block}
-          conversationId={conversationId}
-          query={query}
-          targeted={targeted}
-          selection={selection.messages}
-          onInspect={onInspect}
-        />
-      );
+      return <MessageBlock block={block} targeted={targeted} thread={thread} />;
     case "tools":
       return (
         <div className="flex flex-col gap-1 text-xs text-muted-foreground">
           <ToolRun
             steps={block.steps}
-            outcomes={outcomes}
-            query={query}
-            targetedKey={messageKey}
+            outcomes={thread.outcomes}
+            query={thread.query}
+            targetedKey={thread.messageKey}
             renderActions={(keys, label) => (
-              <MessageActions
-                group="row"
-                label={label}
-                messageKeys={keys}
-                conversationId={conversationId}
-                selection={selection.messages}
-              />
+              <MessageActions group="row" label={label} messageKeys={keys} thread={thread} />
             )}
           />
           <div className="pl-2">
-            <Requests requests={block.requests} onInspect={onInspect} />
+            <Requests requests={block.requests} onInspect={thread.onInspect} />
           </div>
         </div>
       );
@@ -381,15 +348,13 @@ const BlockContent = ({
 
 const BlockView = ({
   block,
-  outcomes,
-  conversationId,
-  messageKey,
-  query,
-  selection,
-  onInspect,
-}: BlockProps) => {
+  thread,
+}: {
+  readonly block: Block;
+  readonly thread: ThreadContext;
+}) => {
   // A tool run marks its linked step, so a long run is not highlighted as a whole.
-  const targeted = block.kind === "message" && block.message.messageKey === messageKey;
+  const targeted = block.kind === "message" && block.message.messageKey === thread.messageKey;
   return (
     <article
       className="group/block py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary data-targeted:rounded-md data-targeted:bg-primary/8 data-targeted:px-3 data-targeted:ring-1 data-targeted:ring-primary/40 [&_mark]:rounded-[3px] [&_mark]:bg-primary/30 [&_mark]:px-0.5 [&_mark]:text-foreground"
@@ -397,16 +362,7 @@ const BlockView = ({
       tabIndex={targeted ? -1 : undefined}
       aria-label={targeted ? "Linked message" : undefined}
     >
-      <BlockContent
-        block={block}
-        outcomes={outcomes}
-        conversationId={conversationId}
-        messageKey={messageKey}
-        query={query}
-        targeted={targeted}
-        selection={selection}
-        onInspect={onInspect}
-      />
+      <BlockContent block={block} targeted={targeted} thread={thread} />
     </article>
   );
 };
@@ -517,15 +473,6 @@ const VirtualBlocks = ({
   );
 };
 
-interface ThreadProps {
-  readonly conversationId: string;
-  readonly turns: ReadonlyArray<TurnView>;
-  readonly onInspect: (requestId: string) => void;
-  readonly messageKey?: string | undefined;
-  readonly query?: string | undefined;
-  readonly layoutReady: boolean;
-}
-
 const Thread = ({
   conversationId,
   turns,
@@ -534,31 +481,21 @@ const Thread = ({
   query,
   layoutReady,
   selection,
-}: ThreadProps & { readonly selection: Selections }) => {
+}: ThreadProps & Pick<ThreadContext, "selection">) => {
   const pages = useInfiniteQuery(messagePagesQuery(conversationId, messageKey));
 
-  const loaded = useMemo(() => pages.data?.pages ?? [], [pages.data]);
-  const blocks = useMemo(
-    () =>
-      transcriptBlocks(
-        loaded.flatMap((page) => page.items),
-        turns,
-        messageKey,
-      ),
-    [loaded, turns, messageKey],
+  const loaded = pages.data?.pages ?? [];
+  const messages = loaded.flatMap((page) => page.items);
+  const blocks = transcriptBlocks(messages, turns, messageKey);
+  const outcomes = toolOutcomes(
+    messages,
+    loaded.flatMap((page) => page.toolExecutions),
   );
-  const outcomes = useMemo(
-    () =>
-      toolOutcomes(
-        loaded.flatMap((page) => page.items),
-        loaded.flatMap((page) => page.toolExecutions),
-      ),
-    [loaded],
-  );
+  const thread = { conversationId, messageKey, query, onInspect, outcomes, selection };
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = pages;
-  const loadMore = useCallback(() => {
+  const loadMore = () => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
-  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  };
 
   if (pages.isPending) return <Pending />;
   const unauthorized = pages.isError && isUnauthorized(pages.error);
@@ -616,17 +553,7 @@ const Thread = ({
         messageKey={messageKey}
         layoutReady={layoutReady}
         onNearEnd={loadMore}
-        render={(block) => (
-          <BlockView
-            block={block}
-            outcomes={outcomes}
-            conversationId={conversationId}
-            messageKey={messageKey}
-            query={query}
-            selection={selection}
-            onInspect={onInspect}
-          />
-        )}
+        render={(block) => <BlockView block={block} thread={thread} />}
       />
       {isFetchingNextPage && <Pending />}
       {hasNextPage && !isFetchingNextPage && (

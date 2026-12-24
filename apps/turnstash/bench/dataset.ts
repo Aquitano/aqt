@@ -65,14 +65,6 @@ const Manifest = Schema.Struct({
   scale: DatasetScale,
   totals: Tally,
   byProvider: Schema.Struct({ claude: Tally, codex: Tally }),
-  /** Priced requests whose timestamp falls inside each window, counted while writing. */
-  windowRequests: Schema.Struct({
-    "30m": Schema.Number,
-    today: Schema.Number,
-    "7d": Schema.Number,
-    "30d": Schema.Number,
-    all: Schema.Number,
-  }),
   conversations: Schema.Array(ConversationEntry),
 });
 export type Manifest = typeof Manifest.Type;
@@ -207,18 +199,6 @@ const projects = [
 const cwdOf = (project: string) => `/home/bench/code/${project}`;
 const slugOf = (cwd: string) => cwd.replaceAll("/", "-");
 
-interface Counter {
-  readonly windowStarts: ReadonlyArray<readonly [WindowName, number]>;
-  readonly windowRequests: { [Name in WindowName]: number };
-}
-
-const counterOf = (anchorMs: number): Counter => ({
-  windowStarts: windowNames.map(
-    (name) => [name, windowStart(name, anchorMs)?.getTime() ?? Number.NEGATIVE_INFINITY] as const,
-  ),
-  windowRequests: { "30m": 0, today: 0, "7d": 0, "30d": 0, all: 0 },
-});
-
 interface Sink {
   write(text: string): void;
   end(): Promise<void>;
@@ -255,10 +235,7 @@ class Transcript {
   records = 0;
   requests = 0;
 
-  constructor(
-    private readonly sink: Sink,
-    private readonly counter: Counter,
-  ) {}
+  constructor(private readonly sink: Sink) {}
 
   line(value: Schema.JsonObject) {
     const text = `${JSON.stringify(value)}\n`;
@@ -267,14 +244,8 @@ class Transcript {
     this.records += 1;
   }
 
-  request(atMs: number) {
-    this.requests += 1;
-    for (const [name, start] of this.counter.windowStarts)
-      if (atMs >= start) this.counter.windowRequests[name] += 1;
-  }
-
-  async close() {
-    await this.sink.end();
+  close() {
+    return this.sink.end();
   }
 }
 
@@ -475,7 +446,7 @@ const claudeTurn = (
       });
     for (const [index, block] of blocks.entries()) {
       const at = clock();
-      if (index === 0) transcript.request(at);
+      if (index === 0) transcript.requests += 1;
       const recordUuid = uuid(random);
       transcript.line({
         parentUuid: session.parentUuid,
@@ -618,7 +589,7 @@ const tokenCount = (writer: Writer, transcript: Transcript, session: CodexSessio
     reasoning_output_tokens: int(random, 0, 400),
   };
   session.totals = addUsage(session.totals, last);
-  transcript.request(at);
+  transcript.requests += 1;
   codexLine(transcript, session, at, {
     type: "event_msg",
     payload: {
@@ -754,7 +725,6 @@ const writeConversation = async (
   writer: Writer,
   home: string,
   plan: Plan,
-  counter: Counter,
 ): Promise<ConversationEntry> => {
   const { random, pool } = writer;
   const sessionId = uuid(random);
@@ -764,7 +734,7 @@ const writeConversation = async (
       ? join(".claude", "projects", slugOf(cwd), `${sessionId}.jsonl`)
       : codexPathOf(plan.startMs, sessionId);
   await mkdir(dirname(join(home, path)), { recursive: true });
-  const transcript = new Transcript(fileSink(join(home, path)), counter);
+  const transcript = new Transcript(fileSink(join(home, path)));
   const timeline = new Timeline(plan.startMs, plan.endMs, plan.bytes, random);
   const clock = () => timeline.next(transcript);
   let first = Number.POSITIVE_INFINITY;
@@ -889,11 +859,10 @@ export const generate = async (
   await mkdir(home, { recursive: true });
   const random = mulberry32(scale.seed);
   const writer: Writer = { random, pool: new TextPool(corpusOf(random, 6_000_000), random) };
-  const counter = counterOf(anchorMs);
   const conversations: Array<ConversationEntry> = [];
   let written = 0;
   for (const plan of planConversations(random, scale, anchorMs)) {
-    const entry = await writeConversation(writer, home, plan, counter);
+    const entry = await writeConversation(writer, home, plan);
     conversations.push(entry);
     written += entry.bytes;
     onProgress(written);
@@ -919,7 +888,6 @@ export const generate = async (
     scale,
     totals: tallyOf(conversations),
     byProvider: { claude: ofProvider("claude"), codex: ofProvider("codex") },
-    windowRequests: counter.windowRequests,
     conversations,
   };
   await Bun.write(manifestPath(root), JSON.stringify(manifest, null, 2));
@@ -967,13 +935,12 @@ export const appendRecent = async (
   const startedMs = Date.now();
   let now = startedMs;
   const clock = () => (now += 20);
-  const counter = counterOf(startedMs);
   const appended: Array<{ path: string; lines: number }> = [];
   let lines = 0;
   let requests = 0;
   let bytes = 0;
   for (const { entry, lines: wanted } of targets) {
-    const transcript = new Transcript(appendSink(join(home, entry.path)), counter);
+    const transcript = new Transcript(appendSink(join(home, entry.path)));
     if (entry.provider === "claude") {
       const session: ClaudeSession = {
         sessionId: entry.sessionId,
@@ -1033,7 +1000,7 @@ export const removeAppends = async (root: string, manifest: Manifest) => {
   return cut.length;
 };
 
-const defaultRoot = "/tmp/claude-1001/turnstash-bench";
+export const defaultRoot = "/tmp/claude-1001/turnstash-bench";
 
 if (import.meta.main) {
   const { values, positionals } = parseArgs({

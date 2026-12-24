@@ -5,8 +5,18 @@ import type {
   MachineId,
   RepositoryTask,
 } from "@aqt/turnstash-core";
-import { and, desc, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
-import { Array as Arr, Effect } from "effect";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  notInArray,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import { Array as Arr, Effect, Struct } from "effect";
 
 import { Db, inTransaction } from "./db/client.ts";
 import {
@@ -18,7 +28,7 @@ import {
   repositoryPaths,
   valuations,
 } from "./db/schema.ts";
-import { excluded } from "./db/sql.ts";
+import { columnsExcept, excluded, uuidValues } from "./db/sql.ts";
 import { number, projectCondition } from "./filters.ts";
 
 export const repositoryTasks = Effect.fn("Git.repositoryTasks")(function* (machineId: MachineId) {
@@ -106,14 +116,7 @@ export const applyCommitBatch = Effect.fn("Git.applyCommitBatch")(function* (
       if (batch.repositories.length > 0) {
         yield* db
           .insert(repositoryPaths)
-          .values(
-            batch.repositories.map((row) => ({
-              machineId,
-              path: row.path,
-              repo: row.repo,
-              remote: row.remote,
-            })),
-          )
+          .values(batch.repositories.map((repository) => ({ machineId, ...repository })))
           .onConflictDoUpdate({
             target: [repositoryPaths.machineId, repositoryPaths.path],
             set: { ...excluded(repositoryPaths, ["repo", "remote"]), observedAt: sql`now()` },
@@ -132,27 +135,16 @@ export const applyCommitBatch = Effect.fn("Git.applyCommitBatch")(function* (
           .insert(commits)
           .values(
             rows.map((commit) => ({
-              repo: commit.repo,
-              sha: commit.sha,
+              ...commit,
               parents: [...commit.parents],
               authoredAt: new Date(commit.authoredAt),
               committedAt: new Date(commit.committedAt),
-              subject: commit.subject,
-              ref: commit.ref,
-              onDefaultBranch: commit.onDefaultBranch,
             })),
           )
           .onConflictDoUpdate({
             target: [commits.repo, commits.sha],
             set: {
-              ...excluded(commits, [
-                "parents",
-                "authoredAt",
-                "committedAt",
-                "subject",
-                "ref",
-                "onDefaultBranch",
-              ]),
+              ...excluded(commits, columnsExcept(commits, ["repo", "sha", "observedAt"])),
               observedAt: sql`now()`,
             },
           });
@@ -170,31 +162,6 @@ const remoteOf = sql<
   string | null
 >`(SELECT rp.remote FROM ${repositoryPaths} AS rp WHERE rp.repo = ${commits.repo} AND rp.remote IS NOT NULL LIMIT 1)`;
 
-interface CommitRow {
-  readonly repo: string;
-  readonly sha: string;
-  readonly subject: string;
-  readonly authoredAt: Date;
-  readonly committedAt: Date;
-  readonly ref: string;
-  readonly onDefaultBranch: boolean;
-  readonly remote: string | null;
-  readonly conversationId: string;
-}
-
-const commitView = (row: CommitRow, costUsd: number): CommitView => ({
-  repo: row.repo,
-  sha: row.sha,
-  subject: row.subject,
-  authoredAt: row.authoredAt.toISOString(),
-  committedAt: row.committedAt.toISOString(),
-  ref: row.ref,
-  onDefaultBranch: row.onDefaultBranch,
-  remote: row.remote,
-  conversationId: row.conversationId,
-  costUsd,
-});
-
 const commitKey = (repo: string, sha: string) => `${repo}\u0000${sha}`;
 
 // A commit is charged for its conversation's requests since that conversation's previous commit, so a
@@ -211,10 +178,7 @@ const commitCosts = Effect.fn("Git.commitCosts")(function* (
         lag(c.authored_at) OVER (PARTITION BY l.conversation_id ORDER BY c.authored_at, c.sha) AS previous_at
       FROM ${commitLinks} AS l
       JOIN ${commits} AS c ON c.repo = l.repo AND c.sha = l.sha
-      WHERE l.conversation_id IN (${sql.join(
-        conversationIds.map((id) => sql`${id}::uuid`),
-        sql`, `,
-      )})
+      WHERE l.conversation_id IN (${uuidValues(conversationIds)})
     )
     SELECT w.repo, w.sha, coalesce(sum(v.cost_usd), 0)::text AS cost_usd
     FROM windows AS w
@@ -228,48 +192,31 @@ const commitCosts = Effect.fn("Git.commitCosts")(function* (
   return new Map(rows.map((row) => [commitKey(row.repo, row.sha), number(row.cost_usd)]));
 });
 
-const withCosts = Effect.fn("Git.withCosts")(function* (rows: ReadonlyArray<CommitRow>) {
-  const costs = yield* commitCosts([...new Set(rows.map((row) => row.conversationId))]);
-  return rows.map((row) => commitView(row, costs.get(commitKey(row.repo, row.sha)) ?? 0));
-});
-
-const linkedCommits = {
-  repo: commits.repo,
-  sha: commits.sha,
-  subject: commits.subject,
-  authoredAt: commits.authoredAt,
-  committedAt: commits.committedAt,
-  ref: commits.ref,
-  onDefaultBranch: commits.onDefaultBranch,
-  remote: remoteOf,
-  conversationId: commitLinks.conversationId,
-};
-
-export const commitsForConversation = Effect.fn("Git.commitsForConversation")(function* (
-  conversationId: string,
-) {
+const linkedCommits = Effect.fn("Git.linkedCommits")(function* (where: SQL, limit?: number) {
   const db = yield* Db;
-  const rows = yield* db
-    .select(linkedCommits)
-    .from(commitLinks)
-    .innerJoin(commits, and(eq(commits.repo, commitLinks.repo), eq(commits.sha, commitLinks.sha)))
-    .where(eq(commitLinks.conversationId, conversationId))
-    .orderBy(desc(commits.authoredAt));
-  return yield* withCosts(rows);
-});
-
-export const commitsForProject = Effect.fn("Git.commitsForProject")(function* (
-  projectKey: string,
-  limit = 50,
-) {
-  const db = yield* Db;
-  const rows = yield* db
-    .select(linkedCommits)
+  const query = db
+    .select({
+      ...Struct.omit(getTableColumns(commits), ["parents", "observedAt"]),
+      remote: remoteOf,
+      conversationId: commitLinks.conversationId,
+    })
     .from(commitLinks)
     .innerJoin(commits, and(eq(commits.repo, commitLinks.repo), eq(commits.sha, commitLinks.sha)))
     .innerJoin(conversations, eq(conversations.id, commitLinks.conversationId))
-    .where(projectCondition(projectKey))
-    .orderBy(desc(commits.authoredAt))
-    .limit(limit);
-  return yield* withCosts(rows);
+    .where(where)
+    .orderBy(desc(commits.authoredAt));
+  const rows = yield* limit === undefined ? query : query.limit(limit);
+  const costs = yield* commitCosts([...new Set(rows.map((row) => row.conversationId))]);
+  return rows.map((row): CommitView => ({
+    ...row,
+    authoredAt: row.authoredAt.toISOString(),
+    committedAt: row.committedAt.toISOString(),
+    costUsd: costs.get(commitKey(row.repo, row.sha)) ?? 0,
+  }));
 });
+
+export const commitsForConversation = (conversationId: string) =>
+  linkedCommits(eq(commitLinks.conversationId, conversationId));
+
+export const commitsForProject = (projectKey: string) =>
+  linkedCommits(projectCondition(projectKey), 50);

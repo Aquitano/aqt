@@ -1,15 +1,15 @@
 import {
   RecordKey,
-  textOfParts,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
-  type NormalizedToolExecution,
   type RawRecord,
   type SourceRecordRow,
   type StreamId,
 } from "@aqt/turnstash-core";
 import { Effect, FileSystem, Path, Result, Schema } from "effect";
+
+import { defined, messageOf, toolLog } from "../build.ts";
 
 const Markdown = Schema.Union([Schema.String, Schema.Struct({ value: Schema.String })]);
 const ResponseFields = {
@@ -180,15 +180,15 @@ export const readVscodeChat = Effect.fn("Copilot.readVscodeChat")(function* (
     ? (workspace.success.folder ?? workspace.success.workspace)
     : undefined;
   const ids = requests.map((request, index) => request.requestId ?? `index:${index}`);
-  const header: typeof Header.Type = {
+  const header: typeof Header.Type = defined({
     type: "vscode.session",
     sessionId: session.sessionId,
     creationDate: session.creationDate,
-    ...(session.lastMessageDate === undefined ? {} : { lastMessageDate: session.lastMessageDate }),
-    ...(session.customTitle === undefined ? {} : { customTitle: session.customTitle }),
-    ...(projectPath === undefined ? {} : { projectPath }),
+    lastMessageDate: session.lastMessageDate,
+    customTitle: session.customTitle,
+    projectPath,
     requestIds: ids,
-  };
+  });
   return [
     { streamId, recordKey: RecordKey.make("session"), payload: JSON.stringify(header) },
     ...requests.map((request, index): RawRecord => ({
@@ -222,7 +222,7 @@ export const normalizeVscodeChat = (
   const startedAt = isoOf(session.creationDate);
   if (startedAt === undefined) return null;
   const messages: Array<NormalizedMessage> = [];
-  const tools: Array<NormalizedToolExecution> = [];
+  const tools = toolLog();
   let clientVersion: string | undefined;
   let endedAt = startedAt;
   const pushMessage = (
@@ -231,16 +231,16 @@ export const normalizeVscodeChat = (
     createdAt: string,
     parts: ReadonlyArray<MessagePart>,
   ) => {
-    const parent = messages.at(-1)?.messageKey;
-    messages.push({
-      messageKey,
-      seq: messages.length,
-      role,
-      createdAt,
-      parts,
-      text: textOfParts(parts),
-      ...(parent === undefined ? {} : { parentMessageKey: parent }),
-    });
+    messages.push(
+      messageOf({
+        messageKey,
+        seq: messages.length,
+        role,
+        parentMessageKey: messages.at(-1)?.messageKey,
+        createdAt,
+        parts,
+      }),
+    );
     if (createdAt > endedAt) endedAt = createdAt;
   };
   for (const id of session.requestIds) {
@@ -252,7 +252,6 @@ export const normalizeVscodeChat = (
     clientVersion = request.agent?.extensionVersion ?? clientVersion;
     pushMessage(`user:${id}`, "user", createdAt, [{ type: "text", text: request.message.text }]);
     const parts: Array<MessagePart> = [];
-    const toolKeys = new Set<string>();
     if (typeof request.response === "string") parts.push({ type: "text", text: request.response });
     else
       for (const part of request.response ?? []) {
@@ -267,21 +266,11 @@ export const normalizeVscodeChat = (
           const toolKey = `tool:${id}:${part.toolCallId ?? parts.length}`;
           const name = part.toolId ?? "unknown";
           // A response can list one call twice: a copy, or the tool and its `_internal` implementation.
-          const repeat = toolKeys.has(toolKey);
+          const repeat = tools.get(toolKey) !== undefined;
           if (!repeat) parts.push({ type: "tool_call", toolKey, name, input: null });
           const summary = textOf(part.invocationMessage);
           if (summary) parts.push({ type: "text", text: summary });
-          if (!repeat) {
-            toolKeys.add(toolKey);
-            tools.push({
-              toolKey,
-              messageKey: `assistant:${id}`,
-              name,
-              input: null,
-              output: null,
-              status: "unknown",
-            });
-          }
+          tools.record(toolKey, repeat ? {} : { messageKey: `assistant:${id}`, name });
         }
       }
     if (parts.length > 0) {
@@ -293,15 +282,15 @@ export const normalizeVscodeChat = (
   if (messages.length === 0) return null;
   const lastMessageAt =
     session.lastMessageDate === undefined ? undefined : isoOf(session.lastMessageDate);
-  return {
+  return defined({
     conversationKey,
+    title: session.customTitle,
+    projectPath: session.projectPath,
+    clientVersion,
     startedAt,
     endedAt: lastMessageAt !== undefined && lastMessageAt > endedAt ? lastMessageAt : endedAt,
-    ...(session.customTitle === undefined ? {} : { title: session.customTitle }),
-    ...(session.projectPath === undefined ? {} : { projectPath: session.projectPath }),
-    ...(clientVersion === undefined ? {} : { clientVersion }),
     messages,
-    toolExecutions: tools,
+    toolExecutions: tools.all(),
     requests: [],
-  };
+  });
 };

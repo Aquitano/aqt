@@ -27,11 +27,6 @@ import {
   type Projection,
 } from "../limits-model";
 
-export interface LimitSelection {
-  readonly fromMs: number;
-  readonly toMs: number;
-}
-
 const margin = { top: 22, right: 6, left: 0, bottom: 0 };
 const config = {
   recorded: { label: "Recorded" },
@@ -55,6 +50,15 @@ const pinnedTooltip = {
   position: { x: 0, y: -2 },
   wrapperStyle: { width: "100%", pointerEvents: "none", zIndex: 5 },
   allowEscapeViewBox: { x: true, y: true },
+} as const;
+
+const timeAxis = {
+  type: "number",
+  tickFormatter: tickLabel,
+  tickLine: false,
+  axisLine: false,
+  tickMargin: 8,
+  minTickGap: 28,
 } as const;
 
 const labelStyle = { fill: "var(--foreground)", fontSize: 11, opacity: 0.78 };
@@ -110,12 +114,12 @@ export const RemainingChart = ({
   readonly jumps: ReadonlyArray<LimitJump>;
   readonly hits: ReadonlyArray<LimitHitMarker>;
   readonly bursts: ReadonlyArray<DrainBurst>;
-  readonly selection: LimitSelection | null;
-  readonly onSelect: (selection: LimitSelection | null) => void;
+  readonly selection: LimitSpan | null;
+  readonly onSelect: (selection: LimitSpan | null) => void;
   readonly label: string;
 }) => {
   const id = useId().replaceAll(":", "");
-  const [drag, setDrag] = useState<LimitSelection | null>(null);
+  const [drag, setDrag] = useState<LimitSpan | null>(null);
   const showNow = nowMs >= span.fromMs && nowMs <= span.toMs;
   const timeOf = (state: { readonly activeTooltipIndex?: unknown }) => {
     if (state.activeTooltipIndex == null) return null;
@@ -170,15 +174,10 @@ export const RemainingChart = ({
         </defs>
         <CartesianGrid stroke="var(--border)" />
         <XAxis
+          {...timeAxis}
           dataKey="t"
-          type="number"
           domain={[span.fromMs, span.toMs]}
           ticks={[...dayTicksOf(span)]}
-          tickFormatter={tickLabel}
-          tickLine={false}
-          axisLine={false}
-          tickMargin={8}
-          minTickGap={28}
           allowDataOverflow
         />
         <YAxis
@@ -309,8 +308,8 @@ export const DrainChart = ({
   readonly span: LimitSpan;
   readonly nowMs: number;
   readonly color: string;
-  readonly selection: LimitSelection | null;
-  readonly onSelect: (selection: LimitSelection | null) => void;
+  readonly selection: LimitSpan | null;
+  readonly onSelect: (selection: LimitSpan | null) => void;
   readonly label: string;
 }) => (
   <ChartContainer config={config} className="aspect-auto h-72 w-full" role="img" aria-label={label}>
@@ -327,15 +326,10 @@ export const DrainChart = ({
     >
       <CartesianGrid stroke="var(--border)" />
       <XAxis
+        {...timeAxis}
         dataKey={(row: DrainBucket) => row.t + Math.min(bucketMs, span.toMs - row.t) / 2}
-        type="number"
         domain={[span.fromMs, span.toMs]}
         ticks={[...dayTicksOf(span)]}
-        tickFormatter={tickLabel}
-        tickLine={false}
-        axisLine={false}
-        tickMargin={8}
-        minTickGap={28}
       />
       <YAxis
         tickFormatter={(value: number) => `${value}%/h`}

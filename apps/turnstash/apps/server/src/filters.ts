@@ -23,7 +23,10 @@ export const activeValuation = and(
   eq(valuations.active, true),
 );
 
-export const activeCost = sql<string>`coalesce(sum(case when ${valuations.active} then ${valuations.costUsd} else 0 end), 0)`;
+export const activeCost =
+  sql`coalesce(sum(case when ${valuations.active} then ${valuations.costUsd} else 0 end), 0)`.mapWith(
+    Number,
+  );
 
 export interface DateWindow {
   readonly from: Date | null;

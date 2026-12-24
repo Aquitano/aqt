@@ -9,7 +9,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect, FileSystem, Option, Stream } from "effect";
 
-import { distinctRoots } from "../roots.ts";
+import { distinctRoots, joinFrom } from "../roots.ts";
 import { walkFiles, type WalkedFile } from "../walk.ts";
 
 const rolloutPath =
@@ -20,23 +20,12 @@ const archivedPrefix = "archived_sessions/";
 // generous or the first line comes back truncated mid-JSON.
 const headBytes = 1024 * 1024;
 
-const homeRoot = (host: HostEnv): string | undefined =>
-  host.home.length === 0
-    ? undefined
-    : host.os === "win32"
-      ? `${host.home}\\.codex`
-      : `${host.home}/.codex`;
-
 const roots = (host: HostEnv): ReadonlyArray<SourceRoot> => {
-  const candidates = [
-    { path: host.env["CODEX_HOME"], label: "CODEX_HOME" },
-    { path: homeRoot(host), label: ".codex" },
-  ];
-  return distinctRoots(
-    candidates.flatMap(({ path, label }) =>
-      path === undefined || path.length === 0 ? [] : [{ path, label }],
-    ),
-  );
+  const configured = host.env["CODEX_HOME"];
+  return distinctRoots([
+    ...(configured ? [{ path: configured, label: "CODEX_HOME" }] : []),
+    ...(host.home ? [{ path: joinFrom(host, host.home, ".codex"), label: ".codex" }] : []),
+  ]);
 };
 
 const isRollout = Effect.fn("Codex.isRollout")(function* (absolutePath: string) {
@@ -73,11 +62,6 @@ const liveFirst = (files: ReadonlyArray<WalkedFile>): ReadonlyArray<WalkedFile> 
   return [...byBasename.values()].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 };
 
-const descriptorOf = (root: SourceRoot, file: WalkedFile): SourceDescriptor =>
-  isCompressed(file)
-    ? { kind: "jsonl", root, relativePath: uncompressedPath(file), compression: "zstd" }
-    : { kind: "jsonl", root, relativePath: file.relativePath };
-
 export const codexSource: SourceProvider = {
   id: "codex",
   roots,
@@ -97,8 +81,10 @@ export const codexSource: SourceProvider = {
           : Effect.map(isRollout(file.absolutePath), (accepted) => ({ file, accepted })),
       { concurrency: 8 },
     );
-    return checked.flatMap(({ accepted, file }): ReadonlyArray<SourceDescriptor> =>
-      accepted ? [descriptorOf(root, file)] : [],
-    );
+    return checked.flatMap(({ accepted, file }): ReadonlyArray<SourceDescriptor> => {
+      if (!accepted) return [];
+      const descriptor = { kind: "jsonl", root, relativePath: uncompressedPath(file) } as const;
+      return [isCompressed(file) ? { ...descriptor, compression: "zstd" } : descriptor];
+    });
   }),
 };

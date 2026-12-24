@@ -1,7 +1,7 @@
 import { configHome, type HostEnv } from "@aqt/turnstash-core";
-import { Effect, FileSystem, Path, Schema, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Effect, FileSystem, Path, Schema } from "effect";
 
+import { runCommand } from "./command.ts";
 import { agentPaths, ensureParentDirectory } from "./config.ts";
 
 export class CommandFailed extends Schema.TaggedError<CommandFailed>()("CommandFailed", {
@@ -19,12 +19,7 @@ const run = Effect.fn("Schedule.run")(function* (
   args: ReadonlyArray<string>,
   options: { readonly allowFailure?: boolean } = {},
 ) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const handle = yield* spawner.spawn(ChildProcess.make(command, args));
-  const [stderr, exitCode] = yield* Effect.all(
-    [Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode],
-    { concurrency: 2 },
-  );
+  const { stderr, exitCode } = yield* runCommand(command, args);
   if (exitCode !== 0 && options.allowFailure !== true) {
     const commandLine = [command, ...args].join(" ");
     const detail = stderr.trim();
@@ -34,7 +29,7 @@ const run = Effect.fn("Schedule.run")(function* (
       message: `${commandLine} exited ${exitCode}${detail === "" ? "" : `: ${detail}`}`,
     });
   }
-}, Effect.scoped);
+});
 
 const escapeXml = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

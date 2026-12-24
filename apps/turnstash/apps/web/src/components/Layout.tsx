@@ -1,4 +1,4 @@
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@aqt/ui/components/alert";
+import { Alert, AlertDescription, AlertTitle } from "@aqt/ui/components/alert";
 import { Button } from "@aqt/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@aqt/ui/components/card";
 import { Kbd } from "@aqt/ui/components/kbd";
@@ -47,8 +47,7 @@ import { FiltersProvider } from "../filters";
 import { int } from "../format";
 import { dashboardSessionQuery, healthQuery, machineRosterQuery } from "../queries";
 import { QuotaAlertProvider } from "../quota/context";
-import { TokenTotalProvider } from "../token-total";
-import { Pending, RequestFailure } from "./Async";
+import { Pending, RequestFailure, RetryAction } from "./Async";
 import { QuickSearch } from "./QuickSearch";
 import { QuotaAlerts } from "./QuotaAlerts";
 import { SecretInput } from "./SecretInput";
@@ -78,11 +77,6 @@ const navGroups = [
     ],
   },
 ] as const;
-
-const useSignedOut = () => {
-  const session = useQuery(dashboardSessionQuery());
-  return session.data?.mode === "oidc" && session.data.user === null;
-};
 
 // Lives in the top bar on every viewport: it collapses the sidebar to icons on desktop and opens
 // the drawer on phones. The sidebar also takes Ctrl+B on macOS, so one hint fits every platform.
@@ -150,13 +144,11 @@ const Navigation = () => {
                       <Icon />
                       <span>{label}</span>
                     </SidebarMenuButton>
-                    {to === "/machines" &&
-                      machines.data !== undefined &&
-                      !(machines.isError && isUnauthorized(machines.error)) && (
-                        <SidebarMenuBadge className="top-2! text-muted-foreground max-md:top-2.5!">
-                          {machines.data.length}
-                        </SidebarMenuBadge>
-                      )}
+                    {to === "/machines" && machines.data !== undefined && (
+                      <SidebarMenuBadge className="top-2! text-muted-foreground max-md:top-2.5!">
+                        {machines.data.length}
+                      </SidebarMenuBadge>
+                    )}
                   </SidebarMenuItem>
                 ))}
               </SidebarMenu>
@@ -282,7 +274,6 @@ const SignIn = () => (
 
 const Dashboard = () => {
   const session = useQuery(dashboardSessionQuery());
-  const signedOut = useSignedOut();
   if (session.isPending) return <Pending />;
   if (session.isError && (session.data === undefined || isUnauthorized(session.error)))
     return (
@@ -300,21 +291,12 @@ const Dashboard = () => {
             <AlertDescription>
               The dashboard is hidden until the server can check your access.
             </AlertDescription>
-            <AlertAction>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={session.isFetching}
-                onClick={() => void session.refetch()}
-              >
-                {session.isFetching ? "Retrying…" : "Retry"}
-              </Button>
-            </AlertAction>
+            <RetryAction retrying={session.isFetching} onRetry={() => void session.refetch()} />
           </Alert>
         )}
       </div>
     );
-  if (signedOut) return <SignIn />;
+  if (session.data.mode === "oidc" && session.data.user === null) return <SignIn />;
   return (
     <SidebarProvider>
       <a
@@ -345,13 +327,11 @@ const Dashboard = () => {
 };
 
 export const Layout = () => (
-  <TokenTotalProvider>
-    <QuotaAlertProvider>
-      <FiltersProvider>
-        <div className="flex min-h-screen flex-col">
-          <Dashboard />
-        </div>
-      </FiltersProvider>
-    </QuotaAlertProvider>
-  </TokenTotalProvider>
+  <QuotaAlertProvider>
+    <FiltersProvider>
+      <div className="flex min-h-screen flex-col">
+        <Dashboard />
+      </div>
+    </FiltersProvider>
+  </QuotaAlertProvider>
 );

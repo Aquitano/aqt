@@ -16,7 +16,7 @@ import { Effect } from "effect";
 
 import { newSecret } from "./auth.ts";
 import { Db, inTransaction } from "./db/client.ts";
-import { apiTokens, machines, subscriptionPlans } from "./db/schema.ts";
+import { apiTokens, bookmarks, machines, subscriptionPlans } from "./db/schema.ts";
 import { number } from "./filters.ts";
 
 export const enrollMachine = Effect.fn("Admin.enroll")(function* (request: EnrollRequest) {
@@ -24,13 +24,7 @@ export const enrollMachine = Effect.fn("Admin.enroll")(function* (request: Enrol
   const token = newSecret();
   const [row] = yield* db
     .insert(machines)
-    .values({
-      name: request.name,
-      os: request.os,
-      arch: request.arch,
-      agentVersion: request.agentVersion,
-      tokenHash: sha256Hex(token),
-    })
+    .values({ ...request, tokenHash: sha256Hex(token) })
     .returning({ id: machines.id });
   if (row === undefined) return yield* Effect.die("enroll returned no row");
   return { machineId: MachineId.make(row.id), token } satisfies EnrollResponse;
@@ -39,13 +33,8 @@ export const enrollMachine = Effect.fn("Admin.enroll")(function* (request: Enrol
 type PlanRow = typeof subscriptionPlans.$inferSelect;
 
 const planView = (row: PlanRow): SubscriptionPlan => ({
-  id: row.id,
-  provider: row.provider,
-  name: row.name,
+  ...row,
   monthlyPrice: number(row.monthlyPrice),
-  currency: row.currency,
-  startedOn: row.startedOn,
-  endedOn: row.endedOn,
 });
 
 // Writers queue behind one another so two saves cannot both pass the overlap check; reads are not blocked.
@@ -88,14 +77,7 @@ const insertPlan = Effect.fn("Admin.insertPlan")(function* (input: SubscriptionP
   const db = yield* Db;
   const [row] = yield* db
     .insert(subscriptionPlans)
-    .values({
-      provider: input.provider,
-      name: input.name,
-      monthlyPrice: input.monthlyPrice.toFixed(2),
-      currency: input.currency ?? "USD",
-      startedOn: input.startedOn,
-      endedOn: input.endedOn ?? null,
-    })
+    .values({ ...input, monthlyPrice: input.monthlyPrice.toFixed(2) })
     .returning();
   if (row === undefined) return yield* Effect.die("plan insert returned no row");
   return yield* validPlanView(row);
@@ -108,14 +90,7 @@ const patchPlan = Effect.fn("Admin.patchPlan")(function* (
   const db = yield* Db;
   const [row] = yield* db
     .update(subscriptionPlans)
-    .set({
-      ...(patch.provider === undefined ? {} : { provider: patch.provider }),
-      ...(patch.name === undefined ? {} : { name: patch.name }),
-      ...(patch.monthlyPrice === undefined ? {} : { monthlyPrice: patch.monthlyPrice.toFixed(2) }),
-      ...(patch.currency === undefined ? {} : { currency: patch.currency }),
-      ...(patch.startedOn === undefined ? {} : { startedOn: patch.startedOn }),
-      ...(patch.endedOn === undefined ? {} : { endedOn: patch.endedOn }),
-    })
+    .set({ ...patch, monthlyPrice: patch.monthlyPrice?.toFixed(2) })
     .where(eq(subscriptionPlans.id, id))
     .returning();
   if (row === undefined) return yield* new NotFound({ entity: "plan", id });
@@ -146,30 +121,35 @@ export const changePlan = Effect.fn("Admin.changePlan")(function* (
   const db = yield* Db;
   const [current] = yield* db.select().from(subscriptionPlans).where(eq(subscriptionPlans.id, id));
   if (current === undefined) return yield* new NotFound({ entity: "plan", id });
-  yield* patchPlan(id, { endedOn: dayBefore(change.effectiveOn) });
+  const { effectiveOn, ...next } = change;
+  yield* patchPlan(id, { endedOn: dayBefore(effectiveOn) });
   return yield* insertPlan({
     provider: current.provider,
-    name: change.name,
-    monthlyPrice: change.monthlyPrice,
-    currency: change.currency ?? current.currency,
-    startedOn: change.effectiveOn,
+    currency: current.currency,
+    ...next,
+    startedOn: effectiveOn,
     endedOn: current.endedOn,
   });
 }, inTransaction);
 
-export const deletePlan = Effect.fn("Admin.deletePlan")(function* (id: string) {
+export const deleteById = Effect.fn("Admin.deleteById")(function* (
+  table: typeof subscriptionPlans | typeof apiTokens | typeof bookmarks,
+  entity: string,
+  id: string,
+) {
   const db = yield* Db;
-  const rows = yield* db
-    .delete(subscriptionPlans)
-    .where(eq(subscriptionPlans.id, id))
-    .returning({ id: subscriptionPlans.id });
-  if (rows.length === 0) return yield* new NotFound({ entity: "plan", id });
+  const rows = yield* db.delete(table).where(eq(table.id, id)).returning({ id: table.id });
+  if (rows.length === 0) return yield* new NotFound({ entity, id });
 });
 
-const tokenView = (row: typeof apiTokens.$inferSelect): ApiTokenView => ({
-  id: row.id,
-  name: row.name,
-  scopes: row.scopes,
+export const deletePlan = (id: string) => deleteById(subscriptionPlans, "plan", id);
+export const deleteToken = (id: string) => deleteById(apiTokens, "token", id);
+
+const tokenView = ({
+  tokenHash: _secret,
+  ...row
+}: typeof apiTokens.$inferSelect): ApiTokenView => ({
+  ...row,
   createdAt: row.createdAt.toISOString(),
   lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
 });
@@ -192,13 +172,4 @@ export const createToken = Effect.fn("Admin.createToken")(function* (
     .returning();
   if (row === undefined) return yield* Effect.die("token insert returned no row");
   return { token: tokenView(row), secret } satisfies ApiTokenCreated;
-});
-
-export const deleteToken = Effect.fn("Admin.deleteToken")(function* (id: string) {
-  const db = yield* Db;
-  const rows = yield* db
-    .delete(apiTokens)
-    .where(eq(apiTokens.id, id))
-    .returning({ id: apiTokens.id });
-  if (rows.length === 0) return yield* new NotFound({ entity: "token", id });
 });

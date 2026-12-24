@@ -100,8 +100,8 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   const streamId = streamIdOf(descriptor);
   const absolutePath = path.join(descriptor.root.path, filePathOf(descriptor));
   const fingerprint = yield* fingerprintOf(descriptor, absolutePath);
-  if (fingerprint !== null && (yield* state.streamFingerprint(provider, streamId)) === fingerprint)
-    return 0;
+  const stream = yield* state.streamState(provider, streamId);
+  if (fingerprint !== null && stream.fingerprint === fingerprint) return 0;
   const tombstoned = yield* state.tombstonedKeys(provider);
   const observedAt = DateTime.formatIso(yield* DateTime.now);
 
@@ -140,11 +140,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   switch (descriptor.kind) {
     case "jsonl": {
       yield* Effect.gen(function* () {
-        const checkpoint = (yield* state.streamCheckpoint(provider, streamId)) ?? { byteOffset: 0 };
         const readPage = yield* openJsonl(
           streamId,
           absolutePath,
-          checkpoint,
+          stream.checkpoint,
           descriptor.compression,
         );
         while (true) {

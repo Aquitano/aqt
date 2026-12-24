@@ -11,6 +11,7 @@ import {
   type AppendResult,
   appendRecent,
   type DatasetScale,
+  defaultRoot,
   generate,
   homeOf,
   type Manifest,
@@ -37,10 +38,14 @@ import {
 const decodeOverall = Schema.decodeUnknownSync(Schema.fromJsonString(Overall));
 const decodeStats = Schema.decodeUnknownSync(Schema.fromJsonString(Stats));
 
+const ComposeFile = Schema.Struct({
+  services: Schema.Struct({ db: Schema.Struct({ image: Schema.String }) }),
+});
+
 const { values: flags } = parseArgs({
   args: Bun.argv.slice(2),
   options: {
-    root: { type: "string", default: "/tmp/claude-1001/turnstash-bench" },
+    root: { type: "string", default: defaultRoot },
     "agent-state": { type: "string", default: "/var/tmp/turnstash-bench-agent" },
     generate: { type: "boolean", default: false },
     size: { type: "string", default: "1.6g" },
@@ -62,8 +67,9 @@ const { values: flags } = parseArgs({
 
 const turnstash = resolve(import.meta.dir, "..");
 const agentMain = join(turnstash, "apps/agent/src/main.ts");
-const image =
-  "paradedb/paradedb:v0.26.6-pg17@sha256:d2793a65990a7179c97835cc8fc546f8f8bb3a2df975d80194f35e1744fd49be";
+const { image } = Schema.decodeUnknownSync(ComposeFile)(
+  Bun.YAML.parse(await Bun.file(join(turnstash, "deploy/docker-compose.yml")).text()),
+).services.db;
 const container = "turnstash-bench-db";
 const adminToken = "bench-admin-token";
 const root = resolve(flags.root);

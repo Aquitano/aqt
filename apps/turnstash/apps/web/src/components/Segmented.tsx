@@ -1,16 +1,6 @@
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
 import { ToggleGroup, ToggleGroupItem } from "@aqt/ui/components/toggle-group";
 
-export interface SegmentedOption<V extends string> {
-  readonly value: V;
-  readonly label: string;
-}
+import { type Option, OptionSelect } from "./OptionSelect";
 
 export const quietControl =
   "rounded-lg border-transparent bg-muted/70 hover:bg-muted dark:bg-muted/70 dark:hover:bg-muted";
@@ -23,7 +13,7 @@ export const Segmented = <V extends string>({
   onChange,
 }: {
   readonly label: string;
-  readonly options: ReadonlyArray<SegmentedOption<V>>;
+  readonly options: ReadonlyArray<Option<V>>;
   readonly value: V;
   readonly onChange: (value: V) => void;
 }) => (
@@ -49,23 +39,12 @@ export const Segmented = <V extends string>({
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
-    <Select
-      items={options}
+    <OptionSelect
+      aria-label={label}
+      className={`sm:hidden ${quietControl}`}
+      options={options}
       value={value}
-      onValueChange={(next) => {
-        if (next !== null) onChange(next);
-      }}
-    >
-      <SelectTrigger size="sm" aria-label={label} className={`sm:hidden ${quietControl}`}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+      onChange={onChange}
+    />
   </>
 );

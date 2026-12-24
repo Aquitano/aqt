@@ -14,6 +14,26 @@ import { withDirectory } from "./support.ts";
 
 const host: HostEnv = { os: "darwin", home: "/home/test", env: {} };
 
+const runWith = (source: SourceProvider, statePath: string) => {
+  const layer = Layer.mergeAll(
+    BunServices.layer,
+    AgentState.layer(statePath),
+    providersLayer([source], normalizers),
+  );
+  return <A, E>(
+    effect: Effect.Effect<A, E, AgentState.Service | Providers | BunServices.BunServices>,
+  ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
+};
+
+const claimed = Effect.flatMap(AgentState.Service, (state) =>
+  state.claimBatch({
+    batchId: "0b1d6e6c-6c3d-4f79-9d46-6f3ed0c4a0f1",
+    machineId: MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"),
+    agentVersion: "test",
+  }),
+);
+const pendingCount = Effect.flatMap(AgentState.Service, (state) => state.pendingCount());
+
 test("saved Copilot chats use snapshot extraction, redaction and content deduplication", () =>
   withDirectory(async (directory) => {
     const root = join(directory, "workspaces");
@@ -41,14 +61,7 @@ test("saved Copilot chats use snapshot extraction, redaction and content dedupli
         TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR: root,
       },
     };
-    const layer = Layer.mergeAll(
-      BunServices.layer,
-      AgentState.layer(join(directory, "state.db")),
-      providersLayer([copilotSource], normalizers),
-    );
-    const run = <A, E>(
-      effect: Effect.Effect<A, E, AgentState.Service | Providers | BunServices.BunServices>,
-    ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
+    const run = runWith(copilotSource, join(directory, "state.db"));
     const first = await run(collect({ host: localHost }));
     expect(first.errors).toEqual([]);
     expect(first.records).toBe(2);
@@ -56,15 +69,7 @@ test("saved Copilot chats use snapshot extraction, redaction and content dedupli
     turn.response = [{ value: "Updated answer" }];
     await Bun.write(file, JSON.stringify(session));
     expect((await run(collect({ host: localHost }))).records).toBe(1);
-    const batch = await run(
-      Effect.flatMap(AgentState.Service, (state) =>
-        state.claimBatch({
-          batchId: "0b1d6e6c-6c3d-4f79-9d46-6f3ed0c4a0f1",
-          machineId: MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"),
-          agentVersion: "test",
-        }),
-      ),
-    );
+    const batch = await run(claimed);
     expect(batch.records.every((record) => record.payload.length < 1000)).toBe(true);
     expect(batch.records.some((record) => record.payload.includes("sk-ant-"))).toBe(false);
     const conversation = copilotNormalizer.normalize("vscode:session-1", batch.records);
@@ -82,18 +87,6 @@ const fakeSource = (rootPath: string): SourceProvider => ({
     ]),
 });
 
-const layers = (rootPath: string, statePath: string) =>
-  Layer.mergeAll(
-    BunServices.layer,
-    AgentState.layer(statePath),
-    providersLayer([fakeSource(rootPath)], normalizers),
-  );
-
-const runWith =
-  (rootPath: string, statePath: string) =>
-  <A, E>(effect: Effect.Effect<A, E, AgentState.Service | Providers | BunServices.BunServices>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(layers(rootPath, statePath))));
-
 test("collect enqueues new records once, resumes from the checkpoint and redacts secrets", () =>
   withDirectory(async (directory) => {
     const root = join(directory, "root");
@@ -103,7 +96,7 @@ test("collect enqueues new records once, resumes from the checkpoint and redacts
     );
     await Bun.write(join(root, "meta.json"), '{"title":"hello"}');
     const statePath = join(directory, "state.db");
-    const run = runWith(root, statePath);
+    const run = runWith(fakeSource(root), statePath);
 
     const first = await run(collect({ host }));
     expect(first.records).toBe(3);
@@ -120,16 +113,8 @@ test("collect enqueues new records once, resumes from the checkpoint and redacts
     const third = await run(collect({ host }));
     expect(third.records).toBe(1);
 
-    const payloads = await run(
-      Effect.gen(function* () {
-        const state = yield* AgentState.Service;
-        const batch = yield* state.claimBatch({
-          batchId: "0b1d6e6c-6c3d-4f79-9d46-6f3ed0c4a0f1",
-          machineId: MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"),
-          agentVersion: "test",
-        });
-        return batch.records.map((record) => [record.payload, record.redactions] as const);
-      }),
+    const payloads = (await run(claimed)).records.map(
+      (record) => [record.payload, record.redactions] as const,
     );
     expect(payloads).toHaveLength(4);
     expect(payloads[0]).toEqual(['{"sessionId":"s1","text":"key [REDACTED]"}', 1]);
@@ -153,17 +138,9 @@ test("sync queues image metadata and preserves the source hash, text and non-ima
     });
     await Bun.write(join(root, "session.jsonl"), source + "\n");
     await Bun.write(join(root, "meta.json"), "{}");
-    const run = runWith(root, join(directory, "state.db"));
+    const run = runWith(fakeSource(root), join(directory, "state.db"));
     expect((await run(collect({ host }))).records).toBe(2);
-    const batch = await run(
-      Effect.flatMap(AgentState.Service, (state) =>
-        state.claimBatch({
-          batchId: crypto.randomUUID(),
-          machineId: MachineId.make(crypto.randomUUID()),
-          agentVersion: "test",
-        }),
-      ),
-    );
+    const batch = await run(claimed);
     expect(JSON.stringify(batch)).not.toContain(data);
     const record = batch.records[0];
     expect(record?.contentHash).toBe(sha256Hex(source));
@@ -186,7 +163,7 @@ test("sources whose size and mtime are unchanged are not read again", () =>
     await write("session.jsonl", '{"sessionId":"s1","text":"one"}\n', settled);
     await write("meta.json", '{"title":"aaaa"}', settled);
     const statePath = join(directory, "state.db");
-    const run = runWith(root, statePath);
+    const run = runWith(fakeSource(root), statePath);
 
     expect((await run(collect({ host }))).records).toBe(2);
     await write("meta.json", '{"title":"bbbb"}', settled);
@@ -202,7 +179,7 @@ test("collection reopens saved prefix digests and uploads changed heads of large
     const first = '{"sessionId":"s1","text":"one"}\n';
     await Bun.write(file, first);
     await Bun.write(join(root, "meta.json"), "{}");
-    const run = runWith(root, join(directory, "state.db"));
+    const run = runWith(fakeSource(root), join(directory, "state.db"));
     expect((await run(collect({ host }))).records).toBe(2);
     await Bun.write(file, `${first}{"sessionId":"s1","text":"two"}\n`);
     expect((await run(collect({ host }))).records).toBe(1);
@@ -213,15 +190,7 @@ test("collection reopens saved prefix digests and uploads changed heads of large
     expect(rewritten.errors).toEqual([]);
     expect(rewritten.records).toBe(2);
     expect((await run(collect({ host }))).records).toBe(0);
-    const batch = await run(
-      Effect.flatMap(AgentState.Service, (state) =>
-        state.claimBatch({
-          batchId: "0b1d6e6c-6c3d-4f79-9d46-6f3ed0c4a0f1",
-          machineId: MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"),
-          agentVersion: "test",
-        }),
-      ),
-    );
+    const batch = await run(claimed);
     expect(
       batch.records.find(
         (record) => String(record.recordKey) === "0" && record.payload.includes("s1"),
@@ -238,11 +207,11 @@ test("tombstoned conversations and dry runs never reach the outbox", () =>
     );
     await Bun.write(join(root, "meta.json"), "{}");
     const statePath = join(directory, "state.db");
-    const run = runWith(root, statePath);
+    const run = runWith(fakeSource(root), statePath);
 
     const dry = await run(collect({ host, dryRun: true }));
     expect(dry.records).toBe(3);
-    expect(await run(Effect.flatMap(AgentState.Service, (state) => state.pendingCount()))).toBe(0);
+    expect(await run(pendingCount)).toBe(0);
 
     await run(
       Effect.flatMap(AgentState.Service, (state) =>
@@ -251,5 +220,5 @@ test("tombstoned conversations and dry runs never reach the outbox", () =>
     );
     const real = await run(collect({ host }));
     expect(real.records).toBe(2);
-    expect(await run(Effect.flatMap(AgentState.Service, (state) => state.pendingCount()))).toBe(2);
+    expect(await run(pendingCount)).toBe(2);
   }));

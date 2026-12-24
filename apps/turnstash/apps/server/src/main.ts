@@ -11,7 +11,6 @@ import { failureSummary } from "./db/errors.ts";
 import { ApiLive } from "./http.ts";
 import { callbackPath, OpenIdLive } from "./openid.ts";
 import { ensureReaderRole } from "./query.ts";
-import { QuotaSamplerLive } from "./quota-telemetry.ts";
 import { normalizersLayer } from "./registry.ts";
 import { GaugeSamplerLive, TelemetryLive } from "./telemetry.ts";
 import { ensureBundledCatalog } from "./valuation.ts";
@@ -60,7 +59,6 @@ const MainLive = Layer.mergeAll(
   SealingLive,
   PricingRefreshLive,
   GaugeSamplerLive,
-  QuotaSamplerLive,
 ).pipe(
   Layer.provide(Bootstrap),
   Layer.provide(OpenIdLive),

@@ -4,14 +4,6 @@ import {
   insightsOf,
   type TaskModel,
 } from "@aqt/turnstash-api";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpRightIcon,
@@ -24,7 +16,8 @@ import {
 import { useState } from "react";
 
 import { int, pct, preciseUsd, usd } from "../format";
-import { DataTable, PrimaryTd, Td, Th } from "./DataTable";
+import { DataTable } from "./DataTable";
+import { OptionSelect } from "./OptionSelect";
 import { Section, surface } from "./Section";
 
 const icons = {
@@ -54,55 +47,48 @@ const CompareModels = ({
       title="Compare models by task"
       description="Only turns with all their requests in this period are included. The first model to answer gets the whole turn's cost. Every request needs a price."
       action={
-        <Select value={category} onValueChange={setPicked}>
-          <SelectTrigger aria-label="Task category" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {categories.map((value) => (
-              <SelectItem key={value} value={value}>
-                {value}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <OptionSelect
+          aria-label="Task category"
+          options={categories.map((value) => ({ value, label: value }))}
+          value={category}
+          onChange={setPicked}
+        />
       }
     >
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <Th>Primary model</Th>
-            <Th numeric>Turns</Th>
-            <Th numeric secondary>
-              Requests per turn
-            </Th>
-            <Th numeric>Cost per turn</Th>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {models.map((row) => (
-            <TableRow key={row.modelId}>
-              <PrimaryTd title={row.modelId}>{row.modelId}</PrimaryTd>
-              <Td numeric>{int(row.turns)}</Td>
-              <Td numeric secondary>
-                {(row.requests / row.turns).toFixed(1)}
-              </Td>
-              <Td numeric>
-                {row.unpricedRequests ? (
-                  <span
-                    className="text-muted-foreground"
-                    title={`${int(row.unpricedRequests)} requests have no price`}
-                  >
-                    Incomplete
-                  </span>
-                ) : (
-                  preciseUsd(row.costUsd / row.turns)
-                )}
-              </Td>
-            </TableRow>
-          ))}
-        </TableBody>
-      </DataTable>
+      <DataTable
+        rows={models}
+        rowKey={(row) => row.modelId}
+        columns={[
+          {
+            header: "Primary model",
+            primary: true,
+            title: (row) => row.modelId,
+            render: (row) => row.modelId,
+          },
+          { header: "Turns", value: (row) => row.turns, format: int },
+          {
+            header: "Requests per turn",
+            value: (row) => row.requests / row.turns,
+            format: (value) => value.toFixed(1),
+            secondary: true,
+          },
+          {
+            header: "Cost per turn",
+            numeric: true,
+            render: (row) =>
+              row.unpricedRequests ? (
+                <span
+                  className="text-muted-foreground"
+                  title={`${int(row.unpricedRequests)} requests have no price`}
+                >
+                  Incomplete
+                </span>
+              ) : (
+                preciseUsd(row.costUsd / row.turns)
+              ),
+          },
+        ]}
+      />
     </Section>
   );
 };

@@ -6,31 +6,43 @@ import { sha256Hex, StreamId } from "@aqt/turnstash-core";
 import { cursorNormalizer } from "@aqt/turnstash-providers";
 import { Effect, Result } from "effect";
 
-import { extractJsonl, extractWholeFile, openJsonl } from "../src/extract/jsonl.ts";
+import { extractWholeFile, type JsonlCheckpoint, openJsonl } from "../src/extract/jsonl.ts";
+import type { ExtractionLimits } from "../src/extract/limits.ts";
 import { extractSqliteTable } from "../src/extract/sqlite.ts";
 import { run, withDirectory } from "./support.ts";
 
 const streamId = StreamId.make("session");
+
+const readJsonl = (
+  path: string,
+  checkpoint: JsonlCheckpoint,
+  limits: Partial<ExtractionLimits> = {},
+) =>
+  run(
+    Effect.scoped(
+      Effect.flatMap(openJsonl(streamId, path, checkpoint), (readPage) => readPage(limits)),
+    ),
+  );
 
 test("JSONL pages preserve byte offsets, partial lines and shrink resets", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");
     const firstLine = '{"text":"é😀"}\r\n';
     await Bun.write(path, `${firstLine}{}\n{"partial":`);
-    const first = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxRecords: 1 }));
+    const first = await readJsonl(path, { byteOffset: 0 }, { maxRecords: 1 });
     expect(first.records.map((record) => record.payload)).toEqual(['{"text":"é😀"}']);
     expect(first.checkpoint.byteOffset).toBe(Buffer.byteLength(firstLine));
     expect(first.hasMore).toBe(true);
-    const second = await run(extractJsonl(streamId, path, first.checkpoint));
+    const second = await readJsonl(path, first.checkpoint);
     expect(second.records.map((record) => String(record.recordKey))).toEqual([
       String(Buffer.byteLength(firstLine)),
     ]);
     expect(second.hasMore).toBe(false);
     await Bun.write(path, `${firstLine}{}\n{"partial":true}\n`);
-    const third = await run(extractJsonl(streamId, path, second.checkpoint));
+    const third = await readJsonl(path, second.checkpoint);
     expect(third.records.map((record) => record.payload)).toEqual(['{"partial":true}']);
     await Bun.write(path, "{}\n");
-    const reset = await run(extractJsonl(streamId, path, third.checkpoint));
+    const reset = await readJsonl(path, third.checkpoint);
     expect(reset.records.map((record) => String(record.recordKey))).toEqual(["0"]);
   }));
 
@@ -38,12 +50,12 @@ test("file extraction bounds each read and skips a line too large to send once i
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");
     await Bun.write(path, "{}\n{}\n{}\n");
-    const page = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 5 }));
+    const page = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 5 });
     expect(page.records).toHaveLength(1);
     expect(page.hasMore).toBe(true);
     expect(page.checkpoint.byteOffset).toBe(3);
     await Bun.write(path, "123456789");
-    const unfinished = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 5 }));
+    const unfinished = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 5 });
     expect(unfinished).toEqual({
       records: [],
       skipped: [],
@@ -51,19 +63,21 @@ test("file extraction bounds each read and skips a line too large to send once i
       hasMore: false,
     });
     await Bun.write(path, "123456789\n{}\n");
-    const skipped = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 5 }));
+    const skipped = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 5 });
     expect(skipped.records).toEqual([]);
     expect(skipped.skipped.map((record) => [String(record.recordKey), record.bytes])).toEqual([
       ["0", 10],
     ]);
     expect(skipped.checkpoint.byteOffset).toBe(10);
     expect(skipped.hasMore).toBe(true);
-    const after = await run(extractJsonl(streamId, path, skipped.checkpoint, { maxBytes: 5 }));
+    const after = await readJsonl(path, skipped.checkpoint, { maxBytes: 5 });
     expect(after.records.map((record) => record.payload)).toEqual(["{}"]);
     const whole = await run(extractWholeFile(streamId, path, { maxBytes: 5 }).pipe(Effect.result));
     expect(Result.isFailure(whole) && whole.failure._tag).toBe("RecordTooLarge");
     const missing = await run(
-      extractJsonl(streamId, join(directory, "missing"), { byteOffset: 0 }).pipe(Effect.result),
+      Effect.scoped(openJsonl(streamId, join(directory, "missing"), { byteOffset: 0 })).pipe(
+        Effect.result,
+      ),
     );
     expect(Result.isFailure(missing) && missing.failure._tag).toBe("PlatformError");
   }));
@@ -79,7 +93,7 @@ test("a line over the send limit is sent without its inline images when that mak
 {}
 `,
     );
-    const page = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 1000 }));
+    const page = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 1000 });
     expect(page.skipped).toEqual([]);
     expect(page.records.map((record) => record.payload)).toEqual([
       JSON.stringify(
@@ -103,7 +117,7 @@ test("a line over the send limit nested too deeply to strip is skipped", () =>
     const path = join(directory, "session.jsonl");
     const depth = 100_000;
     await Bun.write(path, `${"[".repeat(depth)}${"]".repeat(depth)}\n{}\n`);
-    const page = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxBytes: 1000 }));
+    const page = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 1000 });
     expect(page.records).toEqual([]);
     expect(page.skipped.map((record) => [String(record.recordKey), record.bytes])).toEqual([
       ["0", 2 * depth + 1],
@@ -117,18 +131,18 @@ test("JSONL checkpoints detect larger rewrites anywhere in the consumed prefix",
     const head = `${JSON.stringify({ text: "a".repeat(70_000) })}\n`;
     const original = `${head}{"text":"old"}\n`;
     await Bun.write(path, original);
-    const first = await run(extractJsonl(streamId, path, { byteOffset: 0 }));
+    const first = await readJsonl(path, { byteOffset: 0 });
     expect(first.checkpoint.byteOffset).toBe(Buffer.byteLength(original));
 
     await Bun.write(path, `${original}{"text":"appended"}\n`);
-    const appended = await run(extractJsonl(streamId, path, first.checkpoint));
+    const appended = await readJsonl(path, first.checkpoint);
     expect(appended.records.map((record) => record.payload)).toEqual(['{"text":"appended"}']);
 
     const rewritten = `${head}{"text":"a longer replacement"}\n{"text":"new tail"}\n`;
     await Bun.write(path, rewritten);
-    const reset = await run(extractJsonl(streamId, path, appended.checkpoint, { maxRecords: 1 }));
+    const reset = await readJsonl(path, appended.checkpoint, { maxRecords: 1 });
     expect(reset.records.map((record) => String(record.recordKey))).toEqual(["0"]);
-    const rest = await run(extractJsonl(streamId, path, reset.checkpoint));
+    const rest = await readJsonl(path, reset.checkpoint);
     expect(rest.records.map((record) => record.payload)).toEqual([
       '{"text":"a longer replacement"}',
       '{"text":"new tail"}',
@@ -139,7 +153,7 @@ test("legacy JSONL checkpoints without a digest rescan before trusting an offset
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");
     await Bun.write(path, "{}\n{}\n");
-    const page = await run(extractJsonl(streamId, path, { byteOffset: 3 }));
+    const page = await readJsonl(path, { byteOffset: 3 });
     expect(page.records.map((record) => String(record.recordKey))).toEqual(["0", "3"]);
     expect(page.checkpoint.prefixHash).toHaveLength(64);
   }));
@@ -168,7 +182,7 @@ test("a paged JSONL reader carries a complete prefix digest across skipped and p
       prefixHash: sha256Hex(consumed),
     });
     await Bun.write(path, `${consumed}{"partial":true}\n`);
-    const appended = await run(extractJsonl(streamId, path, checkpoint));
+    const appended = await readJsonl(path, checkpoint);
     expect(appended.records.map((record) => record.payload)).toEqual(['{"partial":true}']);
   }));
 
@@ -201,7 +215,7 @@ test("a zstd JSONL file pages with the keys and checkpoint of the file it was co
           return yield* readPage();
         }).pipe(Effect.scoped),
       );
-    const plain = await run(extractJsonl(streamId, path, { byteOffset: 0 }, { maxRecords: 2 }));
+    const plain = await readJsonl(path, { byteOffset: 0 }, { maxRecords: 2 });
     const compressed = await readAll(plain.checkpoint);
     expect(compressed.records.map((record) => String(record.recordKey))).toEqual(["16"]);
     expect(compressed.checkpoint).toEqual({

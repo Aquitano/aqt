@@ -13,7 +13,6 @@
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@aqt/config": "workspace:*",
     "@types/bun": "catalog:",
     "typescript": "catalog:"
   }

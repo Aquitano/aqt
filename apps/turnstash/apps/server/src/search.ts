@@ -1,5 +1,4 @@
 import type { SearchHit, SearchQuery, SearchResult } from "@aqt/turnstash-api";
-import type { ProviderId, Role } from "@aqt/turnstash-core";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
@@ -8,26 +7,12 @@ import { messages } from "./db/schema.ts";
 import { jsonRows } from "./db/sql.ts";
 import { messageConditions, number } from "./filters.ts";
 
-interface SearchRow extends Record<string, unknown> {
-  readonly hit_id: string;
+type SearchRow = Omit<SearchHit, "createdAt" | "snippet" | "score"> & {
+  readonly hitId: string;
   readonly tool: boolean;
-  readonly conversation_id: string;
-  readonly message_id: string;
-  readonly message_key: string;
-  readonly seq: number;
-  readonly role: Role;
-  readonly provider: ProviderId;
-  readonly title: string | null;
-  readonly project_key: string | null;
   readonly created_at: Date;
   readonly score: number | string;
-  readonly context?: SearchHit["context"];
-}
-
-interface SnippetRow extends Record<string, unknown> {
-  readonly id: string;
-  readonly snippet: string;
-}
+};
 
 const matches = (field: "text" | "output", query: string) =>
   sql`paradedb.parse_with_field(${field}, ${query}, lenient => true)`;
@@ -38,11 +23,11 @@ const snippets = Effect.fn("Search.snippets")(function* (
   query: string,
   rows: ReadonlyArray<SearchRow>,
 ) {
-  const ids = rows.filter((row) => row.tool === (field === "output")).map((row) => row.hit_id);
+  const ids = rows.filter((row) => row.tool === (field === "output")).map((row) => row.hitId);
   if (ids.length === 0) return [];
   const db = yield* Db;
   const table = field === "text" ? sql`messages` : sql`tool_executions`;
-  return yield* db.execute<SnippetRow>(
+  return yield* db.execute<{ id: string; snippet: string }>(
     sql`
       select id, paradedb.snippet(${sql.identifier(field)}, max_num_chars => 300) as snippet
       from ${table}
@@ -73,21 +58,6 @@ const contextWindow = (count: number) => {
     ) preview
     where excerpt is not null order by nearby.seq`);
 };
-
-const hitOf = (row: SearchRow, snippet: string): SearchHit => ({
-  conversationId: row.conversation_id,
-  messageId: row.message_id,
-  messageKey: row.message_key,
-  seq: row.seq,
-  role: row.role,
-  provider: row.provider,
-  title: row.title,
-  projectKey: row.project_key,
-  createdAt: new Date(row.created_at).toISOString(),
-  snippet,
-  score: number(row.score),
-  ...(row.context === undefined ? {} : { context: row.context }),
-});
 
 const orders = {
   oldest: sql`created_at asc, score desc, message_id`,
@@ -139,9 +109,11 @@ export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
     with ranked as (${ranked}), page as (
       select * from ranked order by ${order} limit ${limit + 1} offset ${offset}
     )
-    select page.*, messages.message_key, messages.seq,
+    select page.hit_id as "hitId", page.tool, page.created_at, page.score,
+      page.conversation_id as "conversationId", page.message_id as "messageId",
+      messages.message_key as "messageKey", messages.seq,
       case when page.tool then 'tool'::message_role else messages.role end as role,
-      conversations.provider, conversations.title, conversations.project_key
+      conversations.provider, conversations.title, conversations.project_key as "projectKey"
       ${query.context === undefined ? sql`` : sql`, ${contextWindow(query.context)} as context`}
     from page join messages on messages.id = page.message_id
     join conversations on conversations.id = page.conversation_id
@@ -154,9 +126,13 @@ export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
     { concurrency: 2 },
   );
   const snippetOf = new Map(excerpts.flat().map((row) => [row.id, row.snippet]));
-  const hits = page.map((row) => hitOf(row, snippetOf.get(row.hit_id) ?? ""));
   return {
-    hits,
+    hits: page.map(({ hitId, tool: _tool, created_at, score, ...hit }) => ({
+      ...hit,
+      createdAt: new Date(created_at).toISOString(),
+      snippet: snippetOf.get(hitId) ?? "",
+      score: number(score),
+    })),
     nextCursor: rows.length > limit ? String(offset + limit) : null,
   } satisfies SearchResult;
 });

@@ -12,13 +12,6 @@ import {
 } from "@aqt/ui/components/dialog";
 import { Field, FieldGroup, FieldLabel } from "@aqt/ui/components/field";
 import { Input } from "@aqt/ui/components/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
 import { Spinner } from "@aqt/ui/components/spinner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
@@ -28,6 +21,7 @@ import { useId, useState } from "react";
 import { api } from "../api";
 import { Async, RequestFailure } from "../components/Async";
 import { CopyField } from "../components/CopyField";
+import { LabeledSelect } from "../components/LabeledSelect";
 import { MachinesTable } from "../components/Tables";
 import { machinesQuery, queryKeys } from "../queries";
 
@@ -92,27 +86,13 @@ const EnrollDialog = () => {
                   onChange={(event) => setName(event.target.value)}
                 />
               </Field>
-              <Field>
-                <FieldLabel htmlFor={`${id}-os`}>Operating system</FieldLabel>
-                <Select
-                  items={osOptions}
-                  value={os}
-                  onValueChange={(next) => {
-                    if (next !== null) setOs(next);
-                  }}
-                >
-                  <SelectTrigger id={`${id}-os`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {osOptions.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
+              <LabeledSelect
+                label="Operating system"
+                size="default"
+                options={osOptions}
+                value={os}
+                onChange={setOs}
+              />
               <Field>
                 <FieldLabel htmlFor={`${id}-arch`}>Architecture</FieldLabel>
                 <Input

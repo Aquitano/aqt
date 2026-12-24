@@ -1,16 +1,16 @@
 import type { StatsFilter } from "@aqt/turnstash-api";
 import { useQuery } from "@tanstack/react-query";
 import { Option, Schema } from "effect";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
-import { isUnauthorized } from "./api";
 import { FilterSelect } from "./components/FilterSelect";
 import { PageHead, Toolbar } from "./components/Page";
 import { Segmented } from "./components/Segmented";
 import { type DayRange, isPeriodId, type PeriodId, periodRange, periods, ymd } from "./period";
 import { isProvider, providerOptions } from "./providers";
 import { machineRosterQuery, projectKeysQuery, rangeFilter } from "./queries";
+import { readStored, writeStored } from "./storage";
 
 interface Selection {
   readonly period: PeriodId;
@@ -43,19 +43,13 @@ const decodeSaved = Schema.decodeUnknownOption(SavedSelection);
 const defaults: Selection = { period: "30d", provider: null, machineId: null };
 
 const saved = (): Selection => {
-  try {
-    const stored = Option.getOrUndefined(decodeSaved(localStorage.getItem(storageKey)));
-    if (stored === undefined) return defaults;
-    return {
-      period:
-        stored.period !== undefined && isPeriodId(stored.period) ? stored.period : defaults.period,
-      provider: stored.provider ?? null,
-      machineId: stored.machineId ?? null,
-    };
-  } catch {
-    // Storage may be blocked; the defaults apply.
-    return defaults;
-  }
+  const stored = Option.getOrUndefined(decodeSaved(readStored(storageKey)));
+  return {
+    period:
+      stored?.period !== undefined && isPeriodId(stored.period) ? stored.period : defaults.period,
+    provider: stored?.provider ?? null,
+    machineId: stored?.machineId ?? null,
+  };
 };
 
 const FiltersContext = createContext<Filters | null>(null);
@@ -84,38 +78,31 @@ export const FiltersProvider = ({ children }: { readonly children: ReactNode }) 
       document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
-  const update = useCallback((patch: Partial<Selection>) => {
+  const update = (patch: Partial<Selection>) =>
     setSelection((current) => {
       const next = { ...current, ...patch };
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // The choice still applies for this page load.
-      }
+      writeStored(storageKey, JSON.stringify(next));
       return next;
     });
-  }, []);
-  const value = useMemo((): Filters => {
-    const today = new Date(`${clock.day}T00:00:00`);
-    const range = periodRange(selection.period, today);
-    return {
-      ...selection,
-      today,
+  const today = new Date(`${clock.day}T00:00:00`);
+  const range = periodRange(selection.period, today);
+  const value: Filters = {
+    ...selection,
+    today,
+    timeZone: clock.timeZone,
+    range,
+    stats: {
+      ...rangeFilter(range),
       timeZone: clock.timeZone,
-      range,
-      stats: {
-        ...rangeFilter(range),
-        timeZone: clock.timeZone,
-        ...(selection.provider !== null && isProvider(selection.provider)
-          ? { provider: selection.provider }
-          : {}),
-        ...(selection.machineId !== null ? { machineId: selection.machineId } : {}),
-      },
-      setPeriod: (period) => update({ period }),
-      setProvider: (provider) => update({ provider }),
-      setMachineId: (machineId) => update({ machineId }),
-    };
-  }, [selection, update, clock]);
+      ...(selection.provider !== null && isProvider(selection.provider)
+        ? { provider: selection.provider }
+        : {}),
+      ...(selection.machineId !== null ? { machineId: selection.machineId } : {}),
+    },
+    setPeriod: (period) => update({ period }),
+    setProvider: (provider) => update({ provider }),
+    setMachineId: (machineId) => update({ machineId }),
+  };
   return <FiltersContext value={value}>{children}</FiltersContext>;
 };
 
@@ -135,7 +122,7 @@ export const ProjectFilter = ({
   readonly range: DayRange | null;
 }) => {
   const keys = useQuery(projectKeysQuery(range));
-  const options = new Set(keys.isError && isUnauthorized(keys.error) ? [] : keys.data);
+  const options = new Set(keys.data);
   if (value !== null) options.add(value);
   return (
     <FilterSelect
@@ -202,13 +189,7 @@ export const FilterBar = ({
             label="Machine"
             anyLabel="All machines"
             value={machineId}
-            options={(machines.isError && isUnauthorized(machines.error)
-              ? []
-              : (machines.data ?? [])
-            ).map((machine) => ({
-              value: machine.id,
-              label: machine.name,
-            }))}
+            options={(machines.data ?? []).map(({ id, name }) => ({ value: id, label: name }))}
             onChange={setMachineId}
           />
         )}

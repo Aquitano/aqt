@@ -10,7 +10,6 @@ import {
   storedBlobOf,
   streamPartsOf,
   emptyUsage,
-  textOfParts,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
@@ -20,11 +19,12 @@ import {
   type Role,
   type SourceRecordRow,
   type StreamId,
-  type ToolStatus,
   type Usage,
   withJsonField,
 } from "@aqt/turnstash-core";
 import { Option, Predicate, type Schema } from "effect";
+
+import { defined, messageOf, textsOf, toolStatusOf, usageOf } from "../build.ts";
 
 type Json = Schema.Json;
 
@@ -155,21 +155,10 @@ const canonicalToolName = (name: string): string => {
   return `mcp__${name.slice(0, separator)}__${name.slice(separator + 1)}`;
 };
 
-const toolStatusOf = (status: string | undefined): ToolStatus => {
-  if (status === "completed" || status === "success") return "ok";
-  if (status === "error" || status === "failed") return "error";
-  return "unknown";
-};
-
 const toolOutputOf = (state: Schema.JsonObject): string | null => {
   const output = state["output"];
   if (typeof output === "string") return output;
-  const texts: Array<string> = [];
-  for (const item of arrayAt(state, "content")) {
-    if (!isJsonObject(item)) continue;
-    const text = stringAt(item, "text");
-    if (text !== undefined) texts.push(text);
-  }
+  const texts = textsOf(state["content"]);
   if (texts.length > 0) return texts.join("\n");
   const error = state["error"];
   if (error === undefined || error === null) return null;
@@ -181,40 +170,51 @@ interface Built {
   readonly tools: Array<NormalizedToolExecution>;
 }
 
+// Some models number tool calls per message (Kimi's `functions.read:6`), so a call id can repeat within a
+// message and across a session. A repeat is qualified by its message, then counted; a first use keeps its key.
+const freeKey = (toolKey: string, messageKey: string, used: Set<string>): string => {
+  const qualified = `${toolKey}@${messageKey}`;
+  let key = toolKey;
+  for (let count = 1; used.has(key); count += 1)
+    key = count === 1 ? qualified : `${qualified}#${count}`;
+  used.add(key);
+  return key;
+};
+
 const appendTool = (
   built: Built,
   messageKey: string,
   item: Schema.JsonObject,
   fallbackKey: string,
+  usedKeys: Set<string>,
 ): void => {
-  const toolKey = stringAt(item, "id", "callID", "callId") ?? fallbackKey;
+  const toolKey = freeKey(
+    stringAt(item, "id", "callID", "callId") ?? fallbackKey,
+    messageKey,
+    usedKeys,
+  );
   const name = canonicalToolName(stringAt(item, "name", "tool") ?? "unknown");
   const state = objectAt(item, "state") ?? {};
   const time = objectAt(state, "time") ?? objectAt(item, "time");
   const input = state["input"] ?? null;
   const output = toolOutputOf(state);
-  const status = toolStatusOf(stringAt(state, "status"));
-  const startedAt = isoOf(epochMillis(time?.["created"]) ?? epochMillis(time?.["start"]));
-  const endedAt = isoOf(epochMillis(time?.["completed"]) ?? epochMillis(time?.["end"]));
+  const status = toolStatusOf(state["status"]) ?? "unknown";
+  const isError = status === "error" ? true : undefined;
   built.parts.push({ type: "tool_call", toolKey, name, input });
-  if (output !== null || status === "error") {
-    built.parts.push({
-      type: "tool_result",
+  if (output !== null || isError)
+    built.parts.push(defined({ type: "tool_result", toolKey, output, isError }));
+  built.tools.push(
+    defined({
       toolKey,
+      messageKey,
+      name,
+      input,
       output,
-      ...(status === "error" ? { isError: true } : {}),
-    });
-  }
-  built.tools.push({
-    toolKey,
-    messageKey,
-    name,
-    input,
-    output,
-    status,
-    ...(startedAt === undefined ? {} : { startedAt }),
-    ...(endedAt === undefined ? {} : { endedAt }),
-  });
+      status,
+      startedAt: isoOf(epochMillis(time?.["created"]) ?? epochMillis(time?.["start"])),
+      endedAt: isoOf(epochMillis(time?.["completed"]) ?? epochMillis(time?.["end"])),
+    }),
+  );
 };
 
 interface ModelRef {
@@ -247,30 +247,27 @@ const sessionModelOf = (session: Entry | undefined): ModelRef | undefined => {
   return model === undefined ? undefined : modelOf({ model });
 };
 
-const usageOf = (data: Schema.JsonObject): Usage | undefined => {
+const messageUsageOf = (data: Schema.JsonObject): Usage | undefined => {
   const tokens = objectAt(data, "tokens");
   if (tokens !== undefined) {
     const cache = objectAt(tokens, "cache");
     const reasoningTokens = naturalOf(tokens["reasoning"]);
-    return {
+    return usageOf({
       inputTokens: naturalOf(tokens["input"]),
       cacheReadTokens: naturalOf(cache?.["read"]),
       cacheWriteTokens: naturalOf(cache?.["write"]),
-      cacheWrite1hTokens: 0,
       outputTokens: naturalOf(tokens["output"]) + reasoningTokens,
       reasoningTokens,
-    };
+    });
   }
   const usage = objectAt(data, "usage");
   if (usage === undefined) return undefined;
-  return {
+  return usageOf({
     inputTokens: naturalOf(usage["input_tokens"]),
     cacheReadTokens: naturalOf(usage["cache_read_input_tokens"]),
     cacheWriteTokens: naturalOf(usage["cache_creation_input_tokens"]),
-    cacheWrite1hTokens: 0,
     outputTokens: naturalOf(usage["output_tokens"]),
-    reasoningTokens: 0,
-  };
+  });
 };
 
 const totalOf = (usage: Usage): number =>
@@ -278,56 +275,58 @@ const totalOf = (usage: Usage): number =>
 
 interface RequestInput {
   readonly requestKey: string;
-  readonly messageKey: string;
   readonly recordKey: string;
   readonly data: Schema.JsonObject;
   readonly requestedAt: number | undefined;
-  readonly observedAt: string;
   readonly sessionModel: ModelRef | undefined;
   readonly hasContent: boolean;
 }
 
-const requestOf = (input: RequestInput): NormalizedRequest | undefined => {
-  const usage = usageOf(input.data);
-  const cost = numberAt(input.data, "cost") ?? 0;
-  if (usage === undefined && cost <= 0) return undefined;
-  const reported = usage === undefined ? 0 : totalOf(usage);
-  if (reported === 0 && cost <= 0 && !input.hasContent) return undefined;
-  const model = modelOf(input.data) ?? input.sessionModel;
-  return {
-    requestKey: input.requestKey,
-    messageKey: input.messageKey,
-    modelRaw: model?.modelRaw ?? "unknown",
-    ...(model?.routeHint === undefined ? {} : { routeHint: model.routeHint }),
-    requestedAt: isoOf(input.requestedAt) ?? input.observedAt,
-    usage: usage ?? emptyUsage,
-    usageBasis: "reported",
-    sourceRecordKey: input.recordKey,
-  };
+const requestOf = (
+  message: Entry,
+  { requestKey, recordKey, data, requestedAt, sessionModel, hasContent }: RequestInput,
+): ReadonlyArray<NormalizedRequest> => {
+  const usage = messageUsageOf(data);
+  const billed =
+    (numberAt(data, "cost") ?? 0) > 0 ||
+    (usage !== undefined && (hasContent || totalOf(usage) > 0));
+  if (!billed) return [];
+  const model = modelOf(data) ?? sessionModel;
+  return [
+    defined({
+      requestKey,
+      messageKey: message.id,
+      modelRaw: model?.modelRaw ?? "unknown",
+      routeHint: model?.routeHint,
+      requestedAt: isoOf(requestedAt) ?? message.observedAt,
+      usage: usage ?? emptyUsage,
+      usageBasis: "reported",
+      sourceRecordKey: recordKey,
+    }),
+  ];
 };
 
 const rollupRequestOf = (session: Entry): NormalizedRequest | undefined => {
   const reasoningTokens = naturalOf(session.row["tokens_reasoning"]);
-  const usage: Usage = {
+  const usage = usageOf({
     inputTokens: naturalOf(session.row["tokens_input"]),
     cacheReadTokens: naturalOf(session.row["tokens_cache_read"]),
     cacheWriteTokens: naturalOf(session.row["tokens_cache_write"]),
-    cacheWrite1hTokens: 0,
     outputTokens: naturalOf(session.row["tokens_output"]) + reasoningTokens,
     reasoningTokens,
-  };
+  });
   const cost = numberAt(session.row, "cost") ?? 0;
   if (totalOf(usage) === 0 && cost <= 0) return undefined;
   const model = sessionModelOf(session);
-  return {
+  return defined({
     requestKey: "session-level",
     modelRaw: model?.modelRaw ?? "unknown",
-    ...(model?.routeHint === undefined ? {} : { routeHint: model.routeHint }),
+    routeHint: model?.routeHint,
     requestedAt: isoOf(session.createdAt) ?? session.observedAt,
     usage,
     usageBasis: "estimated",
     sourceRecordKey: session.recordKey,
-  };
+  });
 };
 
 const v2Roles: Record<string, Role> = {
@@ -352,60 +351,27 @@ interface MessageBuild {
   readonly requests: ReadonlyArray<NormalizedRequest>;
 }
 
-const freeKey = (toolKey: string, messageKey: string, used: ReadonlySet<string>): string => {
-  const qualified = `${toolKey}@${messageKey}`;
-  let key = toolKey;
-  for (let count = 1; used.has(key); count += 1)
-    key = count === 1 ? qualified : `${qualified}#${count}`;
-  return key;
-};
-
-// Some models number tool calls per message (Kimi's `functions.read:6`), so a call id can repeat within a
-// message and across a session. A repeat is qualified by its message, then counted; a first use keeps its
-// key. Each tool's call part, and the result right after it, follow the tools in order.
-const withUniqueToolKeys = (build: MessageBuild, used: Set<string>): MessageBuild => {
-  const keys = build.tools.map((tool) => {
-    const key = freeKey(tool.toolKey, build.message.messageKey, used);
-    used.add(key);
-    return key;
-  });
-  if (keys.every((key, index) => key === build.tools[index]?.toolKey)) return build;
-  const parts: Array<MessagePart> = [];
-  let call = -1;
-  for (const part of build.message.parts) {
-    if (part.type === "tool_call") call += 1;
-    const toolKey = keys[call];
-    if (toolKey !== undefined && (part.type === "tool_call" || part.type === "tool_result"))
-      parts.push({ ...part, toolKey });
-    else parts.push(part);
-  }
-  return {
-    message: { ...build.message, parts },
-    tools: build.tools.map((tool, index) => ({ ...tool, toolKey: keys[index] ?? tool.toolKey })),
-    requests: build.requests,
-  };
-};
-
-const messageOf = (
+const entryMessage = (
   entry: Entry,
   seq: number,
   role: Role,
-  built: Built,
-  parentMessageKey: string | undefined,
-): NormalizedMessage => ({
-  messageKey: entry.id,
-  seq,
-  role,
-  ...(parentMessageKey === undefined ? {} : { parentMessageKey }),
-  createdAt: isoOf(entry.createdAt) ?? entry.observedAt,
-  parts: built.parts,
-  text: textOfParts(built.parts),
-});
+  parts: ReadonlyArray<MessagePart>,
+  parentMessageKey?: string,
+): NormalizedMessage =>
+  messageOf({
+    messageKey: entry.id,
+    seq,
+    role,
+    parentMessageKey,
+    createdAt: isoOf(entry.createdAt) ?? entry.observedAt,
+    parts,
+  });
 
 const buildV2Message = (
   entry: Entry,
   seq: number,
   sessionModel: ModelRef | undefined,
+  usedKeys: Set<string>,
 ): MessageBuild => {
   const type = stringAt(entry.row, "type") ?? "assistant";
   const built: Built = { parts: [], tools: [] };
@@ -431,26 +397,25 @@ const buildV2Message = (
       built.parts.push({ type: "text", text: itemText });
     else if (itemType === "reasoning" && itemText !== undefined) {
       built.parts.push({ type: "thinking", text: itemText });
-    } else if (itemType === "tool") appendTool(built, entry.id, item, `${entry.id}:${index}`);
+    } else if (itemType === "tool")
+      appendTool(built, entry.id, item, `${entry.id}:${index}`, usedKeys);
     else built.parts.push({ type: "opaque", kind: itemType ?? "content", data: item });
   }
-  const request =
+  const requests =
     type === "assistant" || type === "compaction"
-      ? requestOf({
+      ? requestOf(entry, {
           requestKey: entry.id,
-          messageKey: entry.id,
           recordKey: entry.recordKey,
-          observedAt: entry.observedAt,
           data: entry.data,
           requestedAt: epochMillis(objectAt(entry.data, "time")?.["created"]) ?? entry.createdAt,
           sessionModel,
           hasContent: built.parts.length > 0,
         })
-      : undefined;
+      : [];
   return {
-    message: messageOf(entry, seq, v2Roles[type] ?? "system", built, undefined),
+    message: entryMessage(entry, seq, v2Roles[type] ?? "system", built.parts),
     tools: built.tools,
-    requests: request === undefined ? [] : [request],
+    requests,
   };
 };
 
@@ -459,6 +424,7 @@ const buildLegacyMessage = (
   parts: ReadonlyArray<Entry>,
   seq: number,
   sessionModel: ModelRef | undefined,
+  usedKeys: Set<string>,
 ): MessageBuild => {
   const built: Built = { parts: [], tools: [] };
   const steps: Array<Entry> = [];
@@ -468,7 +434,7 @@ const buildLegacyMessage = (
     if (type === "text" && text !== undefined) built.parts.push({ type: "text", text });
     else if (type === "reasoning" && text !== undefined)
       built.parts.push({ type: "thinking", text });
-    else if (type === "tool") appendTool(built, entry.id, part.data, part.id);
+    else if (type === "tool") appendTool(built, entry.id, part.data, part.id, usedKeys);
     else if (type === "step-finish") steps.push(part);
     else if (type === "step-start") continue;
     else if (type === "file") {
@@ -480,10 +446,7 @@ const buildLegacyMessage = (
         built.parts.push({
           type: "opaque",
           kind: "file",
-          data: {
-            ...(filename === undefined ? {} : { filename }),
-            ...(mediaType === undefined ? {} : { mediaType }),
-          },
+          data: defined({ filename, mediaType }),
         });
       }
     } else built.parts.push({ type: "opaque", kind: type ?? "part", data: part.data });
@@ -491,39 +454,35 @@ const buildLegacyMessage = (
   const role = legacyRoles[stringAt(entry.data, "role") ?? ""] ?? "system";
   const completedAt = epochMillis(objectAt(entry.data, "time")?.["completed"]);
   const requestedAt = epochMillis(objectAt(entry.data, "time")?.["created"]) ?? entry.createdAt;
-  const priced =
-    role !== "assistant"
-      ? []
-      : steps.flatMap((step) => {
-          const request = requestOf({
-            requestKey: step.id,
-            messageKey: entry.id,
-            recordKey: step.recordKey,
-            observedAt: entry.observedAt,
-            data: step.data,
-            requestedAt: completedAt ?? requestedAt,
-            sessionModel: modelOf(entry.data) ?? sessionModel,
-            hasContent: false,
-          });
-          return request === undefined ? [] : [request];
-        });
-  const fallback =
-    role !== "assistant" || priced.length > 0
-      ? undefined
-      : requestOf({
-          requestKey: entry.id,
-          messageKey: entry.id,
-          recordKey: entry.recordKey,
-          observedAt: entry.observedAt,
-          data: entry.data,
-          requestedAt,
-          sessionModel,
-          hasContent: built.parts.length > 0,
-        });
+  const priced = steps.flatMap((step) =>
+    requestOf(entry, {
+      requestKey: step.id,
+      recordKey: step.recordKey,
+      data: step.data,
+      requestedAt: completedAt ?? requestedAt,
+      sessionModel: modelOf(entry.data) ?? sessionModel,
+      hasContent: false,
+    }),
+  );
+  const whole = () =>
+    requestOf(entry, {
+      requestKey: entry.id,
+      recordKey: entry.recordKey,
+      data: entry.data,
+      requestedAt,
+      sessionModel,
+      hasContent: built.parts.length > 0,
+    });
   return {
-    message: messageOf(entry, seq, role, built, stringAt(entry.data, "parentID", "parent_id")),
+    message: entryMessage(
+      entry,
+      seq,
+      role,
+      built.parts,
+      stringAt(entry.data, "parentID", "parent_id"),
+    ),
     tools: built.tools,
-    requests: fallback === undefined ? priced : [fallback],
+    requests: role !== "assistant" ? [] : priced.length > 0 ? priced : whole(),
   };
 };
 
@@ -564,28 +523,24 @@ const normalize = (
   const requests: Array<NormalizedRequest> = [];
   const toolKeys = new Set<string>();
   const collect = (build: MessageBuild): void => {
-    const unique = withUniqueToolKeys(build, toolKeys);
-    messages.push(unique.message);
-    toolExecutions.push(...unique.tools);
-    requests.push(...unique.requests);
+    messages.push(build.message);
+    toolExecutions.push(...build.tools);
+    requests.push(...build.requests);
   };
 
   if (generation === "v2") {
     v2Rows
       .sort(compareEntries)
-      .forEach((entry, index) => collect(buildV2Message(entry, index, sessionModel)));
+      .forEach((entry, index) => collect(buildV2Message(entry, index, sessionModel, toolKeys)));
   } else {
-    const partsByMessage = new Map<string, Array<Entry>>();
-    for (const part of [...ofKind("part"), ...ofKind("file_part")]) {
-      if (part.messageId === undefined) continue;
-      const existing = partsByMessage.get(part.messageId);
-      if (existing === undefined) partsByMessage.set(part.messageId, [part]);
-      else existing.push(part);
-    }
+    const partsByMessage = Map.groupBy(
+      [...ofKind("part"), ...ofKind("file_part")],
+      (part) => part.messageId,
+    );
     const rows = generation === "legacy" ? legacyRows : fileRows;
     rows.sort(compareEntries).forEach((entry, index) => {
       const parts = (partsByMessage.get(entry.id) ?? []).sort(compareEntries);
-      collect(buildLegacyMessage(entry, parts, index, sessionModel));
+      collect(buildLegacyMessage(entry, parts, index, sessionModel, toolKeys));
     });
   }
 
@@ -608,28 +563,23 @@ const normalize = (
   const endedAt = new Date(Math.max(...stamps)).toISOString();
 
   const projectPath =
-    (session === undefined ? undefined : stringAt(session.row, "directory", "path")) ??
+    stringAt(session?.row, "directory", "path") ??
     entries.reduce<string | undefined>(
-      (found, entry) => found ?? stringAt(objectAt(entry.data, "path") ?? {}, "cwd", "root"),
+      (found, entry) => found ?? stringAt(objectAt(entry.data, "path"), "cwd", "root"),
       undefined,
     );
-  const title = session === undefined ? undefined : stringAt(session.row, "title");
-  const clientVersion = session === undefined ? undefined : stringAt(session.row, "version");
-  const parentConversationKey =
-    session === undefined ? undefined : stringAt(session.row, "parent_id", "parentID");
-
-  return {
+  return defined({
     conversationKey,
-    ...(parentConversationKey === undefined ? {} : { parentConversationKey }),
-    ...(title === undefined ? {} : { title }),
-    ...(projectPath === undefined ? {} : { projectPath }),
-    ...(clientVersion === undefined ? {} : { clientVersion }),
+    parentConversationKey: stringAt(session?.row, "parent_id", "parentID"),
+    title: stringAt(session?.row, "title"),
+    projectPath,
+    clientVersion: stringAt(session?.row, "version"),
     startedAt,
     endedAt,
     messages,
     toolExecutions,
     requests,
-  };
+  });
 };
 
 // Rows whose data normalize parses are kept with that data as an object rather than escaped JSON text.
