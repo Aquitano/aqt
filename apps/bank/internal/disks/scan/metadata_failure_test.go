@@ -12,7 +12,6 @@ import (
 
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
 
@@ -76,16 +75,12 @@ func replaceHelperSource() error {
 }
 
 func TestMetadataToolFailureDoesNotStarveLaterFiles(t *testing.T) {
-	eachTransport(t, testMetadataToolFailureDoesNotStarveLaterFiles)
-}
-
-func testMetadataToolFailureDoesNotStarveLaterFiles(t *testing.T, catalogue newCatalogue) {
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BANK_SCAN_METADATA_HELPER", "1")
-	st, dsn := catalogue(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a-poison.png", "poison")
 	write(t, root, "b-good.png", "good")
@@ -122,7 +117,7 @@ func TestMetadataToolReadsVerifiedCopyAfterSourceReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := storetest.NewNamed(t)
+	st, _ := servedCatalogue(t)
 	root, temp := t.TempDir(), t.TempDir()
 	write(t, root, "image.png", "original")
 	source := filepath.Join(root, "image.png")
@@ -151,7 +146,7 @@ func TestPDFFallbackReadsVerifiedCopyAfterSourceReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := storetest.NewNamed(t)
+	st, _ := servedCatalogue(t)
 	root, temp := t.TempDir(), t.TempDir()
 	write(t, root, "document.pdf", "original")
 	source := filepath.Join(root, "document.pdf")

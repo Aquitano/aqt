@@ -83,7 +83,7 @@ func (r remote) ResolveVolume(ctx context.Context, mounted disk.Volume, forceID 
 	return client.Call(ctx, r.c, server.ResolveDiskVolume, server.VolumeInput{Body: session.VolumeRequest{Mounted: session.MountedVolume(mounted), VolumeID: forceID, NewVolume: forceNew}})
 }
 
-func (r remote) StartScan(ctx context.Context, v store.Volume, root string) (Session, error) {
+func (r remote) StartScan(ctx context.Context, v store.Volume, root string) (*remoteScan, error) {
 	// Postgres refuses such a root, so a scan in process stops here too.
 	if !utf8.ValidString(root) {
 		return nil, fmt.Errorf("%q is not valid Unicode, so the catalogue cannot record it as a scan root", root)
@@ -267,6 +267,7 @@ func retry[T any](ctx context.Context, s *remoteScan, call func(context.Context)
 	}
 }
 
+// Finish ends the scan and says how many files below its root still wait for a hash.
 func (s *remoteScan) Finish(ctx context.Context, status string, phases store.PhaseTimes, failure error) (int64, error) {
 	stopped := ctx.Err() != nil
 	ctx = context.WithoutCancel(ctx)
@@ -462,7 +463,7 @@ func (s *remoteScan) NextArchives(ctx context.Context, after store.PendingArchiv
 
 // StartListing trusts the page the archive came from, which said its content
 // needs a listing, unless this scan listed that content since; then it asks.
-func (s *remoteScan) StartListing(ctx context.Context, contentID int64, depth int, unpackMaxBytes int64) (Listing, error) {
+func (s *remoteScan) StartListing(ctx context.Context, contentID int64, depth int, unpackMaxBytes int64) (*remoteListing, error) {
 	if s.listed[contentID] {
 		check := session.ListingCheck{ContentID: contentID, Depth: depth, UnpackMaxBytes: unpackMaxBytes}
 		n, err := ask(ctx, s, server.CheckDiskScanListing, server.ListingInput{ID: s.id, Body: check})

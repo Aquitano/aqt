@@ -173,7 +173,7 @@ func Run(ctx context.Context, cat Catalogue, o Options) (Result, error) {
 
 type run struct {
 	o            Options
-	sc           Session
+	sc           *remoteScan
 	times        store.PhaseTimes
 	folders      *config.Folders
 	archiveDepth int

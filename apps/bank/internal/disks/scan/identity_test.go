@@ -14,13 +14,9 @@ import (
 )
 
 func TestDirectoryReplacementMarksDescendantsMissing(t *testing.T) {
-	eachTransport(t, testDirectoryReplacementMarksDescendantsMissing)
-}
-
-func testDirectoryReplacementMarksDescendantsMissing(t *testing.T, catalogue newCatalogue) {
 	for _, kind := range []string{"file", "link"} {
 		t.Run(kind, func(t *testing.T) {
-			st, dsn := catalogue(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			write(t, root, "replaced/nested/child.txt", "retained bytes")
 			scanAt(t, st, root, testVolume)
@@ -48,13 +44,9 @@ func testDirectoryReplacementMarksDescendantsMissing(t *testing.T, catalogue new
 }
 
 func TestRawNamesKeepDistinctRowsAndParents(t *testing.T) {
-	eachTransport(t, testRawNamesKeepDistinctRowsAndParents)
-}
-
-func testRawNamesKeepDistinctRowsAndParents(t *testing.T, catalogue newCatalogue) {
 	for name, stable := range map[string]bool{"path": false, "stable": true} {
 		t.Run(name, func(t *testing.T) {
-			st, dsn := catalogue(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			names := []string{"bad\xed\xa0\x80", "bad\xed\xa0\x81"}
 			for _, name := range names {
@@ -91,11 +83,7 @@ func testRawNamesKeepDistinctRowsAndParents(t *testing.T, catalogue newCatalogue
 }
 
 func TestHardLinksReuseContentAcrossInitialNewAndChangedLinks(t *testing.T) {
-	eachTransport(t, testHardLinksReuseContentAcrossInitialNewAndChangedLinks)
-}
-
-func testHardLinksReuseContentAcrossInitialNewAndChangedLinks(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a/linked.bin", "original")
 	if err := os.Mkdir(filepath.Join(root, "b"), 0o755); err != nil {
@@ -157,10 +145,6 @@ func testHardLinksReuseContentAcrossInitialNewAndChangedLinks(t *testing.T, cata
 }
 
 func TestChangedHardLinkOwnerRenameRefreshesBothLinks(t *testing.T) {
-	eachTransport(t, testChangedHardLinkOwnerRenameRefreshesBothLinks)
-}
-
-func testChangedHardLinkOwnerRenameRefreshesBothLinks(t *testing.T, catalogue newCatalogue) {
 	for _, tc := range []struct {
 		name    string
 		partial string
@@ -172,7 +156,7 @@ func testChangedHardLinkOwnerRenameRefreshesBothLinks(t *testing.T, catalogue ne
 		{name: "existing conflicting digests", partial: "b", legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, dsn := catalogue(t)
+			st, dsn := servedCatalogue(t)
 			root := t.TempDir()
 			write(t, root, "a/linked.bin", "original")
 			if err := os.Mkdir(filepath.Join(root, "b"), 0o755); err != nil {

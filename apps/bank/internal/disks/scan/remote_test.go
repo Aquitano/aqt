@@ -121,7 +121,7 @@ type goesDown struct {
 	down *atomic.Bool
 }
 
-func (g goesDown) StartScan(ctx context.Context, v store.Volume, root string) (Session, error) {
+func (g goesDown) StartScan(ctx context.Context, v store.Volume, root string) (*remoteScan, error) {
 	sc, err := g.Catalogue.StartScan(ctx, v, root)
 	g.down.Store(true)
 	return sc, err

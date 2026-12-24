@@ -13,7 +13,6 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/disks/config"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
 
@@ -47,7 +46,7 @@ func requireExifTool(t *testing.T) string {
 
 func TestMetadataScanDeduplicatesAndSearches(t *testing.T) {
 	binary := requireExifTool(t)
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	pngFile(t, root, "foto über.png")
 	data, err := os.ReadFile(filepath.Join(root, "foto über.png"))
@@ -103,7 +102,7 @@ func TestMetadataScanDeduplicatesAndSearches(t *testing.T) {
 
 func TestMetadataSizeCapRetriesAndMissingToolKeepsQueue(t *testing.T) {
 	binary := requireExifTool(t)
-	st, _ := storetest.NewNamed(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	pngFile(t, root, "image.png")
 	cfg := config.Config{Temp: t.TempDir(), Metadata: config.Metadata{Enabled: true, ExifTool: "nonexistent-bank-exiftool", MaxBytes: 1}}
