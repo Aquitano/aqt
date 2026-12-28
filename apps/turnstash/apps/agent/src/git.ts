@@ -8,11 +8,13 @@ import {
   omitInlineImages,
   type RepositoryPath,
   type RepositoryTask,
+  sha256Hex,
 } from "@aqt/turnstash-core";
-import { Array as Arr, Effect, FileSystem, Path, Result, Schema, Stream } from "effect";
+import { Array as Arr, Effect, FileSystem, Order, Path, Result, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import type { ApiClient } from "./push.ts";
+import pkg from "../package.json" with { type: "json" };
+import { type ApiClient, tombstonesSinceKey } from "./push.ts";
 import { AgentState } from "./state.ts";
 
 export class GitCommandFailed extends Schema.TaggedError<GitCommandFailed>()("GitCommandFailed", {
@@ -105,6 +107,13 @@ export type RepositoryCommit = Omit<CommitRecord, "repo">;
 // --since-as-filter keeps walking. Stashes and notes are excluded by listing only branch refs.
 const branchRefs = ["--glob=refs/heads/*", "--glob=refs/remotes/*"];
 
+const listRefs = [
+  "for-each-ref",
+  "--format=%(HEAD)%(refname) %(objectname) %(symref)",
+  "refs/heads",
+  "refs/remotes",
+];
+
 export const readCommits = Effect.fn("Git.readCommits")(function* (
   directory: string,
   since: string,
@@ -178,9 +187,15 @@ const groupTasks = Effect.fn("Git.groupTasks")(function* (tasks: ReadonlyArray<R
   const fs = yield* FileSystem.FileSystem;
   const groups = new Map<string, RepositoryGroup>();
   const errors: Array<{ path: string; error: string }> = [];
-  for (const task of tasks) {
-    if (!(yield* fs.exists(task.path).pipe(Effect.orElseSucceed(() => false)))) continue;
-    const identity = yield* repositoryIdentity(task.path).pipe(Effect.result);
+  const identified = yield* Effect.forEach(
+    tasks.toSorted((a, b) => Order.String(a.path, b.path)),
+    Effect.fnUntraced(function* (task) {
+      if (!(yield* fs.exists(task.path).pipe(Effect.orElseSucceed(() => false)))) return [];
+      return [{ task, identity: yield* repositoryIdentity(task.path).pipe(Effect.result) }];
+    }),
+    { concurrency: 8 },
+  );
+  for (const { task, identity } of identified.flat()) {
     if (Result.isFailure(identity)) {
       errors.push({ path: task.path, error: describeFailure(identity.failure) });
       continue;
@@ -206,6 +221,9 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
   const state = yield* AgentState.Service;
   const tasks = yield* client.ingest.repositories();
   const { groups, errors } = yield* groupTasks(tasks);
+  const deletedUntil = yield* state.getMeta(tombstonesSinceKey);
+  // Clones of one remote share its commits on the server, so once one is sent the later ones must follow.
+  const sent = new Set<string>();
   let commits = 0;
   for (const group of groups) {
     const repo = group.identity.remote ?? `local:${machineId}:${group.identity.key}`;
@@ -214,6 +232,15 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
       repo,
       remote: group.identity.remote,
     }));
+    // The server links new conversations to known commits itself, but relinks the commits of a deleted one only
+    // when their repository is sent again. The refs are read before the log, so a later commit changes them.
+    const syncedKey = `commits_synced:${group.identity.key}`;
+    const refs = yield* git(group.directory, listRefs).pipe(Effect.orElseSucceed(() => null));
+    const current = sha256Hex(
+      JSON.stringify([pkg.version, repositories, group.since, deletedUntil, refs]),
+    );
+    if (!sent.has(repo) && refs !== null && (yield* state.getMeta(syncedKey)) === current) continue;
+    sent.add(repo);
     const read = yield* readCommits(group.directory, group.since).pipe(Effect.result);
     if (Result.isFailure(read)) {
       errors.push({ path: group.directory, error: describeFailure(read.failure) });
@@ -239,6 +266,7 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
       );
       commits += rows.length;
     }
+    yield* state.setMeta(syncedKey, current);
   }
   return { repositories: groups.length, commits, errors } satisfies CommitSyncSummary;
 });
