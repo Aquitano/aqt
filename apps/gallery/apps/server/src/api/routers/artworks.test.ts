@@ -60,7 +60,7 @@ test("only the owner can read or change a work", async () => {
     bob.artworks.update({ artworkId: "a1", title: "Bob's" }),
     bob.artworks.delete({ artworkId: "a1" }),
     bob.artworks.purge({ artworkId: "a1" }),
-    bob.artworks.bulkSetType({ artworkIds: ["a1"], artworkType: "print" }),
+    bob.artworks.bulkUpdate({ artworks: [{ artworkId: "a1", artworkType: "print" }] }),
     bob.artworks.setCustomFields({ artworkId: "a1", fields: [{ label: "x", value: "y" }] }),
     bob.tags.setArtworkTags({ artworkId: "a1", tagNames: ["x"] }),
   ]);

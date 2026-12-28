@@ -644,14 +644,24 @@ export const artworksRouter = router({
       return updated;
     }),
 
-  bulkSetType: protectedProcedure
-    .input(z.object({ artworkIds: z.array(z.string().min(1)), artworkType: z.enum(artworkTypes) }))
-    .mutation(async ({ ctx, input }) => {
-      await db
-        .update(artwork)
-        .set({ artworkType: input.artworkType })
-        .where(and(inArray(artwork.id, input.artworkIds), eq(artwork.userId, ctx.session.user.id)));
-    }),
+  bulkUpdate: protectedProcedure
+    .input(
+      z.object({
+        artworks: z.array(
+          z.object({ artworkId: z.string().min(1), artworkType: z.enum(artworkTypes) }),
+        ),
+      }),
+    )
+    .mutation(({ ctx, input }) =>
+      db.transaction(async (tx) => {
+        for (const { artworkId, artworkType } of input.artworks) {
+          await tx
+            .update(artwork)
+            .set({ artworkType })
+            .where(and(eq(artwork.id, artworkId), eq(artwork.userId, ctx.session.user.id)));
+        }
+      }),
+    ),
 
   /** Each URL is downloaded once and stored as a media asset, the same as an
    * upload, so the gallery never relies on the third-party URL afterwards. */

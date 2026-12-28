@@ -41,7 +41,7 @@ export function BulkActionBar({
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const bulkSetType = useMutation(trpc.artworks.bulkSetType.mutationOptions());
+  const bulkUpdate = useMutation(trpc.artworks.bulkUpdate.mutationOptions());
   const setTags = useMutation(trpc.tags.setArtworkTags.mutationOptions());
   const deleteArtwork = useMutation(trpc.artworks.delete.mutationOptions());
   const exhibitions = useQuery(trpc.exhibitions.mine.queryOptions());
@@ -53,7 +53,7 @@ export function BulkActionBar({
   const count = selected.length;
   const works = `${count} ${count === 1 ? "work" : "works"}`;
   const busy =
-    bulkSetType.isPending || setTags.isPending || deleteArtwork.isPending || appendToRoom.isPending;
+    bulkUpdate.isPending || setTags.isPending || deleteArtwork.isPending || appendToRoom.isPending;
   const editable = selected.every((card) => card.isOwn);
   // One flat target per room: a one-room exhibition reads as itself, a
   // multi-room one lists each room.
@@ -83,7 +83,9 @@ export function BulkActionBar({
   };
 
   const setType = async (artworkType: ArtworkType) => {
-    await bulkSetType.mutateAsync({ artworkIds, artworkType });
+    await bulkUpdate.mutateAsync({
+      artworks: artworkIds.map((artworkId) => ({ artworkId, artworkType })),
+    });
     await finish(`Set type on ${works}`);
   };
 
