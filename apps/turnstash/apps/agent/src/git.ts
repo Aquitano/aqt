@@ -247,7 +247,7 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
     );
     const current = sha256Hex(JSON.stringify([pkg.version, today, deletedUntil, clones, refs]));
     if ((yield* state.getMeta(syncedKey)) === current) continue;
-    let complete = true;
+    let complete = !refs.includes(null);
     for (const group of clones) {
       const repositories: Array<RepositoryPath> = group.paths.map((path) => ({
         path,
