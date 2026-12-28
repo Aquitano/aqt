@@ -32,9 +32,9 @@ test("walking prunes excluded directories and depth before reading them", async 
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
-            readDirectory: (path, options) => {
+            readDirectoryEntries: (path) => {
               visited.push(path);
-              return fs.readDirectory(path, options);
+              return fs.readDirectoryEntries(path);
             },
           }),
         );
@@ -61,7 +61,8 @@ test("walking skips vanished files but preserves permission errors", async () =>
         walkFiles({ path: "/root", label: "test" }, () => true).pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
-            readDirectory: () => Effect.succeed(["session"]),
+            readDirectoryEntries: () =>
+              Effect.succeed([{ name: "session", type: "SymbolicLink" as const }]),
             stat: () => Effect.fail(statError(tag, "/root/session")),
           }),
         );
