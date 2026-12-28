@@ -18,6 +18,27 @@ depends = ["*:check"]
 description = "Lint, format check, typecheck and test every TypeScript project"
 depends = ["*:ts"]
 
+[tasks."test:affected"]
+description = "Run only the TypeScript and Go tests that the changes since origin/main reach"
+env = { TEST_SINCE = "origin/main" }
+run = "mise run test:suites"
+
+[tasks."test:all"]
+description = "Run every TypeScript and Go test, ignoring cached results"
+env = { GOFLAGS = "-count=1", TEST_SINCE = "" }
+run = "mise run test:suites"
+
+[tasks."test:suites"]
+hide = true
+run = [
+  { task = "test:packages" },
+  { tasks = ["bank:go:test", "tracker:go:test", "shared:go:test"] },
+]
+
+[tasks."test:packages"]
+hide = true
+run = "bun tools/stack/src/test-packages.ts"
+
 [tasks."workspace:check"]
 description = "Format check the workspace root and typecheck its config and lint plugins"
 run = [
@@ -33,15 +54,15 @@ description = "Vet, test and lint the Go packages that apps build against"
 dir = "packages/go"
 run = [
   "go vet ./extract/... ./pgschema/...",
-  "go test -race ./extract/... ./pgschema/...",
+  { task = "shared:go:test" },
   "golangci-lint run ./extract/... ./pgschema/...",
 ]
+
+[tasks."shared:go:test"]
+dir = "packages/go"
+run = "go test -race ./extract/... ./pgschema/..."
 # The race detector needs cgo, which Windows only has with a C compiler installed.
-run_windows = [
-  "go vet ./extract/... ./pgschema/...",
-  "go test ./extract/... ./pgschema/...",
-  "golangci-lint run ./extract/... ./pgschema/...",
-]
+run_windows = "go test ./extract/... ./pgschema/..."
 
 [tasks."stack:check"]
 depends = ["shared:ts", "stack:ts"]
@@ -68,9 +89,19 @@ run = [
 dir = "apps/bank"
 # Without the workspace, as the image builds.
 env = { GOWORK = "off" }
-run = ["go mod tidy -diff", "go vet ./...", "go test -race ./...", "golangci-lint run"]
+run = [{ task = "bank:go:lint" }, { task = "bank:go:test" }]
+
+[tasks."bank:go:lint"]
+dir = "apps/bank"
+env = { GOWORK = "off" }
+run = ["go mod tidy -diff", "go vet ./...", "golangci-lint run"]
+
+[tasks."bank:go:test"]
+dir = "apps/bank"
+env = { GOWORK = "off" }
+run = "go test -race ./..."
 # The race detector needs cgo, which Windows only has with a C compiler installed.
-run_windows = ["go mod tidy -diff", "go vet ./...", "go test ./...", "golangci-lint run"]
+run_windows = "go test ./..."
 
 [tasks."bank:go:unix"]
 description = "Vet and lint the Linux build, which the server image runs"

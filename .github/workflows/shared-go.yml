@@ -2,13 +2,29 @@ name: shared-go
 on:
   push:
     branches: [main]
-    paths: ["packages/go/**", ".golangci.yml", "mise.toml", ".github/workflows/shared-go.yml"]
+    paths:
+      [
+        "packages/go/**",
+        "go.work",
+        "apps/*/go.mod",
+        ".golangci.yml",
+        "mise.toml",
+        ".github/workflows/shared-go.yml",
+      ]
   pull_request:
-    paths: ["packages/go/**", ".golangci.yml", "mise.toml", ".github/workflows/shared-go.yml"]
+    paths:
+      [
+        "packages/go/**",
+        "go.work",
+        "apps/*/go.mod",
+        ".golangci.yml",
+        "mise.toml",
+        ".github/workflows/shared-go.yml",
+      ]
 permissions:
   contents: read
 concurrency:
-  group: shared-go-${{ github.ref }}
+  group: shared-go-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 env:
   # Otherwise mise run installs every tool in mise.toml, not only the ones the job asked for.
@@ -19,7 +35,7 @@ jobs:
     services:
       db:
         # pg_search 0.26.4, also used by the apps' Compose stacks.
-        image: paradedb/paradedb:v0.26.4-pg18@sha256:4abbafffb4e59e679821c5882faf91c494022bb3242fc73b789e753f43df1361
+        image: paradedb/paradedb:v0.28.3-pg18@sha256:3a42c1fd3a749636aa5b637f917185dc60e634864675d0d7e49a42a59c0452b3
         env:
           POSTGRES_USER: pgschema
           POSTGRES_PASSWORD: pgschema

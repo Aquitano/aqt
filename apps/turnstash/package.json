@@ -2,9 +2,6 @@
   "name": "aqt-turnstash",
   "private": true,
   "type": "module",
-  "scripts": {
-    "test": "bun test && vp test run"
-  },
   "devDependencies": {
     "@aqt/config": "workspace:*",
     "@types/bun": "catalog:",
