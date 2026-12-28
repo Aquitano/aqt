@@ -10,7 +10,17 @@ import {
   type RepositoryTask,
   sha256Hex,
 } from "@aqt/turnstash-core";
-import { Array as Arr, Effect, FileSystem, Order, Path, Result, Schema, Stream } from "effect";
+import {
+  Array as Arr,
+  DateTime,
+  Effect,
+  FileSystem,
+  Order,
+  Path,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import pkg from "../package.json" with { type: "json" };
@@ -222,51 +232,56 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
   const tasks = yield* client.ingest.repositories();
   const { groups, errors } = yield* groupTasks(tasks);
   const deletedUntil = yield* state.getMeta(tombstonesSinceKey);
-  // Clones of one remote share its commits on the server, so once one is sent the later ones must follow.
-  const sent = new Set<string>();
+  const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
+  const repoOf = ({ identity }: RepositoryGroup) =>
+    identity.remote ?? `local:${machineId}:${identity.key}`;
   let commits = 0;
-  for (const group of groups) {
-    const repo = group.identity.remote ?? `local:${machineId}:${group.identity.key}`;
-    const repositories: Array<RepositoryPath> = group.paths.map((path) => ({
-      path,
-      repo,
-      remote: group.identity.remote,
-    }));
-    // The server links new conversations to known commits itself, but relinks the commits of a deleted one only
-    // when their repository is sent again. The refs are read before the log, so a later commit changes them.
-    const syncedKey = `commits_synced:${group.identity.key}`;
-    const refs = yield* git(group.directory, listRefs).pipe(Effect.orElseSucceed(() => null));
-    const current = sha256Hex(
-      JSON.stringify([pkg.version, repositories, group.since, deletedUntil, refs]),
+  // Clones of one remote share its commits on the server, so they are skipped or sent together.
+  for (const [repo, clones] of Map.groupBy(groups, repoOf)) {
+    // The server links new conversations to known commits itself. It frees the commits of a deleted one without
+    // linking them again, so a deletion sends everything. Sending everything once a day covers the rare changes
+    // that show up in neither. The refs are read before the log, so a commit made in between changes them.
+    const syncedKey = `commits_synced:${repo}`;
+    const refs = yield* Effect.forEach(clones, (clone) =>
+      git(clone.directory, listRefs).pipe(Effect.orElseSucceed(() => null)),
     );
-    if (!sent.has(repo) && refs !== null && (yield* state.getMeta(syncedKey)) === current) continue;
-    sent.add(repo);
-    const read = yield* readCommits(group.directory, group.since).pipe(Effect.result);
-    if (Result.isFailure(read)) {
-      errors.push({ path: group.directory, error: describeFailure(read.failure) });
-      continue;
-    }
-    const known = yield* state.commitFingerprints(repo);
-    const changed = read.success.filter(
-      (commit) => known.get(commit.sha) !== fingerprintOf(commit),
-    );
-    const batches =
-      changed.length === 0 ? [[]] : Arr.chunksOf(changed, commitBatchLimits.maxCommits);
-    for (const [index, rows] of batches.entries()) {
-      yield* client.ingest.pushCommits({
-        payload: {
-          machineId,
-          repositories: index === 0 ? repositories : [],
-          commits: rows.map((commit) => ({ repo, ...commit })),
-        },
-      });
-      yield* state.rememberCommits(
+    const current = sha256Hex(JSON.stringify([pkg.version, today, deletedUntil, clones, refs]));
+    if ((yield* state.getMeta(syncedKey)) === current) continue;
+    let complete = true;
+    for (const group of clones) {
+      const repositories: Array<RepositoryPath> = group.paths.map((path) => ({
+        path,
         repo,
-        rows.map((commit) => ({ sha: commit.sha, fingerprint: fingerprintOf(commit) })),
+        remote: group.identity.remote,
+      }));
+      const read = yield* readCommits(group.directory, group.since).pipe(Effect.result);
+      if (Result.isFailure(read)) {
+        errors.push({ path: group.directory, error: describeFailure(read.failure) });
+        complete = false;
+        continue;
+      }
+      const known = yield* state.commitFingerprints(repo);
+      const changed = read.success.filter(
+        (commit) => known.get(commit.sha) !== fingerprintOf(commit),
       );
-      commits += rows.length;
+      const batches =
+        changed.length === 0 ? [[]] : Arr.chunksOf(changed, commitBatchLimits.maxCommits);
+      for (const [index, rows] of batches.entries()) {
+        yield* client.ingest.pushCommits({
+          payload: {
+            machineId,
+            repositories: index === 0 ? repositories : [],
+            commits: rows.map((commit) => ({ repo, ...commit })),
+          },
+        });
+        yield* state.rememberCommits(
+          repo,
+          rows.map((commit) => ({ sha: commit.sha, fingerprint: fingerprintOf(commit) })),
+        );
+        commits += rows.length;
+      }
     }
-    yield* state.setMeta(syncedKey, current);
+    if (complete) yield* state.setMeta(syncedKey, current);
   }
   return { repositories: groups.length, commits, errors } satisfies CommitSyncSummary;
 });
