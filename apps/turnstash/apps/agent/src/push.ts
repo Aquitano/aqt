@@ -67,7 +67,7 @@ export interface PushProgress {
   readonly total: number;
 }
 
-const tombstonesSinceKey = "tombstones_since";
+export const tombstonesSinceKey = "tombstones_since";
 
 // The server's own BadRequest (wrong token, machine mismatch) decodes into a typed error and stays a
 // failure. These statuses without that body mean a proxy or the payload schema turned the records down.
