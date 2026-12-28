@@ -91,6 +91,7 @@ const addedColumns: ReadonlyArray<{ table: string; column: string; definition: s
   { table: "streams", column: "fingerprint", definition: "TEXT" },
   { table: "streams", column: "prefix_hash", definition: "TEXT" },
   { table: "outbox_rejections", column: "agent_version", definition: "TEXT" },
+  { table: "record_hashes", column: "source_hash", definition: "TEXT" },
 ];
 
 const OutboxRow = Schema.Struct({ ...WireRecord.fields, id: Schema.Natural });
@@ -169,12 +170,17 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
   const db = yield* openSqlite(path, { readonly: false });
   yield* sqliteOperation("initialize", path, () => {
     db.exec("PRAGMA journal_mode = WAL");
+    // Flushing every commit to the disk took most of a scan. A power cut can now lose the latest commits, never
+    // part of one, so those files are scanned or sent again.
+    db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(schema);
-    for (const { table, column, definition } of addedColumns) {
-      if (!columnsOf(db, table).includes(column))
-        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    }
+    db.transaction(() => {
+      for (const { table, column, definition } of addedColumns) {
+        if (!columnsOf(db, table).includes(column))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      }
+    }).immediate();
     moveRecordHashes(db);
     // Earlier agents skipped every line over the send limit and moved their checkpoints past it. Most of
     // those lines now fit without their inline images, so their streams are read again once; records
@@ -228,17 +234,14 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             };
       });
     }),
-    streamFingerprint: Effect.fn("AgentState.streamFingerprint")(function* (
-      provider: ProviderId,
-      streamId: StreamId,
-    ) {
-      return yield* sqliteOperation("streamFingerprint", path, () => {
-        const row = db
-          .query<{ fingerprint: string | null }, [string, string]>(
-            "SELECT fingerprint FROM streams WHERE provider = ? AND stream_id = ?",
+    fingerprints: Effect.fn("AgentState.fingerprints")(function* (provider: ProviderId) {
+      return yield* sqliteOperation("fingerprints", path, () => {
+        const rows = db
+          .query<{ stream_id: string; fingerprint: string }, [string]>(
+            "SELECT stream_id, fingerprint FROM streams WHERE provider = ? AND fingerprint IS NOT NULL",
           )
-          .get(provider, streamId);
-        return row?.fingerprint ?? null;
+          .all(provider);
+        return new Map(rows.map((row) => [row.stream_id, row.fingerprint]));
       });
     }),
     markScanned: Effect.fn("AgentState.markScanned")(function* (
@@ -261,13 +264,17 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     ) {
       return yield* sqliteOperation("knownHashes", path, () => {
         const rows = db
-          .query<{ record_key: string; content_hash: string }, [string, string, string]>(
-            `SELECT record_key, lower(hex(content_hash)) AS content_hash FROM record_hashes
+          .query<
+            { recordKey: string; contentHash: string; sourceHash: string | null },
+            [string, string, string]
+          >(
+            `SELECT record_key AS recordKey, lower(hex(content_hash)) AS contentHash, source_hash AS sourceHash
+             FROM record_hashes
              WHERE stream = (SELECT id FROM streams WHERE provider = ? AND stream_id = ?)
              AND record_key IN (SELECT value FROM json_each(?))`,
           )
           .all(provider, streamId, JSON.stringify(recordKeys));
-        return new Map(rows.map((row) => [row.record_key, row.content_hash]));
+        return new Map(rows.map((row) => [row.recordKey, row]));
       });
     }),
     commitScan: Effect.fn("AgentState.commitScan")(function* (
@@ -277,6 +284,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       changed: ReadonlyArray<WireRecord>,
       scannedAt: string,
       skipped: ReadonlyArray<SkippedRecord> = [],
+      sourceHashes: ReadonlyMap<RecordKey, string> = new Map(),
     ) {
       yield* Schema.decodeUnknownEffect(StreamCheckpoint)(checkpoint);
       yield* Schema.decodeUnknownEffect(Schema.Array(WireRecord))(changed);
@@ -298,6 +306,9 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
         const upsertRecord = db.query(
           `INSERT INTO record_hashes (stream, record_key, content_hash) VALUES (?, ?, ?)
            ON CONFLICT(stream, record_key) DO UPDATE SET content_hash = excluded.content_hash`,
+        );
+        const saveSourceHash = db.query(
+          "UPDATE record_hashes SET source_hash = ? WHERE stream = ? AND record_key = ?",
         );
         // Only the newest version of a record is worth sending. With two batches in flight, an
         // older version queued behind a newer one could otherwise reach the server last.
@@ -340,6 +351,8 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
               record.redactions,
             );
           }
+          for (const [recordKey, hash] of sourceHashes)
+            saveSourceHash.run(hash, stream.id, recordKey);
         })();
       });
     }),
