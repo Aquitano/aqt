@@ -9,6 +9,7 @@ package gmail
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -42,9 +43,31 @@ func loadOAuthConfig(dataDir string) (*oauth2.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no OAuth client credentials: %w\n(create a Desktop-app OAuth client in Google Cloud Console and save its JSON there)", err)
 	}
-	cfg, err := google.ConfigFromJSON(raw, scope)
-	if err != nil {
+	// Google's download says client_id and client_secret. Earlier versions could
+	// only read files edited by hand to say ClientID and ClientSecret, so those
+	// still load.
+	type client struct {
+		ID           string `json:"client_id"`
+		Secret       string `json:"client_secret"`
+		LegacyID     string `json:"ClientID"`
+		LegacySecret string `json:"ClientSecret"`
+	}
+	var f struct{ Installed, Web client }
+	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("%s: %w", secretPath(dataDir), err)
+	}
+	c := f.Installed
+	if c == (client{}) {
+		c = f.Web
+	}
+	cfg := &oauth2.Config{
+		ClientID:     cmp.Or(c.LegacyID, c.ID),
+		ClientSecret: cmp.Or(c.LegacySecret, c.Secret),
+		Endpoint:     google.Endpoint,
+		Scopes:       []string{scope},
+	}
+	if cfg.ClientID == "" {
+		return nil, fmt.Errorf("%s: expected an \"installed\" OAuth client", secretPath(dataDir))
 	}
 	return cfg, nil
 }
