@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,9 +18,13 @@ type handlerTransport struct{ handler http.Handler }
 
 // RoundTrip serves req on another goroutine and answers once the handler has
 // written its status. The body follows through a pipe rather than a buffer,
-// because a download can be gigabytes.
+// because a download can be gigabytes. As with a socket, a caller that stops
+// reading or runs out of time cancels the handler's context. Huma panics on a
+// failed write under any other context, and nothing here would recover it.
 func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	served := req.Clone(req.Context())
+	ctx, cancel := context.WithCancel(context.WithoutCancel(req.Context()))
+	stop := context.AfterFunc(req.Context(), cancel)
+	served := req.Clone(ctx)
 	if served.Body == nil {
 		served.Body = http.NoBody
 	}
@@ -27,6 +32,7 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body, out := io.Pipe()
 	w := &pipeResponse{header: http.Header{}, body: out, started: make(chan struct{})}
 	go func() {
+		defer stop()
 		defer served.Body.Close()
 		t.handler.ServeHTTP(w, served)
 		w.WriteHeader(http.StatusOK)
@@ -35,14 +41,27 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	select {
 	case <-w.started:
 	case <-req.Context().Done():
+		cancel()
 		body.Close()
 		return nil, req.Context().Err()
 	}
 	return &http.Response{
 		Status: fmt.Sprintf("%d %s", w.status, http.StatusText(w.status)), StatusCode: w.status,
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header: w.sent, Body: body, ContentLength: -1, Request: req,
+		Header: w.sent, Body: responseBody{body, cancel}, ContentLength: -1, Request: req,
 	}, nil
+}
+
+// responseBody cancels the handler's context before the pipe closes, so a
+// write that fails because of the close finds it cancelled.
+type responseBody struct {
+	*io.PipeReader
+	cancel context.CancelFunc
+}
+
+func (b responseBody) Close() error {
+	b.cancel()
+	return b.PipeReader.Close()
 }
 
 type pipeResponse struct {
