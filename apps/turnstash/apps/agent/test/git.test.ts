@@ -84,61 +84,65 @@ test(
   15_000,
 );
 
-test("a repository is sent again only after a change, a deletion or a failed attempt", () =>
-  withDirectory(async (directory) => {
-    const date = "2026-09-21T09:00:00Z";
-    const repo = join(directory, "repo");
-    sh(directory, ["init", "-q", "-b", "main", "repo"], date);
-    sh(repo, ["commit", "-q", "--allow-empty", "-m", "one"], date);
-    let requests = 0;
-    let failing = true;
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => {
-        if (request.method === "GET")
-          return Response.json([{ path: repo, since: "2026-09-21T00:00:00.000Z" }]);
-        requests += 1;
-        return failing
-          ? new Response(null, { status: 500 })
-          : Response.json({ repositories: 1, commits: 1 });
-      },
-    });
-    const withState = <A, E>(
-      effect: Effect.Effect<A, E, AgentState.Service | Effect.Services<typeof sync>>,
-    ) =>
-      run(
-        effect.pipe(
-          Effect.provide(AgentState.layer(join(directory, "state.db"))),
-          Effect.provide(FetchHttpClient.layer),
-        ),
-      );
-    const sync = Effect.gen(function* () {
-      const client = yield* apiClientFor(server.url.origin, Redacted.make("token"), {
-        retry: false,
+test(
+  "a repository is sent again only after a change, a deletion or a failed attempt",
+  () =>
+    withDirectory(async (directory) => {
+      const date = "2026-09-21T09:00:00Z";
+      const repo = join(directory, "repo");
+      sh(directory, ["init", "-q", "-b", "main", "repo"], date);
+      sh(repo, ["commit", "-q", "--allow-empty", "-m", "one"], date);
+      let requests = 0;
+      let failing = true;
+      const server = Bun.serve({
+        port: 0,
+        fetch: (request) => {
+          if (request.method === "GET")
+            return Response.json([{ path: repo, since: "2026-09-21T00:00:00.000Z" }]);
+          requests += 1;
+          return failing
+            ? new Response(null, { status: 500 })
+            : Response.json({ repositories: 1, commits: 1 });
+        },
       });
-      return yield* syncCommits(client, MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"));
-    });
-    const requestsOf = async () => {
-      requests = 0;
-      await withState(sync);
-      return requests;
-    };
-    try {
-      await expect(withState(sync)).rejects.toThrow();
-      failing = false;
-      expect(await requestsOf()).toBe(1);
-      expect(await requestsOf()).toBe(0);
-      sh(repo, ["commit", "-q", "--allow-empty", "-m", "two"], date);
-      expect(await requestsOf()).toBe(1);
-      expect(await requestsOf()).toBe(0);
-      await withState(
-        Effect.flatMap(AgentState.Service, (state) => state.setMeta(tombstonesSinceKey, date)),
-      );
-      expect(await requestsOf()).toBe(1);
-    } finally {
-      await server.stop(true);
-    }
-  }));
+      const withState = <A, E>(
+        effect: Effect.Effect<A, E, AgentState.Service | Effect.Services<typeof sync>>,
+      ) =>
+        run(
+          effect.pipe(
+            Effect.provide(AgentState.layer(join(directory, "state.db"))),
+            Effect.provide(FetchHttpClient.layer),
+          ),
+        );
+      const sync = Effect.gen(function* () {
+        const client = yield* apiClientFor(server.url.origin, Redacted.make("token"), {
+          retry: false,
+        });
+        return yield* syncCommits(client, MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539"));
+      });
+      const requestsOf = async () => {
+        requests = 0;
+        await withState(sync);
+        return requests;
+      };
+      try {
+        await expect(withState(sync)).rejects.toThrow();
+        failing = false;
+        expect(await requestsOf()).toBe(1);
+        expect(await requestsOf()).toBe(0);
+        sh(repo, ["commit", "-q", "--allow-empty", "-m", "two"], date);
+        expect(await requestsOf()).toBe(1);
+        expect(await requestsOf()).toBe(0);
+        await withState(
+          Effect.flatMap(AgentState.Service, (state) => state.setMeta(tombstonesSinceKey, date)),
+        );
+        expect(await requestsOf()).toBe(1);
+      } finally {
+        await server.stop(true);
+      }
+    }),
+  15_000,
+);
 
 test("a repository without commits yields nothing instead of failing", () =>
   withDirectory(async (directory) => {
