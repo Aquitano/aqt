@@ -37,9 +37,9 @@ test("walking prunes excluded directories and depth before reading them", () =>
     async (path) => {
       const visited: Array<string> = [];
       const recording = (fs: FileSystem.FileSystem) => ({
-        readDirectory: (directory: string) => {
+        readDirectoryEntries: (directory: string) => {
           visited.push(directory);
-          return fs.readDirectory(directory);
+          return fs.readDirectoryEntries(directory);
         },
       });
       const walk = walkWith(recording, { path, label: "test" }, everything, { maxDepth: 1 });
@@ -55,7 +55,8 @@ test("walking skips vanished files but preserves permission errors", async () =>
   const discover = (tag: "NotFound" | "PermissionDenied") =>
     walkWith(
       () => ({
-        readDirectory: () => Effect.succeed(["session"]),
+        readDirectoryEntries: () =>
+          Effect.succeed([{ name: "session", type: "SymbolicLink" as const }]),
         stat: () => Effect.fail(statError(tag, "/root/session")),
       }),
       { path: "/root", label: "test" },

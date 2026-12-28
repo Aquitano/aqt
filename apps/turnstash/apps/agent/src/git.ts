@@ -8,11 +8,13 @@ import {
   omitInlineImages,
   type RepositoryPath,
   type RepositoryTask,
+  sha256Hex,
 } from "@aqt/turnstash-core";
-import { Array as Arr, Effect, FileSystem, Path, Result, Schema } from "effect";
+import { Array as Arr, DateTime, Effect, FileSystem, Order, Path, Result, Schema } from "effect";
 
+import pkg from "../package.json" with { type: "json" };
 import { runCommand } from "./command.ts";
-import type { ApiClient } from "./push.ts";
+import { type ApiClient, tombstonesSinceKey } from "./push.ts";
 import { AgentState } from "./state.ts";
 
 export class GitCommandFailed extends Schema.TaggedError<GitCommandFailed>()("GitCommandFailed", {
@@ -94,6 +96,13 @@ export type RepositoryCommit = Omit<CommitRecord, "repo">;
 // --since-as-filter keeps walking. Stashes and notes are excluded by listing only branch refs.
 const branchRefs = ["--glob=refs/heads/*", "--glob=refs/remotes/*"];
 
+const listRefs = [
+  "for-each-ref",
+  "--format=%(HEAD)%(refname) %(objectname) %(symref)",
+  "refs/heads",
+  "refs/remotes",
+];
+
 export const readCommits = Effect.fn("Git.readCommits")(function* (
   directory: string,
   since: string,
@@ -167,9 +176,15 @@ const groupTasks = Effect.fn("Git.groupTasks")(function* (tasks: ReadonlyArray<R
   const fs = yield* FileSystem.FileSystem;
   const groups = new Map<string, RepositoryGroup>();
   const errors: Array<{ path: string; error: string }> = [];
-  for (const task of tasks) {
-    if (!(yield* fs.exists(task.path).pipe(Effect.orElseSucceed(() => false)))) continue;
-    const identity = yield* repositoryIdentity(task.path).pipe(Effect.result);
+  const identified = yield* Effect.forEach(
+    tasks.toSorted((a, b) => Order.String(a.path, b.path)),
+    Effect.fnUntraced(function* (task) {
+      if (!(yield* fs.exists(task.path).pipe(Effect.orElseSucceed(() => false)))) return [];
+      return [{ task, identity: yield* repositoryIdentity(task.path).pipe(Effect.result) }];
+    }),
+    { concurrency: 8 },
+  );
+  for (const { task, identity } of identified.flat()) {
     if (Result.isFailure(identity)) {
       errors.push({ path: task.path, error: describeFailure(identity.failure) });
       continue;
@@ -195,39 +210,57 @@ export const syncCommits = Effect.fn("Git.sync")(function* (
   const state = yield* AgentState.Service;
   const tasks = yield* client.ingest.repositories();
   const { groups, errors } = yield* groupTasks(tasks);
+  const deletedUntil = yield* state.getMeta(tombstonesSinceKey);
+  const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
+  const repoOf = ({ identity }: RepositoryGroup) =>
+    identity.remote ?? `local:${machineId}:${identity.key}`;
   let commits = 0;
-  for (const group of groups) {
-    const repo = group.identity.remote ?? `local:${machineId}:${group.identity.key}`;
-    const repositories: Array<RepositoryPath> = group.paths.map((path) => ({
-      path,
-      repo,
-      remote: group.identity.remote,
-    }));
-    const read = yield* readCommits(group.directory, group.since).pipe(Effect.result);
-    if (Result.isFailure(read)) {
-      errors.push({ path: group.directory, error: describeFailure(read.failure) });
-      continue;
-    }
-    const known = yield* state.commitFingerprints(repo);
-    const changed = read.success.filter(
-      (commit) => known.get(commit.sha) !== fingerprintOf(commit),
+  // Clones of one remote share its commits on the server, so they are skipped or sent together.
+  for (const [repo, clones] of Map.groupBy(groups, repoOf)) {
+    // The server links new conversations to known commits itself. It frees the commits of a deleted one without
+    // linking them again, so a deletion sends everything. Sending everything once a day covers the rare changes
+    // that show up in neither. The refs are read before the log, so a commit made in between changes them.
+    const syncedKey = `commits_synced:${repo}`;
+    const refs = yield* Effect.forEach(clones, (clone) =>
+      git(clone.directory, listRefs).pipe(Effect.orElseSucceed(() => null)),
     );
-    const batches =
-      changed.length === 0 ? [[]] : Arr.chunksOf(changed, commitBatchLimits.maxCommits);
-    for (const [index, rows] of batches.entries()) {
-      yield* client.ingest.pushCommits({
-        payload: {
-          machineId,
-          repositories: index === 0 ? repositories : [],
-          commits: rows.map((commit) => ({ repo, ...commit })),
-        },
-      });
-      yield* state.rememberCommits(
+    const current = sha256Hex(JSON.stringify([pkg.version, today, deletedUntil, clones, refs]));
+    if ((yield* state.getMeta(syncedKey)) === current) continue;
+    let complete = !refs.includes(null);
+    for (const group of clones) {
+      const repositories: Array<RepositoryPath> = group.paths.map((path) => ({
+        path,
         repo,
-        rows.map((commit) => ({ sha: commit.sha, fingerprint: fingerprintOf(commit) })),
+        remote: group.identity.remote,
+      }));
+      const read = yield* readCommits(group.directory, group.since).pipe(Effect.result);
+      if (Result.isFailure(read)) {
+        errors.push({ path: group.directory, error: describeFailure(read.failure) });
+        complete = false;
+        continue;
+      }
+      const known = yield* state.commitFingerprints(repo);
+      const changed = read.success.filter(
+        (commit) => known.get(commit.sha) !== fingerprintOf(commit),
       );
-      commits += rows.length;
+      const batches =
+        changed.length === 0 ? [[]] : Arr.chunksOf(changed, commitBatchLimits.maxCommits);
+      for (const [index, rows] of batches.entries()) {
+        yield* client.ingest.pushCommits({
+          payload: {
+            machineId,
+            repositories: index === 0 ? repositories : [],
+            commits: rows.map((commit) => ({ repo, ...commit })),
+          },
+        });
+        yield* state.rememberCommits(
+          repo,
+          rows.map((commit) => ({ sha: commit.sha, fingerprint: fingerprintOf(commit) })),
+        );
+        commits += rows.length;
+      }
     }
+    if (complete) yield* state.setMeta(syncedKey, current);
   }
   return { repositories: groups.length, commits, errors } satisfies CommitSyncSummary;
 });

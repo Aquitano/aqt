@@ -97,7 +97,13 @@ export const relinkConversations = Effect.fn("Git.relinkConversations")(function
           ),
         )
         .where(inArray(conversations.id, [...conversationIds]));
-      for (const repo of repos.map((row) => row.repo).sort()) yield* relinkRepo(repo);
+      // A conversation that moved to another folder may still hold commits of the repository it left.
+      const linked = yield* db
+        .selectDistinct({ repo: commitLinks.repo })
+        .from(commitLinks)
+        .where(inArray(commitLinks.conversationId, [...conversationIds]));
+      const affected = new Set([...repos, ...linked].map((row) => row.repo));
+      for (const repo of [...affected].sort()) yield* relinkRepo(repo);
     }),
   );
 });

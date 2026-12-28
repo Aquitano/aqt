@@ -1011,6 +1011,14 @@ dbTest(
     expect((yield* commitsForConversation(id)).map((row) => row.sha)).toEqual([sha(2)]);
     expect((yield* commitsForProject("project")).map((row) => row.sha)).toEqual([sha(2), sha(1)]);
 
+    const moveTo = (path: string) =>
+      db.update(conversations).set({ projectPath: path }).where(eq(conversations.id, tighter));
+    yield* moveTo("/home/dev/elsewhere");
+    yield* relinkConversations([tighter]);
+    expect((yield* commitsForConversation(id)).map((row) => row.sha)).toEqual([sha(2), sha(1)]);
+    yield* moveTo(projectPath);
+    yield* relinkConversations([tighter]);
+
     yield* deleteConversation(tighter);
     expect((yield* commitsForProject("project")).map((row) => row.sha)).toEqual([sha(2)]);
   },

@@ -1,5 +1,5 @@
 import { isExcludedPath, type SourceRoot } from "@aqt/turnstash-core";
-import { Effect, FileSystem, Option, Order, Path } from "effect";
+import { Effect, FileSystem, Order, Path } from "effect";
 
 interface WalkOptions {
   readonly maxDepth?: number;
@@ -11,14 +11,17 @@ export interface WalkedFile {
   readonly absolutePath: string;
 }
 
-/** The names in a directory in a stable order, none when it does not exist. */
-export const listDirectory = Effect.fn("Sources.listDirectory")(function* (path: string) {
+/** The entries of a directory in a stable order, none when it does not exist. */
+const listEntries = Effect.fn("Sources.listEntries")(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   const entries = yield* fs
-    .readDirectory(path)
+    .readDirectoryEntries(path)
     .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
-  return entries.toSorted(Order.String);
+  return entries.toSorted((a, b) => Order.String(a.name, b.name));
 });
+
+export const listDirectory = (path: string) =>
+  listEntries(path).pipe(Effect.map((entries) => entries.map(({ name }) => name)));
 
 const skippedDirectories = new Set(["node_modules", ".git"]);
 
@@ -34,19 +37,24 @@ export const walkFiles = Effect.fn("Sources.walkFiles")(function* (
   while (directories.length > 0) {
     const directory = directories.pop();
     if (directory === undefined || directory.depth >= maxDepth) continue;
-    for (const entry of yield* listDirectory(path.join(root.path, directory.relativePath))) {
-      if (skippedDirectories.has(entry) || isExcludedPath(entry)) continue;
+    for (const { name, type: listed } of yield* listEntries(
+      path.join(root.path, directory.relativePath),
+    )) {
+      if (skippedDirectories.has(name) || isExcludedPath(name)) continue;
       const relativePath =
-        directory.relativePath === "" ? entry : `${directory.relativePath}/${entry}`;
+        directory.relativePath === "" ? name : `${directory.relativePath}/${name}`;
       const absolutePath = path.join(root.path, relativePath);
-      const info = yield* fs.stat(absolutePath).pipe(
-        Effect.map(Option.some),
-        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none())),
-      );
-      if (Option.isNone(info)) continue;
-      if (info.value.type === "Directory") {
+      // Links need a stat for what they point to.
+      const type =
+        listed === "File" || listed === "Directory"
+          ? listed
+          : yield* fs.stat(absolutePath).pipe(
+              Effect.map((info) => info.type),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)),
+            );
+      if (type === "Directory") {
         directories.push({ relativePath, depth: directory.depth + 1 });
-      } else if (info.value.type === "File" && accept(relativePath)) {
+      } else if (type === "File" && accept(relativePath)) {
         files.push({ relativePath, absolutePath });
       }
     }
