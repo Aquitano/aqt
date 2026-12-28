@@ -27,7 +27,7 @@ func TestHealthChecksDatabase(t *testing.T) {
 		if response.Code != status {
 			t.Fatalf("status %d, want %d", response.Code, status)
 		}
-		if status == http.StatusOK && !strings.Contains(response.Body.String(), `"schema_version":1`) {
+		if status == http.StatusOK && !strings.Contains(response.Body.String(), `"schema_version":2`) {
 			t.Fatalf("health does not report the schema version: %s", response.Body)
 		}
 	}

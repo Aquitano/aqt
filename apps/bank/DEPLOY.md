@@ -71,7 +71,7 @@ Start the server:
 ```sh
 BANK_VERSION=$(git rev-parse HEAD) docker compose up -d --build
 docker compose ps
-curl -s http://100.x.y.z:8480/healthz     # {"ok":true,"schema_version":1,"queues":[...]}
+curl -s http://100.x.y.z:8480/healthz     # {"ok":true,"schema_version":2,"queues":[...]}
 ```
 
 `COMPOSE_PROFILES` decides what that starts. Unset it and `docker compose up` starts only Postgres, which is what local development wants.
@@ -330,6 +330,14 @@ restic -r s3:... forget --keep-daily 14 --keep-weekly 8 --keep-monthly 24 --prun
 ```
 
 Restore drill: `restic restore latest`, `pg_restore -d bank bank.dump`, point `BANK_DATA_DIR` at the restored dir, then `docker compose run --rm bank verify`. It hashes every content that an attachment, a library file or a raw input refers to, and reports bytes that are missing, corrupt or the wrong size. Do this once before trusting the setup.
+
+A dump taken at schema version 1 is complete, but `pg_restore` cannot create `messages` from it. Restore such a dump into an empty database through psql, with a search path its functions can use:
+
+```sh
+pg_restore --no-owner --no-privileges -f - bank.dump \
+    | sed "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" \
+    | psql -U bank -d bank
+```
 
 Mailbox observations, reply headers and threads are rows in the database dump, and `blobs/` holds the mail itself, so a restore needs no further step for mail.
 
