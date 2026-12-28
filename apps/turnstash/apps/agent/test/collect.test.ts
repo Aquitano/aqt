@@ -264,10 +264,12 @@ test("a changed database sends only the rows that differ, including one changed 
     const state = new Database(statePath);
     // A state file from an earlier agent has no source hashes, and rows get one without being sent again.
     state.run("UPDATE record_hashes SET source_hash = NULL");
+    state.run("UPDATE streams SET fingerprint = NULL");
     expect(await scan()).toBe(0);
     expect(state.query("SELECT 1 FROM record_hashes WHERE source_hash IS NULL").all()).toEqual([]);
     // An overlapping sync saved another version of both rows.
     state.run("UPDATE record_hashes SET content_hash = zeroblob(32)");
+    state.run("UPDATE streams SET fingerprint = NULL");
     expect(await scan()).toBe(2);
     // Same key, length and timestamp, so only the content tells the versions apart.
     write("a", "bbbb");

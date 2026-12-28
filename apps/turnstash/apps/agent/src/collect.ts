@@ -107,11 +107,15 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     const sourceHashes = new Map<RecordKey, string>();
     const changed = records.flatMap((record): ReadonlyArray<WireRecord> => {
       const saved = known.get(record.recordKey);
-      if (saved?.sourceHash && saved.sourceHash === sourceHashOf(record.payload, saved.contentHash))
-        return [];
       const prepared = "contentHash" in record;
+      if (
+        !prepared &&
+        saved?.sourceHash &&
+        saved.sourceHash === sourceHashOf(record.payload, saved.contentHash)
+      )
+        return [];
       const source = prepared ? record : redactSource(record);
-      if (descriptor.kind === "sqlite")
+      if (descriptor.kind === "sqlite" && !prepared)
         sourceHashes.set(record.recordKey, sourceHashOf(record.payload, source.contentHash));
       if (saved?.contentHash === source.contentHash) return [];
       if (tombstoned.size > 0) {

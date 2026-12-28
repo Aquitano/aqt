@@ -197,8 +197,8 @@ test("an earlier agent's record hashes move to the smaller table and stay known"
     legacy.close();
     const known = Effect.flatMap(AgentState.Service, (state) =>
       state.knownHashes("claude", streamId, [sent.recordKey, RecordKey.make("10")]),
-    ).pipe(Effect.map((rows) => [...rows.values()].map((row) => row.contentHash)));
-    const expected = [sent.contentHash];
+    ).pipe(Effect.map((rows) => [...rows].map(([key, row]) => [key, row.contentHash])));
+    const expected = [[sent.recordKey, sent.contentHash]];
     expect(await runState(path, known)).toEqual(expected);
     expect(await runState(path, known)).toEqual(expected);
     const db = new Database(path);
