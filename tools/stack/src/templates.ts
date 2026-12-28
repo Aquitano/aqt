@@ -263,7 +263,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${opts.projectName}-\${{ github.ref }}
+  group: ${opts.projectName}-\${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 jobs:
   check:
