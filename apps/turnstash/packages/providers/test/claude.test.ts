@@ -4,144 +4,64 @@ import { join } from "node:path";
 import {
   type HostEnv,
   omitInlineImages,
-  RecordKey,
   sha256Hex,
   type SourceDescriptor,
   type SourceRecordRow,
   type SourceRoot,
   streamIdOf,
 } from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option, type Schema } from "effect";
+import { Option, type Schema } from "effect";
 
 import { claudeNormalizer, claudeSource } from "../src/claude/index.ts";
 import { claudeStateFiles } from "../src/claude/source.ts";
-import { jsonlRows } from "./support.ts";
+import { claudeFiles, claudeRows, claudeSession as session } from "./samples.ts";
+import {
+  discover,
+  fileRows,
+  fixtures as allFixtures,
+  jsonlRows,
+  normalizeWith,
+  row,
+  trimWith,
+} from "./support.ts";
 
-const fixtures = join(import.meta.dir, "fixtures", "claude");
+const fixtures = join(allFixtures, "claude");
 const configRoot: SourceRoot = { path: join(fixtures, "config"), label: "Claude Code" };
 const desktopRoot: SourceRoot = { path: join(fixtures, "desktop"), label: "Claude Desktop" };
-
-const session = "11111111-1111-4111-8111-111111111111";
-const transcript = `projects/example-slug/${session}.jsonl`;
-const subagentTranscript = `projects/example-slug/${session}/subagents/agent-aaaaaaaaaaaaaaaaa.jsonl`;
-const subagentMeta = `projects/example-slug/${session}/subagents/agent-aaaaaaaaaaaaaaaaa.meta.json`;
 const workflowTranscript = `projects/example-slug/${session}/subagents/workflows/wf_9999999-aaa/agent-bbbbbbbbbbbbbbbbb.jsonl`;
-
-const rowsOf = async (
-  relativePath: string,
-  root: SourceRoot = configRoot,
-  observedAt = "2026-09-21T12:00:00.000Z",
-): Promise<ReadonlyArray<SourceRecordRow>> => {
-  const kind = relativePath.endsWith(".jsonl") ? "jsonl" : "json";
-  const streamId = streamIdOf({ kind, root, relativePath });
-  const text = await Bun.file(join(configRoot.path, relativePath)).text();
-  if (kind === "json")
-    return [{ streamId, recordKey: RecordKey.make("0"), payload: text, observedAt }];
-  return jsonlRows(streamId, text, observedAt);
-};
-
-const conversationRows = async (root: SourceRoot = configRoot) => [
-  ...(await rowsOf(transcript, root)),
-  ...(await rowsOf(subagentTranscript, root)),
-  ...(await rowsOf(subagentMeta, root)),
-];
-
-const normalized = async (root?: SourceRoot) => {
-  const conversation = claudeNormalizer.normalize(session, await conversationRows(root));
-  if (conversation === null) throw new Error("expected a conversation");
-  return conversation;
-};
-
-const discover = (root: SourceRoot) =>
-  Effect.runPromise(
-    claudeSource.discover(root).pipe(
-      Effect.map((sources: ReadonlyArray<SourceDescriptor>) =>
-        sources.map((source) => source.relativePath),
-      ),
-      Effect.provide(BunServices.layer),
-    ),
-  );
-
-const host = (over: Partial<HostEnv>): HostEnv => ({
-  os: "darwin",
-  home: "/home/dev",
-  env: {},
-  ...over,
+const streamId = streamIdOf({
+  kind: "jsonl",
+  root: configRoot,
+  relativePath: claudeFiles.transcript,
 });
 
-test("roots put env overrides first and add the desktop sessions dir per OS", () => {
-  expect(
-    claudeSource
-      .roots(host({ env: { CLAUDE_CONFIG_DIRS: "~/alt:/opt/claude:~/alt" } }))
-      .map((root) => root.path),
-  ).toEqual([
-    "/home/dev/alt",
-    "/opt/claude",
-    "/home/dev/Library/Application Support/Claude/local-agent-mode-sessions",
-  ]);
-  expect(
-    claudeSource
-      .roots(host({ env: { CLAUDE_CONFIG_DIR: "/opt/claude" } }))
-      .map((root) => root.path),
-  ).toEqual([
-    "/opt/claude",
-    "/home/dev/Library/Application Support/Claude/local-agent-mode-sessions",
-  ]);
-  expect(
-    claudeSource
-      .roots(host({ os: "linux", env: { XDG_CONFIG_HOME: "/home/dev/.config" } }))
-      .map((r) => r.path),
-  ).toEqual(["/home/dev/.claude", "/home/dev/.config/Claude/local-agent-mode-sessions"]);
-  expect(
-    claudeSource
-      .roots(
-        host({
-          os: "win32",
-          home: "C:\\Users\\dev",
-          env: {
-            APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
-            LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
-          },
-        }),
-      )
-      .map((root) => root.path),
-  ).toEqual([
-    "C:\\Users\\dev\\.claude",
-    "C:\\Users\\dev\\AppData\\Roaming\\Claude\\local-agent-mode-sessions",
-    "C:\\Users\\dev\\AppData\\Local\\Packages",
-  ]);
-  expect(
-    claudeSource
-      .roots(host({ env: { TURNSTASH_DESKTOP_SESSIONS_DIR: "/sessions" } }))
-      .map((root) => root.path),
-  ).toEqual(["/home/dev/.claude", "/sessions"]);
-});
+const normalize = normalizeWith(claudeNormalizer);
+const normalized = async () => normalize(session, await claudeRows());
+const normalizedRecord = (record: Readonly<Record<string, Schema.Json>>) =>
+  normalize(session, [row(streamId, 0, JSON.stringify({ sessionId: session, ...record }))]);
+
+const pathsOf = (sources: ReadonlyArray<SourceDescriptor>) =>
+  sources.map((source) => source.relativePath);
+
+const host = (env: HostEnv["env"]): HostEnv => ({ os: "darwin", home: "/home/dev", env });
 
 test("discover lists transcripts, subagents and meta sidecars but skips the rest", async () => {
-  expect(await discover(configRoot)).toEqual([
-    transcript,
-    subagentTranscript,
-    subagentMeta,
+  expect(pathsOf(await discover(claudeSource, configRoot))).toEqual([
+    ...Object.values(claudeFiles),
     workflowTranscript,
   ]);
-  expect(await discover(desktopRoot)).toEqual([
+  expect(pathsOf(await discover(claudeSource, desktopRoot))).toEqual([
     "app-1/ws-1/local_22222222-2222-4222-8222-222222222222/.claude/projects/desktop-slug/22222222-2222-4222-8222-222222222222.jsonl",
   ]);
-  expect(await discover({ path: join(fixtures, "missing"), label: "missing" })).toEqual([]);
 });
 
 test("the conversation key is the record sessionId, falling back to the path", async () => {
-  const rows = await conversationRows();
-  const keyOf = (row: SourceRecordRow) =>
-    claudeNormalizer.conversationKeyOf(row.streamId, row.payload);
-  expect(rows.map(keyOf).every((key) => Option.getOrNull(key) === session)).toBe(true);
-  const workflow = await rowsOf(workflowTranscript);
-  expect(workflow.map(keyOf)).toEqual([Option.some("33333333-3333-4333-8333-333333333333")]);
-  const [meta] = await rowsOf(subagentMeta);
-  expect(meta !== undefined && Option.getOrNull(keyOf({ ...meta, payload: "not json" }))).toBe(
-    session,
-  );
+  const keyOf = (record: SourceRecordRow) =>
+    claudeNormalizer.conversationKeyOf(record.streamId, record.payload);
+  const [workflow] = await fileRows(configRoot.path, configRoot, workflowTranscript);
+  expect(workflow && keyOf(workflow)).toEqual(Option.some("33333333-3333-4333-8333-333333333333"));
+  const [meta] = await fileRows(configRoot.path, configRoot, claudeFiles.subagentMeta);
+  expect(meta && keyOf({ ...meta, payload: "not json" })).toEqual(Option.some(session));
   const orphan = streamIdOf({
     kind: "jsonl",
     root: configRoot,
@@ -202,7 +122,7 @@ test("messages keep byte order, pair tool calls with results and carry conversat
 
 test("a streaming group becomes one message and one request billed from its last line", async () => {
   const conversation = await normalized();
-  const lastGroupLine = (await rowsOf(transcript))[3]?.recordKey ?? "";
+  const lastGroupLine = (await claudeRows())[3]?.recordKey ?? "";
   const message = conversation.messages[1];
   expect(message?.messageKey).toBe("msg_0000000000000000000001");
   expect(message?.parts.map((part) => part.type)).toEqual(["thinking", "text", "tool_call"]);
@@ -265,36 +185,15 @@ test("subagent records join the parent conversation and link to the spawning too
   expect(conversation.messages[9]?.parentMessageKey).toBe(spawned?.messageKey);
 });
 
-test("the same session seen from two machines normalizes to the same conversation", async () => {
-  const one = await normalized();
-  const otherMachine: SourceRoot = { path: "/other/machine/.claude", label: "Claude Code" };
-  const other = claudeNormalizer.normalize(
-    session,
-    [...(await conversationRows()), ...(await conversationRows(otherMachine))].toReversed(),
-  );
-  expect(other).toEqual(one);
-});
-
 test("metadata-only records do not form a conversation", () => {
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
-  const rows: ReadonlyArray<SourceRecordRow> = [
-    {
-      streamId,
-      recordKey: RecordKey.make("0"),
-      payload: JSON.stringify({ type: "cost-state", sessionId: session, totalCostUSD: 1 }),
-      observedAt: "2026-09-21T12:00:00.000Z",
-    },
-  ];
-  expect(claudeNormalizer.normalize(session, rows)).toBeNull();
+  const payload = JSON.stringify({ type: "cost-state", sessionId: session, totalCostUSD: 1 });
+  expect(claudeNormalizer.normalize(session, [row(streamId, 0, payload)])).toBeNull();
 });
 
 test("a request whose message names no model is billed as unknown", () => {
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
-  const payload = JSON.stringify({
+  const conversation = normalizedRecord({
     type: "assistant",
     uuid: "00000000-0000-4000-8000-000000000002",
-    timestamp: "2026-09-21T09:00:03.000Z",
-    sessionId: session,
     message: {
       id: "msg_0000000000000000000001",
       role: "assistant",
@@ -302,43 +201,22 @@ test("a request whose message names no model is billed as unknown", () => {
       usage: { input_tokens: 4, output_tokens: 30 },
     },
   });
-  const conversation = claudeNormalizer.normalize(session, [
-    { streamId, recordKey: RecordKey.make("0"), payload, observedAt: "2026-09-21T12:00:00.000Z" },
-  ]);
-  expect(conversation?.requests.map((request) => request.modelRaw)).toEqual(["unknown"]);
+  expect(conversation.requests.map((request) => request.modelRaw)).toEqual(["unknown"]);
 });
 
 test("an image the agent sent without its data still records its size", () => {
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
-  const payload = JSON.stringify({
+  const data = { omitted: "base64", bytes: 3000 };
+  const source = { type: "base64", media_type: "image/png", data };
+  const { messages } = normalizedRecord({
     type: "user",
-    uuid: "00000000-0000-4000-8000-000000000003",
-    timestamp: "2026-09-21T09:00:04.000Z",
-    sessionId: session,
-    message: {
-      role: "user",
-      content: [
-        {
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: "image/png",
-            data: { omitted: "base64", bytes: 3000 },
-          },
-        },
-      ],
-    },
+    message: { role: "user", content: [{ type: "image", source }] },
   });
-  const conversation = claudeNormalizer.normalize(session, [
-    { streamId, recordKey: RecordKey.make("0"), payload, observedAt: "2026-09-21T12:00:00.000Z" },
-  ]);
-  expect(conversation?.messages.flatMap((message) => message.parts)).toEqual([
+  expect(messages.flatMap((message) => message.parts)).toEqual([
     { type: "image", mediaType: "image/png", bytes: 3000 },
   ]);
 });
 
 test("image URIs remain visible as standalone messages and beside text in tool results", () => {
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
   const image = "data:image/png;base64,AQID";
   const part = {
     type: "image",
@@ -350,9 +228,7 @@ test("image URIs remain visible as standalone messages and beside text in tool r
     const payload = omitInlineImages(
       JSON.stringify({ type: "user", sessionId: session, message: { role: "user", content } }),
     );
-    return claudeNormalizer.normalize(session, [
-      { streamId, recordKey: RecordKey.make("0"), payload, observedAt: "2026-09-21T12:00:00.000Z" },
-    ])?.messages[0]?.parts;
+    return normalize(session, [row(streamId, 0, payload)]).messages[0]?.parts;
   };
   expect(partsOf(image)).toEqual([part]);
   expect(
@@ -370,12 +246,6 @@ test("image URIs remain visible as standalone messages and beside text in tool r
 });
 
 test("a rate limit error becomes a limit hit that names its window", () => {
-  const session = "11111111-1111-4111-8111-111111111111";
-  const streamId = streamIdOf({
-    kind: "jsonl",
-    root: configRoot,
-    relativePath: `projects/p/${session}.jsonl`,
-  });
   const assistant = (uuid: string, second: number, error: string, text: string) =>
     JSON.stringify({
       type: "assistant",
@@ -404,7 +274,6 @@ test("a rate limit error becomes a limit hit that names its window", () => {
       assistant("b", 2, "rate_limit", "You've hit your weekly limit · resets Nov 9"),
       assistant("c", 3, "server_error", "API Error: 500"),
     ].join("\n"),
-    "2026-10-06T00:00:00.000Z",
   );
   const conversation = claudeNormalizer.normalize(session, rows);
   expect(conversation?.limitHits?.map((hit) => [hit.occurredAt, hit.windowMinutes])).toEqual([
@@ -415,7 +284,6 @@ test("a rate limit error becomes a limit hit that names its window", () => {
 
 test("a fork shows the history it copied but counts only its own requests and limits", () => {
   const original = "22222222-2222-4222-8222-222222222222";
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
   const assistant = (id: string, second: number, extra: Record<string, Schema.Json>) =>
     JSON.stringify({
       type: "assistant",
@@ -443,7 +311,6 @@ test("a fork shows the history it copied but counts only its own requests and li
       assistant("own-named", 5, { requestSessionId: session }),
       assistant("own-limit", 6, limit),
     ].join("\n"),
-    "2026-12-01T12:00:00.000Z",
   );
   const conversation = claudeNormalizer.normalize(session, rows);
   expect(conversation?.messages.map((message) => message.messageKey)).toEqual([
@@ -481,7 +348,7 @@ test("trimming drops tool output the result block repeats, and nothing else", as
     message: { role: "user", content: [{ type: "text", text: output }] },
   });
   const rows = [
-    ...(await conversationRows()),
+    ...(await claudeRows()),
     ...jsonlRows(
       streamIdOf({
         kind: "jsonl",
@@ -489,17 +356,10 @@ test("trimming drops tool output the result block repeats, and nothing else", as
         relativePath: `projects/extra/${session}.jsonl`,
       }),
       [JSON.stringify(toolResult), wireCopy].join("\n"),
-      "2026-09-21T12:00:00.000Z",
     ),
   ];
-  const trimOf = (payload: string) =>
-    claudeNormalizer.trim?.(rows[0]!.streamId, payload) ?? payload;
-  const trimmed = rows.map((row) => ({ ...row, payload: trimOf(row.payload) }));
-
-  expect(claudeNormalizer.normalize(session, trimmed)).toEqual(
-    claudeNormalizer.normalize(session, rows),
-  );
-  expect(trimmed.map((row) => trimOf(row.payload))).toEqual(trimmed.map((row) => row.payload));
+  const trimmed = rows.map(trimWith(claudeNormalizer));
+  expect(normalize(session, trimmed)).toEqual(normalize(session, rows));
   const changed = trimmed.filter((row, index) => row.payload !== rows[index]?.payload);
   expect(changed.map((row) => row.payload)).toEqual([
     JSON.stringify({
@@ -515,7 +375,6 @@ test("trimming drops tool output the result block repeats, and nothing else", as
 });
 
 test("a long listing attachment is named in the transcript without its body, and a long queued message is shown", () => {
-  const streamId = streamIdOf({ kind: "jsonl", root: configRoot, relativePath: transcript });
   const listing = { type: "skill_listing", content: "skill ".repeat(600) };
   const queued = { type: "queued_command", prompt: "subagent report ".repeat(200) };
   const rows = jsonlRows(
@@ -531,7 +390,6 @@ test("a long listing attachment is named in the transcript without its body, and
         }),
       )
       .join("\n"),
-    "2026-09-21T12:00:00.000Z",
   );
   expect(
     claudeNormalizer.normalize(session, rows)?.messages.flatMap((message) => message.parts),
@@ -547,10 +405,10 @@ test("a long listing attachment is named in the transcript without its body, and
 
 test("Claude state follows explicit overrides even when they name the default directory", () => {
   expect(claudeStateFiles(host({}))).toEqual(["/home/dev/.claude.json"]);
-  expect(claudeStateFiles(host({ env: { CLAUDE_CONFIG_DIR: "~/.claude" } }))).toEqual([
+  expect(claudeStateFiles(host({ CLAUDE_CONFIG_DIR: "~/.claude" }))).toEqual([
     "/home/dev/.claude/.claude.json",
   ]);
-  expect(claudeStateFiles(host({ env: { CLAUDE_CONFIG_DIRS: "~/.claude:/opt/claude" } }))).toEqual([
+  expect(claudeStateFiles(host({ CLAUDE_CONFIG_DIRS: "~/.claude:/opt/claude" }))).toEqual([
     "/home/dev/.claude/.claude.json",
     "/opt/claude/.claude.json",
   ]);

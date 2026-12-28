@@ -1,1076 +1,239 @@
-import { appendFile, mkdir, rm, stat, truncate } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
-
-import { Schema } from "effect";
-
-const Provider = Schema.Literals(["claude", "codex"]);
-export type Provider = typeof Provider.Type;
-
-const DatasetScale = Schema.Struct({
-  /** JSONL bytes to write in total, giants included. */
-  totalBytes: Schema.Number,
-  giants: Schema.Number,
-  giantBytes: Schema.Number,
-  days: Schema.Number,
-  seed: Schema.Number,
-});
-export type DatasetScale = typeof DatasetScale.Type;
-
-export const windowNames = ["30m", "today", "7d", "30d", "all"] as const;
-export type WindowName = (typeof windowNames)[number];
+import { appendFile, mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 const minuteMs = 60_000;
-const hourMs = 60 * minuteMs;
-const dayMs = 24 * hourMs;
+const dayMs = 24 * 60 * minuteMs;
+const weekMs = 7 * dayMs;
 
-const windowStarts: { readonly [Name in WindowName]: (anchorMs: number) => number | null } = {
-  "30m": (anchorMs) => anchorMs - 30 * minuteMs,
-  today: (anchorMs) => Math.floor(anchorMs / dayMs) * dayMs,
-  "7d": (anchorMs) => anchorMs - 7 * dayMs,
-  "30d": (anchorMs) => anchorMs - 30 * dayMs,
-  all: () => null,
+const fixtures = join(import.meta.dir, "../packages/providers/test/fixtures");
+const fixtureSession = "11111111-1111-4111-8111-111111111111";
+const fixtureRollout = "00000000-0000-7000-0000-00000000bbbb";
+
+interface Source {
+  readonly fixture: string;
+  /** The first and last fixture line of a turn, found by a string only that line holds. */
+  readonly firstLine: string;
+  readonly lastLine: string;
+  /** Whether the fixture's first line opens every transcript, ahead of its turns. */
+  readonly header: boolean;
+  readonly requestsPerTurn: number;
+  /** Fixture texts to replace, with the median length of what replaces them. */
+  readonly texts: Readonly<Record<string, number>>;
+  /** Fixture texts that name the session or its directory. */
+  readonly names: (session: Session) => Readonly<Record<string, string>>;
+  readonly edit: (line: string) => string;
+}
+
+const sources = {
+  claude: {
+    fixture: `claude/config/projects/example-slug/${fixtureSession}.jsonl`,
+    firstLine: "Read src/index.ts and summarize it",
+    lastLine: '"turn_duration"',
+    header: false,
+    // One message, then one that fell back to a second model and reports both attempts.
+    requestsPerTurn: 3,
+    texts: {
+      "Read src/index.ts and summarize it": 220,
+      "Read the entry point first.": 500,
+      "Reading the entry point.": 400,
+      "export const run = () => 0\\n": 2_000,
+      "The loader lives in src/config.ts": 2_000,
+    },
+    names: ({ id, cwd }) => ({ [fixtureSession]: id, "/home/dev/project": cwd }),
+    // Claude Code writes a tool's output twice, and the agent drops the second copy before it sends the record.
+    edit: (line) =>
+      line.replace('"numLines":1', '"content":"export const run = () => 0\\n","numLines":1'),
+  },
+  codex: {
+    fixture: `codex/sessions/2026/09/20/rollout-2026-09-20T10-58-17-${fixtureRollout}.jsonl`,
+    firstLine: '"turn_context"',
+    lastLine: '"task_complete"',
+    header: true,
+    requestsPerTurn: 1,
+    texts: {
+      "SYSTEM PROMPT": 12_000,
+      "list the failing tests": 220,
+      "check the suite first": 300,
+      "2 tests failed": 2_000,
+      "two tests fail in packages/core": 400,
+    },
+    // Naming the parent thread after the session itself makes the fixture's subagent a session of its own.
+    names: ({ id, cwd }) => ({
+      [fixtureRollout]: id,
+      "00000000-0000-7000-0000-00000000aaaa": id,
+      "/home/user/project": cwd,
+    }),
+    edit: (line) => line,
+  },
+} as const satisfies Record<string, Source>;
+
+type Provider = keyof typeof sources;
+
+export interface Session {
+  readonly provider: Provider;
+  readonly id: string;
+  readonly path: string;
+  readonly cwd: string;
+  /** Turns written so far, which number the ids of the next ones. */
+  turns: number;
+}
+
+const timestamp = String.raw`\d{4}-\d{2}-\d{2}T[\d:.]+Z`;
+// `"ordinal":4`, a weekly limit's reading and reset time, and ids such as `msg_0000000000000000000001`.
+const counters = String.raw`"ordinal":\d+|"used_percent":[\d.]+|"resets_at":\d+|[a-z]+_0{6,}\w*|0{8}-0000-[47]000-[08]000-\w{12}`;
+
+// A template holds each fixture line as alternating plain text and tokens to replace.
+type Template = ReadonlyArray<ReadonlyArray<string>>;
+
+const templatesOf = async (provider: Provider) => {
+  const source: Source = sources[provider];
+  const lines = (await Bun.file(join(fixtures, source.fixture)).text()).trimEnd().split("\n");
+  const from = lines.findIndex((line) => line.includes(source.firstLine));
+  const to = lines.findIndex((line) => line.includes(source.lastLine));
+  const header = source.header ? lines.slice(0, 1) : [];
+  const turn = lines.slice(from, to + 1).map(source.edit);
+  const names = source.names({ provider, id: "", path: "", cwd: "", turns: 0 });
+  const literals = [...Object.keys(source.texts), ...Object.keys(names)];
+  const missing = literals.filter(
+    (text) => ![...header, ...turn].some((line) => line.includes(text)),
+  );
+  if (from < 0 || to < from || missing.length > 0)
+    throw new Error(`${source.fixture} changed; not found: ${missing.join(", ") || "the turn"}`);
+  const token = new RegExp(
+    `(${[...literals.map((text) => RegExp.escape(text)), timestamp, counters].join("|")})`,
+  );
+  const split = (line: string) => line.split(token);
+  const startMs = Date.parse(new RegExp(timestamp).exec(turn[0] ?? "")?.[0] ?? "");
+  return { header: header.map(split), turn: turn.map(split), startMs };
 };
-
-/** Start of a read window that ends at the dataset anchor; null reads all time. */
-export const windowStart = (name: WindowName, anchorMs: number): Date | null => {
-  const start = windowStarts[name](anchorMs);
-  return start === null ? null : new Date(start);
-};
-
-const Tally = Schema.Struct({
-  bytes: Schema.Number,
-  records: Schema.Number,
-  conversations: Schema.Number,
-  requests: Schema.Number,
-});
-type Tally = typeof Tally.Type;
-
-const ConversationEntry = Schema.Struct({
-  provider: Provider,
-  sessionId: Schema.String,
-  /** Relative to the fake home directory. */
-  path: Schema.String,
-  cwd: Schema.String,
-  bytes: Schema.Number,
-  records: Schema.Number,
-  requests: Schema.Number,
-  startedAt: Schema.String,
-  endedAt: Schema.String,
-});
-type ConversationEntry = typeof ConversationEntry.Type;
-
-const Manifest = Schema.Struct({
-  anchor: Schema.String,
-  scale: DatasetScale,
-  totals: Tally,
-  byProvider: Schema.Struct({ claude: Tally, codex: Tally }),
-  /** Priced requests whose timestamp falls inside each window, counted while writing. */
-  windowRequests: Schema.Struct({
-    "30m": Schema.Number,
-    today: Schema.Number,
-    "7d": Schema.Number,
-    "30d": Schema.Number,
-    all: Schema.Number,
-  }),
-  conversations: Schema.Array(ConversationEntry),
-});
-export type Manifest = typeof Manifest.Type;
-
-const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest));
-
-export const homeOf = (root: string) => join(root, "home");
-export const manifestPath = (root: string) => join(root, "manifest.json");
 
 const mulberry32 = (seed: number) => {
-  let state = seed >>> 0;
+  let state = seed;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
   };
 };
 
-type Random = ReturnType<typeof mulberry32>;
-
-const int = (random: Random, min: number, max: number) =>
-  min + Math.floor(random() * (max - min + 1));
-const pick = <T>(random: Random, items: ReadonlyArray<T>): T => {
-  const item = items[Math.floor(random() * items.length)];
-  if (item === undefined) throw new Error("pick from an empty list");
-  return item;
-};
-const gaussian = (random: Random) =>
-  Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-const logNormal = (random: Random, median: number, sigma: number) =>
-  median * Math.exp(sigma * gaussian(random));
-const exponential = (random: Random) => -Math.log(1 - random());
-const hex = (random: Random, length: number) => {
-  let out = "";
-  while (out.length < length)
-    out += Math.floor(random() * 0x1_0000_0000)
-      .toString(16)
-      .padStart(8, "0");
-  return out.slice(0, length);
-};
-const uuid = (random: Random) => {
-  const h = hex(random, 32);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20)}`;
-};
-const iso = (ms: number) => new Date(ms).toISOString();
-
-const words =
-  "the a to of and in is it for on that with this as be by from at or an are not we you can if will when then this test build server agent query index record batch stream token model request cost price window limit cache read write file path line column table schema migrate normalize ingest valuation catalog conversation message tool output input error retry timeout memory buffer worker queue drain sync commit branch review deploy config value result status count total sum join filter group order limit offset parse decode encode hash redact payload json text array object string number boolean null undefined async await promise effect layer service context scope fiber stream chunk sink source provider claude codex session turn prompt assistant user system thinking reasoning function call shell command exit code stdout stderr diff patch hunk lint format typecheck vitest bun node postgres paradedb bm25 search rank score explain analyze buffers shared hit read planning execution rows loops width startup actual".split(
-    " ",
-  );
-const identifiers = [
-  "loadRecords",
-  "normalizeDirty",
-  "valuePending",
-  "applyBatch",
-  "computeStats",
-  "limitDrain",
-  "pricedRequests",
-  "markDirty",
-  "openJsonl",
-  "commitScan",
-  "requestConditions",
-  "activeValuation",
-  "conversationSummaries",
-  "toolExecutions",
-  "sourceRecords",
-];
-
-// One shared text pool keeps generation fast; every field slices a different window of it.
-const corpusOf = (random: Random, size: number) => {
-  const parts: Array<string> = [];
-  let length = 0;
-  while (length < size) {
-    const roll = random();
-    let line: string;
-    if (roll < 0.45) {
-      const count = int(random, 6, 22);
-      const sentence: Array<string> = [];
-      for (let i = 0; i < count; i++) sentence.push(pick(random, words));
-      line = `${sentence.join(" ")}.`;
-    } else if (roll < 0.8) {
-      line = `  const ${pick(random, words)}${int(random, 0, 99)} = await ${pick(random, identifiers)}(${pick(random, words)}, ${int(random, 0, 5000)});`;
-    } else if (roll < 0.92) {
-      line = `src/${pick(random, words)}/${pick(random, identifiers)}.ts:${int(random, 1, 900)}:${int(random, 1, 80)}  ${pick(random, words)} ${pick(random, words)} ${pick(random, words)}`;
-    } else {
-      line = `(pass) ${pick(random, identifiers)} > ${pick(random, words)} ${pick(random, words)} [${int(random, 0, 900)}.${int(random, 10, 99)}ms]`;
-    }
-    parts.push(line);
-    length += line.length + 1;
-  }
-  return parts.join("\n");
-};
-
-class TextPool {
-  constructor(
-    private readonly corpus: string,
-    private readonly random: Random,
-  ) {}
-
-  text(length: number) {
-    const size = Math.max(1, Math.min(Math.round(length), this.corpus.length - 1));
-    const start = Math.floor(this.random() * (this.corpus.length - size));
-    return this.corpus.slice(start, start + size);
-  }
-}
-
-const projects = [
-  "aqt",
-  "turnstash",
-  "notch",
-  "bank",
-  "gallery",
-  "tracker",
-  "img",
-  "homelab",
-  "dotfiles",
-  "starboard",
-  "ledger",
-  "atlas",
-  "relay",
-  "orbit",
-  "quill",
-  "harbor",
-  "fable",
-  "kiln",
-  "lumen",
-  "pylon",
-];
-// The paths do not exist on the bench host, so the agent's commit linking has nothing to walk.
-const cwdOf = (project: string) => `/home/bench/code/${project}`;
-const slugOf = (cwd: string) => cwd.replaceAll("/", "-");
-
-interface Counter {
-  readonly windowStarts: ReadonlyArray<readonly [WindowName, number]>;
-  readonly windowRequests: { [Name in WindowName]: number };
-}
-
-const counterOf = (anchorMs: number): Counter => ({
-  windowStarts: windowNames.map(
-    (name) => [name, windowStart(name, anchorMs)?.getTime() ?? Number.NEGATIVE_INFINITY] as const,
-  ),
-  windowRequests: { "30m": 0, today: 0, "7d": 0, "30d": 0, all: 0 },
-});
-
-interface Sink {
-  write(text: string): void;
-  end(): Promise<void>;
-}
-
-const fileSink = (path: string): Sink => {
-  const writer = Bun.file(path).writer({ highWaterMark: 1 << 20 });
-  const flushes: Array<Promise<number>> = [];
-  return {
-    write: (text) => {
-      const written = writer.write(text);
-      if (written instanceof Promise) flushes.push(written);
-    },
-    end: async () => {
-      await Promise.all(flushes);
-      await writer.end();
-    },
-  };
-};
-
-// Appends are a few hundred lines, so they collect in memory and land with one append call.
-const appendSink = (path: string): Sink => {
-  const chunks: Array<string> = [];
-  return {
-    write: (text) => {
-      chunks.push(text);
-    },
-    end: () => appendFile(path, chunks.join("")),
-  };
-};
-
-class Transcript {
-  bytes = 0;
-  records = 0;
-  requests = 0;
-
-  constructor(
-    private readonly sink: Sink,
-    private readonly counter: Counter,
-  ) {}
-
-  line(value: Schema.JsonObject) {
-    const text = `${JSON.stringify(value)}\n`;
-    this.sink.write(text);
-    this.bytes += Buffer.byteLength(text);
-    this.records += 1;
-  }
-
-  request(atMs: number) {
-    this.requests += 1;
-    for (const [name, start] of this.counter.windowStarts)
-      if (atMs >= start) this.counter.windowRequests[name] += 1;
-  }
-
-  async close() {
-    await this.sink.end();
-  }
-}
-
-// Spreads records so the last one lands near the planned end, whatever sizes the records turn out to have.
-class Timeline {
-  private now: number;
-
-  constructor(
-    startMs: number,
-    private readonly endMs: number,
-    private readonly plannedBytes: number,
-    private readonly random: Random,
-  ) {
-    this.now = startMs;
-  }
-
-  next(transcript: Transcript, stretch = 1) {
-    const averageBytes = transcript.records === 0 ? 2500 : transcript.bytes / transcript.records;
-    const remaining = Math.max(1, (this.plannedBytes - transcript.bytes) / averageBytes);
-    const mean = Math.max(1, (this.endMs - this.now) / remaining);
-    this.now = Math.min(
-      this.endMs,
-      this.now + Math.max(1, mean * stretch * exponential(this.random)),
-    );
-    return this.now;
-  }
-}
-
-interface Plan {
-  readonly provider: Provider;
-  readonly bytes: number;
-  readonly startMs: number;
-  readonly endMs: number;
-  readonly project: string;
-}
-
-interface Writer {
-  readonly random: Random;
-  readonly pool: TextPool;
-}
-
-const toolOutputLength = (random: Random) => Math.min(120_000, logNormal(random, 1_600, 1.5));
-
-const claudeModels = [
-  "claude-opus-4-6",
-  "claude-opus-4-6",
-  "claude-opus-4-6",
-  "claude-sonnet-4-6",
-  "claude-haiku-4-5-20251001",
-];
-interface ClaudeTool {
-  readonly name: string;
-  readonly input: (target: string, pool: TextPool) => Schema.JsonObject;
-  readonly result: (target: string, output: string) => Schema.JsonObject;
-}
-
-const fileResult = (target: string): Schema.JsonObject => ({
-  type: "text",
-  file: { filePath: target, numLines: 1, startLine: 1, totalLines: 1 },
-});
-const pathInput = (target: string): Schema.JsonObject => ({ file_path: target });
-
-// Bash and Read results keep a second copy of the output in toolUseResult, as Claude Code writes them.
-const claudeTools: ReadonlyArray<ClaudeTool> = [
-  {
-    name: "Bash",
-    input: (target, pool) => ({ command: `bun test ${target}`, description: pool.text(40) }),
-    result: (_target, output) => ({
-      stdout: output,
-      stderr: "",
-      interrupted: false,
-      isImage: false,
-    }),
-  },
-  {
-    name: "Read",
-    input: pathInput,
-    result: (target, output) => ({
-      type: "text",
-      file: { filePath: target, content: output, numLines: 40, startLine: 1, totalLines: 40 },
-    }),
-  },
-  {
-    name: "Edit",
-    input: (target, pool) => ({
-      file_path: target,
-      old_string: pool.text(200),
-      new_string: pool.text(240),
-    }),
-    result: fileResult,
-  },
-  { name: "Grep", input: pathInput, result: fileResult },
-  { name: "Glob", input: pathInput, result: fileResult },
-  { name: "Write", input: pathInput, result: fileResult },
-];
-
-const claudeUsage = (random: Random, context: number) => {
-  const input = int(random, 1, 40);
-  const cacheWrite = int(random, 0, 6_000);
-  const oneHour = Math.floor(cacheWrite * random() * 0.5);
-  const output = Math.round(logNormal(random, 280, 1));
-  const thinking = Math.floor(output * random() * 0.6);
-  const cacheCreation = {
-    ephemeral_1h_input_tokens: oneHour,
-    ephemeral_5m_input_tokens: cacheWrite - oneHour,
-  };
-  return {
-    input_tokens: input,
-    cache_creation_input_tokens: cacheWrite,
-    cache_read_input_tokens: context,
-    output_tokens: output,
-    output_tokens_details: { thinking_tokens: thinking },
-    server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
-    service_tier: "standard",
-    cache_creation: cacheCreation,
-    inference_geo: "not_available",
-    iterations: [
-      {
-        input_tokens: input,
-        output_tokens: output,
-        cache_read_input_tokens: context,
-        cache_creation_input_tokens: cacheWrite,
-        cache_creation: cacheCreation,
-        type: "message",
-      },
-    ],
-    speed: "standard",
-  };
-};
-
-interface ClaudeSession {
-  readonly sessionId: string;
-  readonly cwd: string;
-  parentUuid: string | null;
-  context: number;
-}
-
-// One user turn: a prompt, a few assistant messages that each call a tool, and a closing answer.
-const claudeTurn = (
-  writer: Writer,
-  transcript: Transcript,
-  session: ClaudeSession,
-  clock: () => number,
-) => {
-  const { random, pool } = writer;
-  const base = {
-    userType: "external",
-    entrypoint: "cli",
-    cwd: session.cwd,
-    sessionId: session.sessionId,
-    version: "2.1.278",
-    gitBranch: "main",
-    slug: slugOf(session.cwd),
-  };
-  const promptId = `prompt_${hex(random, 16)}`;
-  const promptUuid = uuid(random);
-  transcript.line({
-    parentUuid: session.parentUuid,
-    isSidechain: false,
-    promptId,
-    type: "user",
-    message: { role: "user", content: pool.text(logNormal(random, 220, 1)) },
-    uuid: promptUuid,
-    timestamp: iso(clock()),
-    permissionMode: "auto",
-    origin: { kind: "human" },
-    promptSource: "typed",
-    ...base,
-  });
-  session.parentUuid = promptUuid;
-  const steps = 1 + Math.floor(exponential(random) * 5);
-  const model = pick(random, claudeModels);
-  for (let step = 0; step < steps; step++) {
-    const final = step === steps - 1;
-    const messageId = `msg_${hex(random, 24)}`;
-    const requestId = `req_${hex(random, 24)}`;
-    session.context = Math.min(900_000, session.context + int(random, 500, 6_000));
-    const usage = claudeUsage(random, session.context);
-    const blocks: Array<Schema.JsonObject> = [];
-    if (random() < 0.5)
-      blocks.push({
-        type: "thinking",
-        thinking: pool.text(logNormal(random, 500, 0.9)),
-        signature: hex(random, 64),
-      });
-    if (final || random() < 0.4)
-      blocks.push({ type: "text", text: pool.text(logNormal(random, 400, 1)) });
-    const tool = pick(random, claudeTools);
-    const toolUseId = `toolu_${hex(random, 24)}`;
-    const target = `${session.cwd}/src/${pick(random, words)}/${pick(random, identifiers)}.ts`;
-    if (!final)
-      blocks.push({
-        type: "tool_use",
-        id: toolUseId,
-        name: tool.name,
-        input: tool.input(target, pool),
-        caller: { type: "direct" },
-      });
-    for (const [index, block] of blocks.entries()) {
-      const at = clock();
-      if (index === 0) transcript.request(at);
-      const recordUuid = uuid(random);
-      transcript.line({
-        parentUuid: session.parentUuid,
-        isSidechain: false,
-        message: {
-          model,
-          id: messageId,
-          type: "message",
-          role: "assistant",
-          content: [block],
-          stop_reason: final ? "end_turn" : index === blocks.length - 1 ? "tool_use" : null,
-          stop_sequence: null,
-          stop_details: null,
-          usage,
-          diagnostics: [],
-        },
-        requestId,
-        type: "assistant",
-        uuid: recordUuid,
-        timestamp: iso(at),
-        apiBlockIndex: index,
-        effort: "high",
-        ...base,
-      });
-      session.parentUuid = recordUuid;
-    }
-    if (final) break;
-    const output = pool.text(toolOutputLength(random));
-    const resultUuid = uuid(random);
-    transcript.line({
-      parentUuid: session.parentUuid,
-      isSidechain: false,
-      promptId,
-      type: "user",
-      message: {
-        role: "user",
-        content: [
-          { tool_use_id: toolUseId, type: "tool_result", content: output, is_error: false },
-        ],
-      },
-      uuid: resultUuid,
-      timestamp: iso(clock()),
-      toolUseResult: tool.result(target, output),
-      sourceToolAssistantUUID: session.parentUuid,
-      ...base,
-    });
-    session.parentUuid = resultUuid;
-  }
-  const doneUuid = uuid(random);
-  transcript.line({
-    parentUuid: session.parentUuid,
-    isSidechain: false,
-    type: "system",
-    subtype: "turn_duration",
-    durationMs: int(random, 4_000, 600_000),
-    messageCount: steps * 3,
-    uuid: doneUuid,
-    timestamp: iso(clock()),
-    ...base,
-  });
-  session.parentUuid = doneUuid;
-};
-
-const codexModels = ["gpt-5.3-codex", "gpt-5.3-codex", "gpt-5.3-codex", "gpt-5.5"];
-
-// Codex reports plan usage on every token count; deriving it from the time keeps every rollout consistent.
-const rateWindow = (atMs: number, windowMinutes: number) => {
-  const length = windowMinutes * minuteMs;
-  const index = Math.floor(atMs / length);
-  const peak = 25 + (((index * 2_654_435_761) >>> 0) % 75);
-  return {
-    used_percent: Math.round((peak * (atMs - index * length)) / length),
-    window_minutes: windowMinutes,
-    resets_at: Math.floor(((index + 1) * length) / 1000),
-  };
-};
-
-interface CodexUsage {
-  readonly input_tokens: number;
-  readonly cached_input_tokens: number;
-  readonly cache_write_input_tokens: number;
-  readonly output_tokens: number;
-  readonly reasoning_output_tokens: number;
-  readonly total_tokens: number;
-}
-
-const addUsage = (a: CodexUsage, b: CodexUsage): CodexUsage => ({
-  input_tokens: a.input_tokens + b.input_tokens,
-  cached_input_tokens: a.cached_input_tokens + b.cached_input_tokens,
-  cache_write_input_tokens: a.cache_write_input_tokens + b.cache_write_input_tokens,
-  output_tokens: a.output_tokens + b.output_tokens,
-  reasoning_output_tokens: a.reasoning_output_tokens + b.reasoning_output_tokens,
-  total_tokens: a.total_tokens + b.total_tokens,
-});
-
-const usageFrom = (input: number, output: number): CodexUsage => ({
-  input_tokens: input,
-  cached_input_tokens: 0,
-  cache_write_input_tokens: 0,
-  output_tokens: output,
-  reasoning_output_tokens: 0,
-  total_tokens: input + output,
-});
-
-interface CodexSession {
-  readonly sessionId: string;
-  readonly cwd: string;
-  ordinal: number;
-  totals: CodexUsage;
-}
-
-interface CodexEntry {
-  readonly type: string;
-  readonly payload: Schema.JsonObject;
-}
-
-const codexLine = (
-  transcript: Transcript,
-  session: CodexSession,
-  at: number,
-  entry: CodexEntry,
-) => {
-  transcript.line({
-    timestamp: iso(at),
-    ordinal: session.ordinal,
-    type: entry.type,
-    payload: entry.payload,
-  });
-  session.ordinal += 1;
-};
-
-const tokenCount = (writer: Writer, transcript: Transcript, session: CodexSession, at: number) => {
-  const { random } = writer;
-  const cached = int(random, 2_000, 120_000);
-  const input = cached + int(random, 200, 9_000);
-  const output = Math.round(logNormal(random, 300, 1));
-  const last: CodexUsage = {
-    ...usageFrom(input, output),
-    cached_input_tokens: cached,
-    reasoning_output_tokens: int(random, 0, 400),
-  };
-  session.totals = addUsage(session.totals, last);
-  transcript.request(at);
-  codexLine(transcript, session, at, {
-    type: "event_msg",
-    payload: {
-      type: "token_count",
-      info: {
-        total_token_usage: { ...session.totals },
-        last_token_usage: { ...last },
-        model_context_window: 258_400,
-      },
-      rate_limits: {
-        limit_id: "codex",
-        primary: rateWindow(at, 300),
-        secondary: rateWindow(at, 10_080),
-        plan_type: "pro",
-      },
-    },
-  });
-};
-
-const codexTurn = (
-  writer: Writer,
-  transcript: Transcript,
-  session: CodexSession,
-  clock: () => number,
-) => {
-  const { random, pool } = writer;
-  const turnId = uuid(random);
-  const startedAt = clock();
-  codexLine(transcript, session, startedAt, {
-    type: "turn_context",
-    payload: {
-      turn_id: turnId,
-      cwd: session.cwd,
-      current_date: iso(startedAt).slice(0, 10),
-      timezone: "UTC",
-      approval_policy: "never",
-      sandbox_policy: { type: "workspace-write" },
-      model: pick(random, codexModels),
-      effort: "high",
-      summary: "auto",
-    },
-  });
-  const prompt = pool.text(logNormal(random, 220, 1));
-  codexLine(transcript, session, clock(), {
-    type: "response_item",
-    payload: {
-      type: "message",
-      id: `msg_${uuid(random)}`,
-      role: "user",
-      content: [{ type: "input_text", text: prompt }],
-    },
-  });
-  codexLine(transcript, session, clock(), {
-    type: "event_msg",
-    payload: { type: "user_message", message: prompt, images: [] },
-  });
-  const steps = 1 + Math.floor(exponential(random) * 5);
-  for (let step = 0; step < steps; step++) {
-    const summary = pool.text(logNormal(random, 300, 0.8));
-    codexLine(transcript, session, clock(), {
-      type: "response_item",
-      payload: {
-        type: "reasoning",
-        id: `rs_${hex(random, 24)}`,
-        summary: [{ type: "summary_text", text: summary }],
-        content: null,
-        encrypted_content: Buffer.from(pool.text(int(random, 800, 2_400))).toString("base64"),
-      },
-    });
-    codexLine(transcript, session, clock(), {
-      type: "event_msg",
-      payload: { type: "agent_reasoning", text: summary },
-    });
-    const callId = `call_${hex(random, 24)}`;
-    codexLine(transcript, session, clock(), {
-      type: "response_item",
-      payload: {
-        type: "function_call",
-        id: `fc_${hex(random, 24)}`,
-        name: "exec_command",
-        arguments: JSON.stringify({
-          cmd: `rg -n ${pick(random, identifiers)} src/${pick(random, words)}`,
-          workdir: session.cwd,
-        }),
-        call_id: callId,
-      },
-    });
-    tokenCount(writer, transcript, session, clock());
-    codexLine(transcript, session, clock(), {
-      type: "response_item",
-      payload: {
-        type: "function_call_output",
-        call_id: callId,
-        output: pool.text(toolOutputLength(random)),
-      },
-    });
-  }
-  const answer = pool.text(logNormal(random, 400, 1));
-  codexLine(transcript, session, clock(), {
-    type: "response_item",
-    payload: {
-      type: "message",
-      id: `msg_${uuid(random)}`,
-      role: "assistant",
-      content: [{ type: "output_text", text: answer }],
-    },
-  });
-  codexLine(transcript, session, clock(), {
-    type: "event_msg",
-    payload: { type: "agent_message", message: answer },
-  });
-  tokenCount(writer, transcript, session, clock());
-  codexLine(transcript, session, clock(), {
-    type: "event_msg",
-    payload: { type: "task_complete", turn_id: turnId },
-  });
-};
-
-const codexPathOf = (startMs: number, sessionId: string) => {
-  const stamp = iso(startMs).slice(0, 19).replaceAll(":", "-");
-  const [year, month, day] = stamp.slice(0, 10).split("-");
-  return join(
-    ".codex",
-    "sessions",
-    `${year}`,
-    `${month}`,
-    `${day}`,
-    `rollout-${stamp}-${sessionId}.jsonl`,
-  );
-};
-
-const writeConversation = async (
-  writer: Writer,
-  home: string,
-  plan: Plan,
-  counter: Counter,
-): Promise<ConversationEntry> => {
-  const { random, pool } = writer;
-  const sessionId = uuid(random);
-  const cwd = cwdOf(plan.project);
-  const path =
-    plan.provider === "claude"
-      ? join(".claude", "projects", slugOf(cwd), `${sessionId}.jsonl`)
-      : codexPathOf(plan.startMs, sessionId);
-  await mkdir(dirname(join(home, path)), { recursive: true });
-  const transcript = new Transcript(fileSink(join(home, path)), counter);
-  const timeline = new Timeline(plan.startMs, plan.endMs, plan.bytes, random);
-  const clock = () => timeline.next(transcript);
-  let first = Number.POSITIVE_INFINITY;
-  let last = 0;
-  const tracked = () => {
-    const at = clock();
-    first = Math.min(first, at);
-    last = Math.max(last, at);
-    return at;
-  };
-  if (plan.provider === "claude") {
-    const session: ClaudeSession = { sessionId, cwd, parentUuid: null, context: 12_000 };
-    do claudeTurn(writer, transcript, session, tracked);
-    while (transcript.bytes < plan.bytes);
-  } else {
-    const session: CodexSession = {
-      sessionId,
-      cwd,
-      ordinal: 0,
-      totals: usageFrom(0, 0),
-    };
-    const at = tracked();
-    codexLine(transcript, session, at, {
-      type: "session_meta",
-      payload: {
-        session_id: sessionId,
-        id: sessionId,
-        timestamp: iso(at),
-        cwd,
-        originator: "codex_cli_rs",
-        cli_version: "0.155.0",
-        source: "cli",
-        thread_source: "user",
-        model_provider: "openai",
-        base_instructions: { text: pool.text(12_000) },
-        history_mode: "paginated",
-        git: {
-          commit_hash: hex(random, 40),
-          branch: "main",
-          repository_url: `https://example.invalid/${plan.project}.git`,
-        },
-      },
-    });
-    // The session header alone can exceed a small budget, and a rollout without a turn is no conversation.
-    do codexTurn(writer, transcript, session, tracked);
-    while (transcript.bytes < plan.bytes);
-  }
-  await transcript.close();
-  return {
-    provider: plan.provider,
-    sessionId,
-    path,
-    cwd,
-    bytes: transcript.bytes,
-    records: transcript.records,
-    requests: transcript.requests,
-    startedAt: iso(first),
-    endedAt: iso(last),
-  };
-};
-
-const planConversations = (random: Random, scale: DatasetScale, anchorMs: number) => {
-  const plans: Array<Plan> = [];
-  for (let index = 0; index < scale.giants; index++) {
-    const endMs = anchorMs - (3 + index * 9) * minuteMs;
-    plans.push({
-      provider: index % 2 === 0 ? "claude" : "codex",
-      bytes: scale.giantBytes * (1 + index * 0.15),
-      startMs: endMs - 9 * dayMs,
-      endMs,
-      project: projects[index % projects.length] ?? "aqt",
-    });
-  }
-  const budget = { claude: scale.totalBytes * 0.6, codex: scale.totalBytes * 0.4 };
-  for (const plan of plans) budget[plan.provider] -= plan.bytes;
-  let recent = 0;
-  while (budget.claude + budget.codex > 0) {
-    const provider: Provider =
-      budget.codex <= 0 || (budget.claude > 0 && random() < 0.6) ? "claude" : "codex";
-    const bytes = Math.max(
-      4_000,
-      Math.min(60_000_000, budget[provider], logNormal(random, 250_000, 1.5)),
-    );
-    // A handful of sessions end within the last hour, the rest thin out toward the start of the range.
-    const age = recent < 8 ? int(random, 1, 55) * minuteMs : scale.days * dayMs * random() ** 1.6;
-    recent += 1;
-    const endMs = anchorMs - age;
-    const span = Math.min(3 * dayMs, (bytes / 2_600) * 25_000);
-    plans.push({
-      provider,
-      bytes,
-      startMs: endMs - span,
-      endMs,
-      project: pick(random, projects),
-    });
-    budget[provider] -= bytes;
-  }
-  return plans;
-};
-
-const sumOf = (
-  entries: ReadonlyArray<ConversationEntry>,
-  field: "bytes" | "records" | "requests",
-) => entries.reduce((total, entry) => total + entry[field], 0);
-
-const tallyOf = (entries: ReadonlyArray<ConversationEntry>): Tally => ({
-  bytes: sumOf(entries, "bytes"),
-  records: sumOf(entries, "records"),
-  conversations: entries.length,
-  requests: sumOf(entries, "requests"),
-});
-
-/** Writes a fresh transcript tree under `<root>/home` and its manifest; returns the manifest. */
-export const generate = async (
-  root: string,
-  scale: DatasetScale,
-  anchorMs: number,
-  onProgress: (written: number) => void = () => {},
-): Promise<Manifest> => {
-  const home = homeOf(root);
-  await rm(home, { recursive: true, force: true });
-  await mkdir(home, { recursive: true });
-  const random = mulberry32(scale.seed);
-  const writer: Writer = { random, pool: new TextPool(corpusOf(random, 6_000_000), random) };
-  const counter = counterOf(anchorMs);
-  const conversations: Array<ConversationEntry> = [];
-  let written = 0;
-  for (const plan of planConversations(random, scale, anchorMs)) {
-    const entry = await writeConversation(writer, home, plan, counter);
-    conversations.push(entry);
-    written += entry.bytes;
-    onProgress(written);
-  }
-  await Bun.write(
-    // The runner sets CLAUDE_CONFIG_DIR, and Claude Code then keeps its state file inside that directory.
-    join(home, ".claude", ".claude.json"),
-    JSON.stringify({
-      cachedUsageUtilization: {
-        fetchedAtMs: anchorMs,
-        utilization: {
-          five_hour: { utilization: 42, resets_at: iso(anchorMs + 2 * hourMs) },
-          seven_day: { utilization: 61, resets_at: iso(anchorMs + 3 * dayMs) },
-        },
-      },
-      oauthAccount: { organizationRateLimitTier: "default_claude_max_20x" },
-    }),
-  );
-  const ofProvider = (provider: Provider) =>
-    tallyOf(conversations.filter((entry) => entry.provider === provider));
-  const manifest: Manifest = {
-    anchor: iso(anchorMs),
-    scale,
-    totals: tallyOf(conversations),
-    byProvider: { claude: ofProvider("claude"), codex: ofProvider("codex") },
-    windowRequests: counter.windowRequests,
-    conversations,
-  };
-  await Bun.write(manifestPath(root), JSON.stringify(manifest, null, 2));
-  return manifest;
-};
-
-export interface AppendResult {
-  readonly startedAt: string;
-  readonly lines: number;
-  readonly requests: number;
-  readonly bytes: number;
-  readonly targets: ReadonlyArray<{ readonly path: string; readonly lines: number }>;
-}
-
 /**
- * Appends current activity, about 200 lines, to the largest Claude conversation and four short recent ones,
- * the way a running session grows between two syncs.
+ * Writes Claude Code and Codex transcripts by replaying one turn of each provider's test fixture with new ids,
+ * times and texts. The same size always gives the same sessions; only the times follow the clock.
  */
-export const appendRecent = async (
-  root: string,
-  manifest: Manifest,
-  salt: number,
-): Promise<AppendResult> => {
-  const home = homeOf(root);
-  const random = mulberry32(manifest.scale.seed * 7_919 + salt);
-  const writer: Writer = { random, pool: new TextPool(corpusOf(random, 400_000), random) };
-  const largest = manifest.conversations
-    .filter((entry) => entry.provider === "claude")
-    .toSorted((a, b) => b.bytes - a.bytes)[0];
-  if (largest === undefined) throw new Error("the dataset has no Claude conversation");
-  const anchorMs = Date.parse(manifest.anchor);
-  const recentShort = (provider: Provider) =>
-    manifest.conversations
-      .filter(
-        (entry) =>
-          entry.provider === provider &&
-          entry.bytes < 2_000_000 &&
-          Date.parse(entry.endedAt) > anchorMs - dayMs,
-      )
-      .slice(0, 2);
-  const targets = [
-    { entry: largest, lines: 150 },
-    ...[...recentShort("claude"), ...recentShort("codex")].map((entry) => ({ entry, lines: 12 })),
-  ];
-  const startedMs = Date.now();
-  let now = startedMs;
-  const clock = () => (now += 20);
-  const counter = counterOf(startedMs);
-  const appended: Array<{ path: string; lines: number }> = [];
-  let lines = 0;
-  let requests = 0;
-  let bytes = 0;
-  for (const { entry, lines: wanted } of targets) {
-    const transcript = new Transcript(appendSink(join(home, entry.path)), counter);
-    if (entry.provider === "claude") {
-      const session: ClaudeSession = {
-        sessionId: entry.sessionId,
-        cwd: entry.cwd,
-        parentUuid: null,
-        context: 40_000,
-      };
-      while (transcript.records < wanted) claudeTurn(writer, transcript, session, clock);
-    } else {
-      // Ordinals and running totals start past anything the rollout already holds, as a resumed session's do.
-      const start = 1e10 + salt * 1e8;
-      const session: CodexSession = {
-        sessionId: entry.sessionId,
-        cwd: entry.cwd,
-        ordinal: 10_000_000 + salt * 10_000,
-        totals: usageFrom(start, 0),
-      };
-      while (transcript.records < wanted) codexTurn(writer, transcript, session, clock);
-    }
-    await transcript.close();
-    appended.push({ path: entry.path, lines: transcript.records });
-    lines += transcript.records;
-    requests += transcript.requests;
-    bytes += transcript.bytes;
-  }
-  return { startedAt: iso(startedMs), lines, requests, bytes, targets: appended };
-};
+export const createDataset = async (home: string, size: number) => {
+  const random = mulberry32(1);
+  const between = (min: number, max: number) => min + Math.floor(random() * (max - min + 1));
+  const logNormal = (median: number, sigma: number) =>
+    median *
+    Math.exp(sigma * Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random()));
 
-const units = new Map([
-  ["k", 1e3],
-  ["m", 1e6],
-  ["g", 1e9],
-]);
-
-/** Parses sizes such as 1.6g, 120m or 500000. */
-export const parseSize = (value: string): number => {
-  const match = /^(\d+(?:\.\d+)?)([kmg]?)b?$/i.exec(value.trim());
-  if (match === null) throw new Error(`not a size: ${value}`);
-  return Math.round(Number(match[1]) * (units.get((match[2] ?? "").toLowerCase()) ?? 1));
-};
-
-export const readManifest = async (root: string): Promise<Manifest | null> => {
-  const file = Bun.file(manifestPath(root));
-  return (await file.exists()) ? decodeManifest(await file.text()) : null;
-};
-
-/** Cuts the lines earlier runs appended, so every run starts from the generated transcripts. Returns the files cut. */
-export const removeAppends = async (root: string, manifest: Manifest) => {
-  const grown = await Promise.all(
-    manifest.conversations.map(async (entry) => {
-      const path = join(homeOf(root), entry.path);
-      return (await stat(path)).size > entry.bytes ? { path, bytes: entry.bytes } : null;
-    }),
+  // A few words are common and most are rare, as in real text, which is what the search index depends on.
+  const vocabulary = Array.from({ length: 4000 }, () =>
+    String.fromCharCode(...Array.from({ length: between(3, 10) }, () => between(97, 122))),
   );
-  const cut = grown.filter((file) => file !== null);
-  await Promise.all(cut.map((file) => truncate(file.path, file.bytes)));
-  return cut.length;
-};
+  const word = () => vocabulary[Math.floor(vocabulary.length * random() ** 3)] ?? "";
+  const pool = Array.from({ length: 300_000 }, (_, index) =>
+    index % 12 === 11 ? `${word()}.\n` : `${word()} `,
+  ).join("");
+  // Escaped for JSON, because it goes into lines that are already encoded.
+  const text = (median: number) => {
+    const length = Math.ceil(Math.min(120_000, logNormal(median, 1.2)));
+    const start = between(0, pool.length - length);
+    return JSON.stringify(pool.slice(start, start + length)).slice(1, -1);
+  };
 
-const defaultRoot = "/tmp/claude-1001/turnstash-bench";
+  const templates = { claude: await templatesOf("claude"), codex: await templatesOf("codex") };
+  const written = { bytes: 0, records: 0, requests: 0 };
 
-if (import.meta.main) {
-  const { values, positionals } = parseArgs({
-    args: Bun.argv.slice(2),
-    allowPositionals: true,
-    options: {
-      root: { type: "string", default: defaultRoot },
-      size: { type: "string", default: "1.6g" },
-      giants: { type: "string", default: "2" },
-      "giant-size": { type: "string", default: "110m" },
-      days: { type: "string", default: "180" },
-      seed: { type: "string", default: "1" },
-    },
-  });
-  const root = resolve(values.root);
-  if (positionals[0] === "append") {
-    const manifest = await readManifest(root);
-    if (manifest === null) throw new Error(`no manifest under ${root}; generate first`);
-    console.log(JSON.stringify(await appendRecent(root, manifest, Date.now() % 1000), null, 2));
-  } else {
-    const scale: DatasetScale = {
-      totalBytes: parseSize(values.size),
-      giants: Number(values.giants),
-      giantBytes: parseSize(values["giant-size"]),
-      days: Number(values.days),
-      seed: Number(values.seed),
+  const render = (session: Session, template: Template, atMs: number) => {
+    const source: Source = sources[session.provider];
+    const shiftMs = atMs - templates[session.provider].startMs;
+    const tag = `${session.id.slice(0, 8)}-${session.turns.toString(16).padStart(4, "0")}`;
+    const values = new Map(Object.entries(source.names(session)));
+    for (const [literal, median] of Object.entries(source.texts)) values.set(literal, text(median));
+    const replace = (token: string) => {
+      const value = values.get(token);
+      if (value !== undefined) return value;
+      if (token.startsWith('"ordinal"'))
+        return `"ordinal":${session.turns * 100 + Number(token.slice(10))}`;
+      if (token.startsWith('"used_percent"'))
+        return `"used_percent":${Math.round((100 * (atMs % weekMs)) / weekMs)}`;
+      if (token.startsWith('"resets_at"'))
+        return `"resets_at":${(Math.floor(atMs / weekMs) + 1) * (weekMs / 1000)}`;
+      if (token.startsWith("0")) return token.replace("00000000-0000", tag);
+      if (token.includes("_")) return token.replace("_", `_${tag}-`);
+      return new Date(Date.parse(token) + shiftMs).toISOString();
     };
-    const started = performance.now();
-    let reported = 0;
-    const manifest = await generate(root, scale, Date.now(), (written) => {
-      if (written - reported < 100e6) return;
-      reported = written;
-      console.error(`wrote ${(written / 1e6).toFixed(0)} MB`);
-    });
-    const { conversations: _conversations, ...summary } = manifest;
-    console.log(
-      JSON.stringify({ ...summary, seconds: (performance.now() - started) / 1000 }, null, 2),
-    );
+    return template
+      .map((pieces) => pieces.map((piece, i) => (i % 2 === 0 ? piece : replace(piece))).join(""))
+      .map((line) => `${line}\n`);
+  };
+
+  /** Appends turns to a session, evenly spaced so that the last one is over at `endMs`. */
+  const append = async (session: Session, turns: number, endMs: number, spacingMs: number) => {
+    const { header, turn } = templates[session.provider];
+    const startMs = endMs - turns * spacingMs;
+    const lines = session.turns === 0 ? render(session, header, startMs) : [];
+    for (let index = 0; index < turns; index++) {
+      session.turns += 1;
+      lines.push(...render(session, turn, startMs + index * spacingMs));
+      written.requests += sources[session.provider].requestsPerTurn;
+      if (index % 200 < 199 && index < turns - 1) continue;
+      const chunk = lines.join("");
+      written.bytes += Buffer.byteLength(chunk);
+      written.records += lines.length;
+      lines.length = 0;
+      await appendFile(session.path, chunk);
+    }
+  };
+
+  const create = async (provider: Provider, turns: number, endMs: number) => {
+    // A turn of the fixtures takes up to 101 seconds.
+    const spacingMs = between(2, 6) * minuteMs;
+    const day = new Date(endMs - turns * spacingMs).toISOString().slice(0, 10);
+    const hex = () => between(0, 0xffff_ffff).toString(16).padStart(8, "0");
+    const [a, b, c] = [hex(), hex(), hex()];
+    const id = `${a}-${b.slice(0, 4)}-4${b.slice(5)}-8${c.slice(5)}-${c}${a.slice(4)}`;
+    const project = `project-${between(1, 20)}`;
+    const path =
+      provider === "claude"
+        ? join(home, ".claude/projects", project, `${id}.jsonl`)
+        : join(home, ".codex/sessions", ...day.split("-"), `rollout-${day}T00-00-00-${id}.jsonl`);
+    // The directory does not exist, so the agent has no Git history to walk.
+    const session: Session = { provider, id, path, cwd: `/home/bench/code/${project}`, turns: 0 };
+    await mkdir(dirname(path), { recursive: true });
+    await append(session, turns, endMs, spacingMs);
+    return session;
+  };
+
+  // Two sessions hold a quarter of the data, eight end within the last hour, and the rest cover half a year,
+  // thinning out toward its start.
+  const now = Date.now();
+  const bytesPerTurn = 20_000;
+  const largest = await create("claude", Math.ceil((size * 0.15) / bytesPerTurn), now - minuteMs);
+  const sessions = [
+    largest,
+    await create("codex", Math.ceil((size * 0.1) / bytesPerTurn), now - 9 * minuteMs),
+  ];
+  while (written.bytes < size) {
+    const ageMs =
+      sessions.length < 10 ? between(1, 55) * minuteMs : 180 * dayMs * random() ** 1.6 + minuteMs;
+    const turns = Math.ceil(Math.min((size * 0.05) / bytesPerTurn, logNormal(10, 1.3)));
+    sessions.push(await create(random() < 0.6 ? "claude" : "codex", turns, now - ageMs));
   }
-}
+
+  return {
+    written,
+    sessions,
+    largest,
+    /** A word found in some messages but far from all of them. */
+    searchWord: vocabulary[400] ?? "",
+    /** Adds what a few running sessions write between two syncs, mostly to the largest one. */
+    appendRecent: async () => {
+      await append(largest, 15, Date.now(), 2 * minuteMs);
+      for (const session of sessions.slice(2, 6))
+        await append(session, 1, Date.now(), 2 * minuteMs);
+    },
+  };
+};

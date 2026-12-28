@@ -1,18 +1,14 @@
 package aichat
 
 import (
-	"archive/zip"
-	"context"
 	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/aquitano/aqt/apps/bank/internal/importer/importtest"
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
-	"github.com/aquitano/aqt/apps/bank/internal/library"
 )
 
 func TestParseChatGPTConversation(t *testing.T) {
@@ -35,11 +31,11 @@ func TestParseChatGPTConversation(t *testing.T) {
 	if err := unmarshal(raw, &c); err != nil {
 		t.Fatal(err)
 	}
-	msgs := parseChatGPTConversation(c)
+	msgs := parseChatGPTConversation(c, chatGPTAssets{})
 	if len(msgs) != 3 {
 		t.Fatalf("got %d messages, want 3 (system skipped): %+v", len(msgs), msgs)
 	}
-	if msgs[0].ExternalID != "msg-2" || msgs[0].Sender != "user" || msgs[0].Thread != "conv-1" || msgs[0].Subject != "Postgres advice" {
+	if msgs[0].ExternalID != "msg-2" || msgs[0].Sender != "user" || msgs[0].ThreadID != "conv-1" || msgs[0].Subject != "Postgres advice" {
 		t.Errorf("first = %+v", msgs[0])
 	}
 	if !strings.Contains(msgs[1].Body, "shared_buffers") || !strings.Contains(msgs[1].Body, "work_mem") {
@@ -73,7 +69,7 @@ func TestParseChatGPTConversationSubSecondOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 20 { // map iteration order varies per run
-		msgs := parseChatGPTConversation(c)
+		msgs := parseChatGPTConversation(c, chatGPTAssets{})
 		if got := msgs[0].ExternalID + "," + msgs[1].ExternalID + "," + msgs[2].ExternalID; got != "msg-a,msg-b,msg-c" {
 			t.Fatalf("order = %s, want msg-a,msg-b,msg-c", got)
 		}
@@ -99,7 +95,7 @@ func TestParseChatGPTVoiceConversation(t *testing.T) {
 	if err := unmarshal(raw, &c); err != nil {
 		t.Fatal(err)
 	}
-	msgs := parseChatGPTConversation(c)
+	msgs := parseChatGPTConversation(c, chatGPTAssets{})
 	if len(msgs) != 1 {
 		t.Fatalf("got %d messages, want the transcribed one only: %+v", len(msgs), msgs)
 	}
@@ -132,25 +128,23 @@ func TestParseChatGPTAssets(t *testing.T) {
 	if err := unmarshal(raw, &c); err != nil {
 		t.Fatal(err)
 	}
-	msgs := parseChatGPTConversation(c)
+	msgs := parseChatGPTConversation(c, chatGPTAssets{})
 	// n3's only pointer is a traversal attempt, so with its reference refused
 	// the message holds nothing and is dropped.
 	if len(msgs) != 2 {
 		t.Fatalf("got %d messages, want 2 (asset-only kept, traversal-only dropped): %+v", len(msgs), msgs)
 	}
-	if len(msgs[0].Attachments) != 2 {
-		t.Fatalf("first message attachments = %+v, want image (deduped with its pointer) + upload", msgs[0].Attachments)
+	if len(msgs[0].Parts) != 2 {
+		t.Fatalf("first message parts = %+v, want image (deduped with its pointer) + upload", msgs[0].Parts)
 	}
-	img := msgs[0].Attachments[0]
-	if img.ID != "file-Abc123" || img.Name != "screen.png" || img.Mime != "image/png" {
-		t.Errorf("image ref = %+v", img)
+	if img := msgs[0].Parts[0]; img.Filename != "screen.png" || img.MimeType != "image/png" {
+		t.Errorf("image = %+v", img)
 	}
-	doc := msgs[0].Attachments[1]
-	if doc.ID != "file-Doc9" || doc.Name != "" || doc.Mime != "application/pdf" {
-		t.Errorf("upload ref = %+v (id-as-name must be dropped, mimeType spelling read)", doc)
+	if doc := msgs[0].Parts[1]; doc.Filename != "file-Doc9" || doc.MimeType != "application/pdf" {
+		t.Errorf("upload = %+v (mimeType spelling not read)", doc)
 	}
-	if len(msgs[1].Attachments) != 1 || msgs[1].Attachments[0].ID != "file_00ff01" {
-		t.Errorf("nested audio pointer = %+v", msgs[1].Attachments)
+	if len(msgs[1].Parts) != 1 || msgs[1].Parts[0].Filename != "file_00ff01" {
+		t.Errorf("nested audio pointer = %+v", msgs[1].Parts)
 	}
 	if msgs[1].Body != "" {
 		t.Errorf("audio-only body = %q", msgs[1].Body)
@@ -196,7 +190,7 @@ func TestParseClaudeConversation(t *testing.T) {
 	if msgs[0].Sender != "user" || msgs[0].Body != "one datastore or two?" {
 		t.Errorf("human message = %+v", msgs[0])
 	}
-	if msgs[0].SentAt.Year() != 2024 || msgs[1].Thread != "c-1" || msgs[1].Subject != "Bank schema design" {
+	if msgs[0].SentAt.Year() != 2024 || msgs[1].ThreadID != "c-1" || msgs[1].Subject != "Bank schema design" {
 		t.Errorf("msgs = %+v", msgs)
 	}
 }
@@ -225,16 +219,16 @@ func TestParseClaudeConversationWithoutText(t *testing.T) {
 // Titles repeat — a ChatGPT export holds dozens of "New chat" — so two
 // conversations sharing one must still be two threads.
 func TestSameTitleConversationsStayApart(t *testing.T) {
-	chatgpt := func(id string) []message {
+	chatgpt := func(id string) []ingest.Message {
 		var c cgptConversation
 		if err := unmarshal(`{"title": "New chat", "conversation_id": "`+id+`", "mapping": {
 		  "n1": {"message": {"id": "`+id+`-m", "author": {"role": "user"}, "create_time": 1715629680.0,
 		         "content": {"content_type": "text", "parts": ["hi"]}}}}}`, &c); err != nil {
 			t.Fatal(err)
 		}
-		return parseChatGPTConversation(c)
+		return parseChatGPTConversation(c, chatGPTAssets{})
 	}
-	claude := func(uuid string) []message {
+	claude := func(uuid string) []ingest.Message {
 		var c claudeConversation
 		if err := unmarshal(`{"uuid": "`+uuid+`", "name": "New chat", "chat_messages": [
 		  {"uuid": "`+uuid+`-m", "sender": "human", "created_at": "2024-05-13T21:08:00Z", "text": "hi"}]}`, &c); err != nil {
@@ -244,7 +238,7 @@ func TestSameTitleConversationsStayApart(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		source string
-		parse  func(string) []message
+		parse  func(string) []ingest.Message
 		ids    [2]string
 	}{
 		{"chatgpt", chatgpt, [2]string{"conv-1", "conv-2"}},
@@ -255,8 +249,8 @@ func TestSameTitleConversationsStayApart(t *testing.T) {
 			if len(first) != 1 || len(second) != 1 {
 				t.Fatalf("got %d and %d messages, want one each", len(first), len(second))
 			}
-			if first[0].Thread != tc.ids[0] || second[0].Thread != tc.ids[1] {
-				t.Errorf("threads = %q and %q, want the conversation ids", first[0].Thread, second[0].Thread)
+			if first[0].ThreadID != tc.ids[0] || second[0].ThreadID != tc.ids[1] {
+				t.Errorf("threads = %q and %q, want the conversation ids", first[0].ThreadID, second[0].ThreadID)
 			}
 			if first[0].Subject != "New chat" || second[0].Subject != "New chat" {
 				t.Errorf("subjects = %q and %q, want the shared title", first[0].Subject, second[0].Subject)
@@ -284,129 +278,60 @@ var shardedExport = map[string]string{
 }
 
 func TestChatGPTShardedExport(t *testing.T) {
-	got, err := parseInput(ChatGPT{}, exportZip(t, shardedExport))
+	got, err := importtest.Parse(ChatGPT{}, importtest.Zip(t, t.TempDir(), "export.zip", shardedExport), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if threads := got.threads(); threads != "c-1,c-2,c-3" || len(got.issues) != 0 {
-		t.Fatalf("threads = %s, issues = %+v, want the shards read in shard order", threads, got.issues)
+	var threads []string
+	for _, m := range got.Messages {
+		threads = append(threads, m.ThreadID)
 	}
-	if got.messages[1].Locator != "conversations-001.json: conversation c-2" {
-		t.Errorf("locator = %q", got.messages[1].Locator)
+	if !slices.Equal(threads, []string{"c-1", "c-2", "c-3"}) || len(got.Issues) != 0 {
+		t.Fatalf("threads = %s, issues = %+v, want the shards read in shard order", threads, got.Issues)
+	}
+	if got.Messages[1].Locator != "conversations-001.json: conversation c-2" {
+		t.Errorf("locator = %q", got.Messages[1].Locator)
 	}
 }
 
 func TestChatGPTMissingShardIsIncomplete(t *testing.T) {
-	got, err := parseInput(ChatGPT{}, exportZip(t, map[string]string{
+	got, err := importtest.Parse(ChatGPT{}, importtest.Zip(t, t.TempDir(), "export.zip", map[string]string{
 		"conversations-000.json": "[" + conversation("c-1") + "]",
 		"conversations-002.json": "[" + conversation("c-3") + "]",
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if threads := got.threads(); threads != "c-1,c-3" {
-		t.Errorf("threads = %s", threads)
-	}
-	if len(got.issues) != 1 || got.issues[0].Kind != ingest.Incomplete {
-		t.Errorf("issues = %+v, want the missing shard", got.issues)
+	}), Options{})
+	if err != nil || len(got.Messages) != 2 || len(got.Issues) != 1 || got.Issues[0].Kind != ingest.Incomplete {
+		t.Errorf("got %+v, %v; want both conversations and the missing shard", got, err)
 	}
 }
 
 func TestChatGPTWithoutConversations(t *testing.T) {
-	path := exportZip(t, map[string]string{"user.json": `{"id":"u-1"}`, "conversation_asset_file_names.json": `{}`})
-	if _, err := parseInput(ChatGPT{}, path); err == nil {
+	path := importtest.Zip(t, t.TempDir(), "export.zip", map[string]string{"user.json": `{"id":"u-1"}`, "conversation_asset_file_names.json": `{}`})
+	if _, err := importtest.Parse(ChatGPT{}, path, Options{}); err == nil {
 		t.Error("want an error for an export holding no conversations")
 	}
 }
 
-func TestConversationFilesOrdersByNumber(t *testing.T) {
-	// Unpadded shards: lexically conversations-10.json sorts first.
-	names, _, err := conversationFiles(fstest.MapFS{
-		"conversations-9.json":  {Data: []byte(`[]`)},
-		"conversations-10.json": {Data: []byte(`[]`)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(names, ",") != "conversations-9.json,conversations-10.json" {
-		t.Errorf("names = %v", names)
-	}
-}
-
-func TestMissingShards(t *testing.T) {
+func TestConversationFiles(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		nums []int
-		want []int
+		name  string
+		files []string
+		lost  []int
 	}{
-		{"contiguous", []int{0, 1, 2}, nil},
-		{"a hole", []int{0, 1, 3, 4}, []int{2}},
-		{"several holes", []int{0, 3, 5, 9}, []int{1, 2, 4, 6, 7, 8}},
+		// Unpadded: conversations-10.json sorts first as a string.
+		{"by number", []string{"conversations-9.json", "conversations-10.json"}, nil},
+		{"several holes", []string{"conversations-000.json", "conversations-003.json", "conversations-005.json"}, []int{1, 2, 4}},
 		// An export that numbers from 1 is complete, not missing a zeroth.
-		{"starting late", []int{7, 8}, nil},
-		{"one shard", []int{4}, nil},
+		{"starting late", []string{"conversations-007.json", "conversations-008.json"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shards := make([]shard, len(tc.nums))
-			for i, n := range tc.nums {
-				shards[i] = shard{num: n, name: fmt.Sprintf("conversations-%03d.json", n)}
+			export := fstest.MapFS{}
+			for _, name := range tc.files {
+				export[name] = &fstest.MapFile{Data: []byte(`[]`)}
 			}
-			got := missingShards(shards)
-			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Errorf("missingShards(%v) = %v, want %v", tc.nums, got, tc.want)
+			names, missing, err := conversationFiles(export)
+			if err != nil || !slices.Equal(names, tc.files) || !slices.Equal(missing, tc.lost) {
+				t.Errorf("got %v missing %v, %v", names, missing, err)
 			}
 		})
 	}
-}
-
-// recorder is an Emitter that keeps what a source emits.
-type recorder struct {
-	messages []ingest.Message
-	issues   []ingest.Issue
-}
-
-func (r *recorder) Message(m ingest.Message) error {
-	r.messages = append(r.messages, m)
-	return nil
-}
-func (r *recorder) Library(library.ImportBatch) error { return nil }
-func (r *recorder) Pages(ingest.Pages) error          { return nil }
-func (r *recorder) Issue(i ingest.Issue)              { r.issues = append(r.issues, i) }
-
-func (r *recorder) threads() string {
-	threads := make([]string, len(r.messages))
-	for i, m := range r.messages {
-		threads[i] = m.ThreadID
-	}
-	return strings.Join(threads, ",")
-}
-
-func parseInput(src ingest.Source[Options], path string) (*recorder, error) {
-	got := &recorder{}
-	err := src.Parse(context.Background(), ingest.Raw{Name: filepath.Base(path), Path: path}, Options{}, got)
-	return got, err
-}
-
-func exportZip(t *testing.T, parts map[string]string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "export.zip")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	zw := zip.NewWriter(f)
-	for name, content := range parts {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }

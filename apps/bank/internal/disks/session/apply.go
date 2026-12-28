@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"slices"
 
@@ -26,26 +27,18 @@ func (s *session) apply(ctx context.Context, b Batch) (BatchResult, error) {
 	for _, a := range b.Answers {
 		s.answers[a.Location] = a.Holds
 	}
-	mark := s.sc.Mark()
-	s.asked, s.listed, s.consumed = s.asked[:0], s.listed[:0], s.consumed[:0]
-	clear(s.partLen)
+	mark, folders, parts := s.sc.Mark(), maps.Clone(s.folders), maps.Clone(s.parts)
+	s.asked = nil
 	for i := range b.Ops {
 		if err := s.op(ctx, &b.Ops[i]); err != nil {
 			return BatchResult{}, err
 		}
 	}
 	if len(s.asked) > 0 {
-		questions := slices.Clone(s.asked)
-		s.rollback()
-		return BatchResult{Counts: s.sc.Counts, Questions: questions}, s.sc.Rewind(ctx, mark, questions)
+		s.folders, s.parts = folders, parts
+		return BatchResult{Counts: s.sc.Counts, Questions: s.asked}, s.sc.Rewind(ctx, mark, s.asked)
 	}
 	clear(s.answers)
-	for _, f := range s.listed {
-		delete(s.folders, f)
-	}
-	for _, f := range s.consumed {
-		delete(s.parts, f)
-	}
 	var res BatchResult
 	if f := b.Finish; f != nil {
 		var failure error
@@ -67,17 +60,6 @@ func (s *session) apply(ctx context.Context, b Batch) (BatchResult, error) {
 	res.Counts = s.sc.Counts
 	s.seq, s.last = b.Seq, res
 	return res, nil
-}
-
-// rollback forgets the parts of folder listings the batch added or used.
-func (s *session) rollback() {
-	for f, n := range s.partLen {
-		if n < 0 {
-			delete(s.parts, f)
-		} else {
-			s.parts[f] = s.parts[f][:n]
-		}
-	}
 }
 
 func (s *session) op(ctx context.Context, op *Op) error {
@@ -114,22 +96,12 @@ func (s *session) op(ctx context.Context, op *Op) error {
 }
 
 func (s *session) listing(ctx context.Context, l *FolderListing) error {
-	if _, ok := s.partLen[l.Folder]; !ok {
-		n, ok := s.parts[l.Folder]
-		s.partLen[l.Folder] = len(n)
-		if !ok {
-			s.partLen[l.Folder] = -1
-		}
-	}
 	if l.More {
 		s.parts[l.Folder] = append(s.parts[l.Folder], l.Entries...)
 		return nil
 	}
-	entries := l.Entries
-	if part, ok := s.parts[l.Folder]; ok {
-		entries = append(slices.Clip(part), entries...)
-		s.consumed = append(s.consumed, l.Folder)
-	}
+	entries := slices.Concat(s.parts[l.Folder], l.Entries)
+	delete(s.parts, l.Folder)
 	var parent *store.Dir
 	if l.Folder != 0 {
 		d, ok := s.folders[l.Folder]
@@ -168,7 +140,7 @@ func (s *session) listing(ctx context.Context, l *FolderListing) error {
 	if parent == nil {
 		return nil
 	}
-	s.listed = append(s.listed, l.Folder)
+	delete(s.folders, l.Folder)
 	if l.GitRemote == nil {
 		return nil
 	}
@@ -212,11 +184,11 @@ type spool struct {
 }
 
 func (s *session) archive(ctx context.Context, a *ArchiveChunk) error {
-	if a.Abort || a.Outcome == nil {
-		if a.Abort {
-			s.dropSpool(a.ContentID)
-			return nil
-		}
+	if a.Abort {
+		s.dropSpool(a.ContentID)
+		return nil
+	}
+	if a.Outcome == nil {
 		return s.spoolMembers(a)
 	}
 	defer s.dropSpool(a.ContentID)
@@ -224,10 +196,7 @@ func (s *session) archive(ctx context.Context, a *ArchiveChunk) error {
 	if err != nil || l == nil {
 		return err
 	}
-	add := func(m ArchiveMember) error {
-		return l.Add(ctx, unpack.Member{Path: m.Path, Name: m.Name, Kind: m.Kind, Size: m.Size, Modified: m.Modified,
-			CRC32: m.CRC32, Encrypted: m.Encrypted})
-	}
+	add := func(m ArchiveMember) error { return l.Add(ctx, unpack.Member(m)) }
 	if err := s.replay(a.ContentID, add); err != nil {
 		l.Abort(ctx)
 		return err
@@ -238,18 +207,14 @@ func (s *session) archive(ctx context.Context, a *ArchiveChunk) error {
 			return err
 		}
 	}
-	o := a.Outcome
-	return l.Finish(ctx, unpack.Result{Format: o.Format, Status: o.Status, Detail: o.Detail, Incomplete: o.Incomplete,
-		CacheableFailure: o.CacheableFailure})
+	return l.Finish(ctx, unpack.Result(*a.Outcome))
 }
 
 func (s *session) spoolMembers(a *ArchiveChunk) error {
 	sp := s.spools[a.ContentID]
 	if sp == nil {
-		if s.spool != "" {
-			if err := os.MkdirAll(s.spool, 0o700); err != nil {
-				return err
-			}
+		if err := os.MkdirAll(s.spool, 0o700); err != nil {
+			return err
 		}
 		f, err := os.CreateTemp(s.spool, "scan-archive-*.jsonl")
 		if err != nil {

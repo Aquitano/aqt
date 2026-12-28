@@ -1,20 +1,12 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import { ArtworkDetailEditor } from "@/components/gallery/artwork-detail-editor";
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
-import { getUser } from "@/functions/get-user";
+import { requireUser } from "@/functions/require-user";
 
 export const Route = createFileRoute("/artworks/$artworkId")({
   component: RouteComponent,
-  beforeLoad: async () => {
-    const session = await getUser();
-    return { session };
-  },
-  loader: async ({ context }) => {
-    if (!context.session) {
-      throw redirect({ to: "/login" });
-    }
-  },
+  beforeLoad: requireUser,
 });
 
 function RouteComponent() {

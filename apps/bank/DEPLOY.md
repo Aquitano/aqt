@@ -269,7 +269,7 @@ bank contact list
 bank fetch <blake3> -o invoice.pdf
 ```
 
-`sync`, `worker`, `token`, `verify`, `reimport` and `import inbox` stay server-side and refuse to run with `BANK_URL` set, rather than acting on the wrong box. `auth` and `serve` are server-side too but do not refuse: running `bank auth gmail` on the laptop and copying `gmail/` over is a documented option (section 3), and `bank serve` is the server.
+Commands that work on the server's own files refuse to run with `BANK_URL` set, rather than acting on the wrong box. `auth` and `serve` do not refuse: running `bank auth gmail` on the laptop and copying `gmail/` over is a documented option (section 3), and `bank serve` is the server.
 
 ### Disks on the PC
 
@@ -381,13 +381,6 @@ describe the old server and have to be reset.
   then mint a token per client with `docker compose run --rm -T bank token new
   <name>` and replace `BANK_TOKEN` on every client: laptop, disk PC, IMAP
   collector and MCP configurations.
-- **IMAP collector state.** The collector skips every UID up to its checkpoints
-  in its own `state_dir`, and binds each account to a digest of its mailbox and
-  Bank URL. Kept as it is, the state either skips all mail collected before or
-  refuses every account. On the collector's machine: check `bank imap --config
-  <config> --status` for pending messages, stop the collector and its scheduled
-  task, move `state_dir` aside (`state` beside the configuration in the
-  example), set the new `BANK_URL` and `BANK_TOKEN`, run `--check` and `--once`,
-  then start it again and delete the old state directory, which can hold
-  decrypted mail. [IMAP.md](IMAP.md#switching-to-a-rebuilt-bank-server) has
-  each step.
+- **IMAP collector state.** The collector's checkpoints would skip all mail
+  collected before, or refuse every account. Follow
+  [IMAP.md](IMAP.md#switching-to-a-rebuilt-bank-server) on its machine.

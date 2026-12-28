@@ -17,37 +17,14 @@ import (
 
 	"github.com/aquitano/aqt/apps/bank/internal/blob"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/session"
-	"github.com/aquitano/aqt/apps/bank/internal/fail"
-	"github.com/aquitano/aqt/apps/bank/internal/find"
 	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
 	"github.com/aquitano/aqt/apps/bank/internal/importer"
-	"github.com/aquitano/aqt/apps/bank/internal/ref"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/tokens"
 )
 
-// reader is the read side of the store, an interface only so the handlers can
-// be exercised without a database.
-type reader interface {
-	ListMailboxes(context.Context, string) ([]store.Mailbox, error)
-	BrowseThreads(context.Context, store.BrowseOpts) ([]store.ThreadGroup, error)
-	find.Lists
-	find.Dated
-	AttachmentLibrary(context.Context, store.AttachmentFilter) ([]store.LibraryFile, error)
-	GetMessageByRef(ctx context.Context, cited ref.Message) (store.Message, []store.Attachment, error)
-	GetThreadPage(ctx context.Context, source, threadID string, o store.ThreadOpts) (store.Thread, error)
-	Stats(ctx context.Context) ([]store.SourceStats, error)
-	ListContacts(ctx context.Context) ([]store.Contact, error)
-	GetContact(ctx context.Context, name string) (store.Contact, error)
-	ContactSourceCounts(ctx context.Context, contactID int64) ([]store.ContactSourceCount, error)
-	ContactMessages(ctx context.Context, name string, o store.ContactMessagesOpts) ([]store.MessageDetail, error)
-	SuggestIdentities(ctx context.Context, limit int) ([]store.IdentitySuggestion, error)
-	Query(ctx context.Context, query string, limit int) (store.QueryResult, error)
-}
-
 type Server struct {
-	db       *store.Store // importers need the concrete store
-	read     reader
+	db       *store.Store
 	blobs    *blob.Store
 	kinds    importer.Registry
 	dataDir  string
@@ -58,7 +35,7 @@ type Server struct {
 // import kinds it serves a route for. Scans that write through the API spool
 // large archive listings below dataDir.
 func New(db *store.Store, blobs *blob.Store, dataDir string, kinds importer.Registry) *Server {
-	return &Server{db: db, read: db, blobs: blobs, kinds: kinds, dataDir: dataDir, sessions: session.New(db, filepath.Join(dataDir, "scans"))}
+	return &Server{db: db, blobs: blobs, kinds: kinds, dataDir: dataDir, sessions: session.New(db, filepath.Join(dataDir, "scans"))}
 }
 
 // Close ends the scans still writing through the API as interrupted.
@@ -141,15 +118,4 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) (err error) {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	return Run(ctx, srv)
-}
-
-func parseDate(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, nil
-	}
-	t, err := time.ParseInLocation("2006-01-02", s, time.Local)
-	if err != nil {
-		return time.Time{}, fail.Invalidf("invalid date %q, want YYYY-MM-DD", s)
-	}
-	return t, nil
 }

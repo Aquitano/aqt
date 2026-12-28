@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type { MessagePart, NormalizedMessage, NormalizedToolExecution } from "@aqt/turnstash-core";
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { Schema } from "effect";
 
-import { messages, type StoredPart } from "./db/schema.ts";
+import { messages, type StoredPart, toolExecutions } from "./db/schema.ts";
 
 type TextPart = Extract<MessagePart, { type: "text" | "thinking" }>;
 
@@ -120,4 +120,24 @@ export const restoreParts = (
       ];
     return [part];
   });
+};
+
+// A result part leaves its output to the tool execution, which belongs to the message that made the call.
+export const executionsOf = (
+  conversationId: string,
+  shown: ReadonlyArray<Pick<typeof messages.$inferSelect, "messageKey" | "parts">>,
+) => {
+  const resultKeys = shown.flatMap((message) =>
+    message.parts.flatMap((part) => (part.type === "tool_result" ? [part.toolKey] : [])),
+  );
+  return and(
+    eq(toolExecutions.conversationId, conversationId),
+    or(
+      inArray(
+        toolExecutions.messageKey,
+        shown.map((message) => message.messageKey),
+      ),
+      inArray(toolExecutions.toolKey, [...new Set(resultKeys)]),
+    ),
+  );
 };

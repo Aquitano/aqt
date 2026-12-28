@@ -1,15 +1,12 @@
 import { env } from "@aqt/gallery-env/web";
 import { useEffect } from "react";
 
-import { useMuseumStore } from "./store";
+import { type MuseumState, useMuseumStore } from "./store";
 
-export type StatEntityKind = "exhibition";
-export type StatMetric = "page_view" | "session_entered" | "inspect_open" | "tour_completed";
-
-export type VisitEvent = {
-  entityKind: StatEntityKind;
+type VisitEvent = {
+  entityKind: "exhibition";
   entityId: string;
-  metric: StatMetric;
+  metric: "page_view" | "session_entered" | "inspect_open" | "tour_completed";
   artworkId?: string;
 };
 
@@ -20,75 +17,55 @@ const FLUSH_THRESHOLD = 12;
 
 let queue: VisitEvent[] = [];
 
-function send(events: VisitEvent[]) {
-  if (events.length === 0) return;
+function flush() {
+  if (queue.length === 0) return;
   // text/plain keeps the beacon a CORS-simple request (no preflight, which
   // sendBeacon cannot perform); the server parses the body as JSON regardless.
-  const blob = new Blob([JSON.stringify({ events })], { type: "text/plain" });
-  navigator.sendBeacon?.(ENDPOINT, blob);
-}
-
-export function flushVisitEvents() {
-  const batch = queue;
+  const blob = new Blob([JSON.stringify({ events: queue })], { type: "text/plain" });
   queue = [];
-  send(batch);
+  navigator.sendBeacon(ENDPOINT, blob);
 }
 
-export function trackVisitEvent(event: VisitEvent) {
-  queue.push(event);
-  if (queue.length >= FLUSH_THRESHOLD) flushVisitEvents();
-}
-
-/** Emit anonymous, aggregate-only visit events for a public walkthrough:
- * a page view on mount, the first session enter, each artwork inspect, and the
- * tour reaching its final work. Does nothing unless `enabled` — the public
- * route disables it for draft previews and for the owner's own visits, so a
- * curator refreshing their gallery doesn't inflate its numbers. Events are
- * batched and flushed on tab-hide / unmount via {@link flushVisitEvents}. */
-export function useVisitAnalytics(
-  entityKind: StatEntityKind,
-  entityId: string | null,
-  enabled: boolean,
-) {
+/** Emit anonymous, aggregate-only visit events for a public walkthrough: a page
+ * view on mount, the first session enter, each artwork inspect, and the tour
+ * reaching its final work. Pass null for a visit that shouldn't count, such as
+ * the owner's own. */
+export function useVisitAnalytics(entityId: string | null) {
   useEffect(() => {
-    if (!enabled || !entityId) return;
+    if (!entityId) return;
 
-    const track = (metric: StatMetric, artworkId?: string) =>
-      trackVisitEvent({ entityKind, entityId, metric, artworkId });
+    const track = (metric: VisitEvent["metric"], artworkId?: string) => {
+      queue.push({ entityKind: "exhibition", entityId, metric, artworkId });
+      if (queue.length >= FLUSH_THRESHOLD) flush();
+    };
 
     track("page_view");
 
     // The tour exposes no explicit "finished" signal, so completion is counted
-    // once the guided camera reaches the final work in a given tour run.
+    // when the guided camera reaches the final work.
     let tourCompleted = false;
+    const atTourEnd = ({ tour }: MuseumState) =>
+      tour.active && tour.total > 0 && tour.index >= tour.total - 1;
     const unsubscribe = useMuseumStore.subscribe((state, prev) => {
       if (state.entered && !prev.entered) track("session_entered");
       if (state.inspectId && state.inspectId !== prev.inspectId) {
         track("inspect_open", state.inspectId);
       }
-      if (state.tourActive && !prev.tourActive) tourCompleted = false;
-      if (
-        state.tourActive &&
-        state.tourTotal > 0 &&
-        state.tourIndex >= state.tourTotal - 1 &&
-        !tourCompleted
-      ) {
-        tourCompleted = true;
-        track("tour_completed");
-      }
+      if (!tourCompleted && atTourEnd(state)) track("tour_completed");
+      tourCompleted = state.tour.active && (tourCompleted || atTourEnd(state));
     });
 
     const flushOnHide = () => {
-      if (document.visibilityState === "hidden") flushVisitEvents();
+      if (document.visibilityState === "hidden") flush();
     };
     document.addEventListener("visibilitychange", flushOnHide);
-    window.addEventListener("pagehide", flushVisitEvents);
+    window.addEventListener("pagehide", flush);
 
     return () => {
       unsubscribe();
       document.removeEventListener("visibilitychange", flushOnHide);
-      window.removeEventListener("pagehide", flushVisitEvents);
-      flushVisitEvents();
+      window.removeEventListener("pagehide", flush);
+      flush();
     };
-  }, [entityKind, entityId, enabled]);
+  }, [entityId]);
 }

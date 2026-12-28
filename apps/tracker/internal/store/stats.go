@@ -36,17 +36,17 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	if err := groupCounts(ctx, s.db, `select status, count(*) from derivations group by status`, st.Derivations); err != nil {
+	if err := groupCounts(ctx, s.db, st.Derivations, `select status, count(*) from derivations group by status`); err != nil {
 		return Stats{}, err
 	}
-	if err := groupCounts(ctx, s.db, `select extractor, count(*) from records group by extractor`, st.Records); err != nil {
+	if err := groupCounts(ctx, s.db, st.Records, `select extractor, count(*) from records group by extractor`); err != nil {
 		return Stats{}, err
 	}
 	return st, nil
 }
 
-func groupCounts(ctx context.Context, db *bun.DB, query string, into map[string]int64) error {
-	rows, err := db.QueryContext(ctx, query)
+func groupCounts(ctx context.Context, db *bun.DB, into map[string]int64, query string, args ...any) error {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -62,23 +62,10 @@ func groupCounts(ctx context.Context, db *bun.DB, query string, into map[string]
 	return rows.Err()
 }
 
-var Tables = []string{"urls", "page_views", "activity_spans", "raw_html_blobs", "captures", "derivations", "records"}
+var tables = []string{"urls", "page_views", "activity_spans", "raw_html_blobs", "captures", "derivations", "records"}
 
 func (s *Store) TableBytes(ctx context.Context) (map[string]int64, error) {
 	sizes := map[string]int64{}
-	rows, err := s.db.QueryContext(ctx, `select t, pg_total_relation_size(t::regclass) from unnest(?::text[]) as t`,
-		pgdialect.Array(Tables))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		var n int64
-		if err := rows.Scan(&name, &n); err != nil {
-			return nil, err
-		}
-		sizes[name] = n
-	}
-	return sizes, rows.Err()
+	err := groupCounts(ctx, s.db, sizes, `select t, pg_total_relation_size(t::regclass) from unnest(?::text[]) as t`, pgdialect.Array(tables))
+	return sizes, err
 }

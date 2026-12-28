@@ -8,22 +8,6 @@ import {
 } from "@aqt/turnstash-api";
 import { Badge } from "@aqt/ui/components/badge";
 import { Button, buttonVariants } from "@aqt/ui/components/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@aqt/ui/components/empty";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { ToggleGroup, ToggleGroupItem } from "@aqt/ui/components/toggle-group";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
@@ -31,16 +15,16 @@ import { cn } from "cn";
 import { ChevronLeftIcon, ChevronRightIcon, GaugeIcon, XIcon } from "lucide-react";
 import { type ReactNode } from "react";
 
-import { isUnauthorized } from "../api";
 import { Async } from "../components/Async";
-import { DataTable, Td, Th } from "../components/DataTable";
+import { DataTable } from "../components/DataTable";
 import { DrainRange } from "../components/DrainRange";
-import { DrainChart, type LimitSelection, RemainingChart } from "../components/LimitChart";
+import { EmptyState, SyncHint } from "../components/EmptyState";
+import { DrainChart, RemainingChart } from "../components/LimitChart";
+import { OptionSelect } from "../components/OptionSelect";
 import { Page, PageHead } from "../components/Page";
 import { ProviderIcon } from "../components/ProviderIcon";
 import { Section, sectionTitle, surface } from "../components/Section";
 import { quietControl, Segmented } from "../components/Segmented";
-import { useCollapse } from "../components/Tables";
 import { UseFirstLine } from "../components/UseFirstLine";
 import { useFilters } from "../filters";
 import { dayTime, int, moneyList, relativeTime, usd, weekdayTime } from "../format";
@@ -66,6 +50,8 @@ import {
 } from "../limits-model";
 import { limitDrainQuery, limitsQuery } from "../queries";
 import type { LimitsSearch } from "../search-state";
+
+const noSelection = { selectionProvider: undefined, from: undefined, to: undefined };
 
 type LimitView = "remaining" | "drain";
 
@@ -130,13 +116,35 @@ const ControlGroup = ({
   </div>
 );
 
+const spendLink =
+  "min-w-0 truncate underline-offset-2 outline-none hover:underline focus-visible:underline";
+
+const SpendList = <A extends { readonly costUsd: number }>({
+  rows,
+  rowKey,
+  link,
+}: {
+  readonly rows: ReadonlyArray<A>;
+  readonly rowKey: (row: A) => string;
+  readonly link: (row: A) => ReactNode;
+}) => (
+  <ul className="flex min-w-0 flex-col gap-1">
+    {rows.map((row) => (
+      <li key={rowKey(row)} className="flex items-baseline justify-between gap-3">
+        {link(row)}
+        <span className="shrink-0 text-muted-foreground">{usd(row.costUsd)}</span>
+      </li>
+    ))}
+  </ul>
+);
+
 const DrainDetails = ({
   provider,
   selection,
   onClear,
 }: {
   readonly provider: ProviderId;
-  readonly selection: LimitSelection;
+  readonly selection: LimitSpan;
   readonly onClear: () => void;
 }) => {
   const drain = useQuery(
@@ -151,7 +159,7 @@ const DrainDetails = ({
       <div className="mb-2 flex items-center justify-between gap-3">
         <p className="font-medium" aria-live="polite" aria-atomic="true">
           {dayTime(selection.fromMs)} to {dayTime(selection.toMs)}
-          {drain.data !== undefined && !(drain.isError && isUnauthorized(drain.error)) && (
+          {drain.data !== undefined && (
             <span className="ml-2 font-normal text-muted-foreground">
               {usd(drain.data.costUsd)} at API rates, {int(drain.data.requests)}{" "}
               {drain.data.requests === 1 ? "request" : "requests"}
@@ -171,38 +179,29 @@ const DrainDetails = ({
             </p>
           ) : (
             <div className="grid gap-x-8 gap-y-3 lg:grid-cols-[3fr_2fr]">
-              <ul className="flex min-w-0 flex-col gap-1">
-                {data.conversations.map((row) => (
-                  <li key={row.id} className="flex items-baseline justify-between gap-3">
-                    <Link
-                      to="/conversations/$id"
-                      params={{ id: row.id }}
-                      className="min-w-0 truncate underline-offset-2 outline-none hover:underline focus-visible:underline"
-                    >
-                      {row.title ?? row.projectKey ?? "Untitled conversation"}
-                    </Link>
-                    <span className="shrink-0 text-muted-foreground">{usd(row.costUsd)}</span>
-                  </li>
-                ))}
-              </ul>
-              <ul className="flex min-w-0 flex-col gap-1">
-                {data.projects.slice(0, 8).map((row) => (
-                  <li
-                    key={row.projectKey}
-                    className="flex items-baseline justify-between gap-3"
+              <SpendList
+                rows={data.conversations}
+                rowKey={(row) => row.id}
+                link={(row) => (
+                  <Link to="/conversations/$id" params={{ id: row.id }} className={spendLink}>
+                    {row.title ?? row.projectKey ?? "Untitled conversation"}
+                  </Link>
+                )}
+              />
+              <SpendList
+                rows={data.projects.slice(0, 8)}
+                rowKey={(row) => row.projectKey}
+                link={(row) => (
+                  <Link
+                    to="/projects/$key"
+                    params={{ key: row.projectKey }}
+                    className={spendLink}
                     title={row.projectPath ?? undefined}
                   >
-                    <Link
-                      to="/projects/$key"
-                      params={{ key: row.projectKey }}
-                      className="min-w-0 truncate underline-offset-2 outline-none hover:underline focus-visible:underline"
-                    >
-                      {row.projectKey}
-                    </Link>
-                    <span className="shrink-0 text-muted-foreground">{usd(row.costUsd)}</span>
-                  </li>
-                ))}
-              </ul>
+                    {row.projectKey}
+                  </Link>
+                )}
+              />
             </div>
           )
         }
@@ -239,9 +238,7 @@ const LimitCard = ({
       search: {
         ...state,
         windows: { ...state.windows, [limits.provider]: window },
-        ...(state.selectionProvider === limits.provider
-          ? { selectionProvider: undefined, from: undefined, to: undefined }
-          : {}),
+        ...(state.selectionProvider === limits.provider ? noSelection : {}),
       },
       resetScroll: false,
     });
@@ -281,7 +278,7 @@ const LimitCard = ({
     span,
     nowMs,
   );
-  const setSelection = (range: LimitSelection | null) => {
+  const setSelection = (range: LimitSpan | null) => {
     const selected = drainSelectionOf(range, span, nowMs);
     void navigate({
       to: "/limits",
@@ -593,7 +590,6 @@ const WindowLedger = ({
         .map((window) => ({ provider: limits.provider, window })),
     )
     .toSorted((a, b) => Date.parse(b.window.endedAt) - Date.parse(a.window.endedAt));
-  const collapse = useCollapse(rows);
   if (rows.length === 0) return null;
   const expired = new Map<string, number>();
   for (const { window } of rows)
@@ -609,59 +605,60 @@ const WindowLedger = ({
           : "quota left when each window closed"
       }
     >
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <Th>Window</Th>
-            <Th numeric>Used</Th>
-            <Th numeric>Left</Th>
-            <Th numeric secondary>
-              API value
-            </Th>
-            <Th numeric secondary>
-              API cost per 1%
-            </Th>
-            <Th numeric secondary>
-              Plan cost expired
-            </Th>
-            <Th numeric>Ended</Th>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {collapse.shown.map(({ provider, window }) => (
-            <TableRow key={`${provider}:${window.windowMinutes}:${window.resetsAt}`}>
-              <Td className="whitespace-nowrap">
-                <span className="inline-flex items-center gap-2">
-                  <ProviderIcon provider={provider} className="size-3.5" />
-                  <span className="sr-only">{providerLabels[provider]} </span>
-                  <span>
-                    {windowLabel(window.windowMinutes)}
-                    <span className="block text-xs text-muted-foreground">
-                      {dayTime(Date.parse(window.startsAt))} to{" "}
-                      {dayTime(Date.parse(window.endedAt))}
-                    </span>
+      <DataTable
+        rows={rows}
+        rowKey={({ provider, window }) => `${provider}:${window.windowMinutes}:${window.resetsAt}`}
+        collapsible
+        columns={[
+          {
+            header: "Window",
+            className: "whitespace-nowrap",
+            render: ({ provider, window }) => (
+              <span className="inline-flex items-center gap-2">
+                <ProviderIcon provider={provider} className="size-3.5" />
+                <span className="sr-only">{providerLabels[provider]} </span>
+                <span>
+                  {windowLabel(window.windowMinutes)}
+                  <span className="block text-xs text-muted-foreground">
+                    {dayTime(Date.parse(window.startsAt))} to {dayTime(Date.parse(window.endedAt))}
                   </span>
                 </span>
-              </Td>
-              <Td numeric>{percent(window.usedPercent)}</Td>
-              <Td numeric>{percent(100 - window.usedPercent)}</Td>
-              <Td numeric secondary>
-                {window.requests === 0 ? "" : usd(window.costUsd)}
-              </Td>
-              <Td numeric secondary>
-                {window.costPerPercentUsd === null ? "" : usd(window.costPerPercentUsd)}
-              </Td>
-              <Td numeric secondary>
-                {window.expiredValue.length > 0 ? moneyList(window.expiredValue) : ""}
-              </Td>
-              <Td numeric className="text-muted-foreground">
-                {endedText(window)}
-              </Td>
-            </TableRow>
-          ))}
-        </TableBody>
-      </DataTable>
-      {collapse.toggle}
+              </span>
+            ),
+          },
+          { header: "Used", value: ({ window }) => window.usedPercent, format: percent },
+          {
+            header: "Left",
+            value: ({ window }) => 100 - window.usedPercent,
+            format: percent,
+          },
+          {
+            header: "API value",
+            value: ({ window }) => (window.requests === 0 ? null : window.costUsd),
+            format: usd,
+            secondary: true,
+          },
+          {
+            header: "API cost per 1%",
+            value: ({ window }) => window.costPerPercentUsd,
+            format: usd,
+            secondary: true,
+          },
+          {
+            header: "Plan cost expired",
+            numeric: true,
+            secondary: true,
+            render: ({ window }) =>
+              window.expiredValue.length > 0 ? moneyList(window.expiredValue) : "",
+          },
+          {
+            header: "Ended",
+            numeric: true,
+            className: "text-muted-foreground",
+            render: ({ window }) => endedText(window),
+          },
+        ]}
+      />
     </Section>
   );
 };
@@ -710,6 +707,29 @@ const ProviderTabs = ({
   </ToggleGroup>
 );
 
+const WeekLink = ({
+  week,
+  className,
+  ...props
+}: {
+  readonly week: number | undefined;
+  readonly disabled: boolean;
+  readonly className: string;
+  readonly "aria-label"?: string;
+  readonly children: ReactNode;
+}) => {
+  const state = useSearch({ from: "/limits" });
+  return (
+    <Link
+      to="/limits"
+      search={{ ...state, week, ...noSelection }}
+      resetScroll={false}
+      className={cn(className, "aria-disabled:pointer-events-none aria-disabled:opacity-50")}
+      {...props}
+    />
+  );
+};
+
 export const LimitsPage = () => {
   const state = useSearch({ from: "/limits" });
   const navigate = useNavigate({ from: "/limits" });
@@ -725,20 +745,11 @@ export const LimitsPage = () => {
       to: "/limits",
       search: {
         ...state,
-        ...("provider" in patch
-          ? { selectionProvider: undefined, from: undefined, to: undefined }
-          : {}),
+        ...("provider" in patch ? noSelection : {}),
         ...patch,
       },
       resetScroll: false,
     });
-  const historySearch = (week: number | undefined): LimitsSearch => ({
-    ...state,
-    week,
-    selectionProvider: undefined,
-    from: undefined,
-    to: undefined,
-  });
   const page = spanFor(10_080, weekOffset, anchorMs);
   const report = useQuery({
     ...limitsQuery({
@@ -769,45 +780,29 @@ export const LimitsPage = () => {
             <span className="mr-1.5 text-[13px] whitespace-nowrap text-muted-foreground">
               {dayLabel(page.fromMs)} to {dayLabel(page.toMs)}
             </span>
-            <Link
-              to="/limits"
-              search={historySearch(weekOffset - 1)}
-              resetScroll={false}
+            <WeekLink
+              week={weekOffset - 1}
               disabled={weekOffset <= -5200}
               aria-label="Previous week"
-              className={cn(
-                buttonVariants({ size: "icon-sm", variant: "ghost" }),
-                "aria-disabled:pointer-events-none aria-disabled:opacity-50",
-              )}
+              className={buttonVariants({ size: "icon-sm", variant: "ghost" })}
             >
               <ChevronLeftIcon />
-            </Link>
-            <Link
-              to="/limits"
-              search={historySearch(undefined)}
-              resetScroll={false}
+            </WeekLink>
+            <WeekLink
+              week={undefined}
               disabled={weekOffset === 0}
-              className={cn(
-                buttonVariants({ size: "sm", variant: "ghost" }),
-                quietControl,
-                "aria-disabled:pointer-events-none aria-disabled:opacity-50",
-              )}
+              className={cn(buttonVariants({ size: "sm", variant: "ghost" }), quietControl)}
             >
               Today
-            </Link>
-            <Link
-              to="/limits"
-              search={historySearch(weekOffset + 1)}
-              resetScroll={false}
+            </WeekLink>
+            <WeekLink
+              week={weekOffset + 1}
               disabled={weekOffset >= 0}
               aria-label="Next week"
-              className={cn(
-                buttonVariants({ size: "icon-sm", variant: "ghost" }),
-                "aria-disabled:pointer-events-none aria-disabled:opacity-50",
-              )}
+              className={buttonVariants({ size: "icon-sm", variant: "ghost" })}
             >
               <ChevronRightIcon />
-            </Link>
+            </WeekLink>
           </div>
         }
       />
@@ -815,23 +810,13 @@ export const LimitsPage = () => {
         {(data) => {
           if (data.providers.length === 0)
             return (
-              <Empty className="border border-dashed">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <GaugeIcon />
-                  </EmptyMedia>
-                  <EmptyTitle>No plan limits recorded yet</EmptyTitle>
-                  <EmptyDescription>
-                    Codex reports its limits in every transcript. Claude Code's are read from its
-                    local cache. A sync brings in both.
-                  </EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent>
-                  <code className="rounded-md bg-muted px-2 py-1 font-mono text-xs">
-                    turnstash sync
-                  </code>
-                </EmptyContent>
-              </Empty>
+              <EmptyState
+                Icon={GaugeIcon}
+                title="No plan limits recorded yet"
+                description="Codex reports its limits in every transcript. Claude Code's are read from its local cache. A sync brings in both."
+              >
+                <SyncHint />
+              </EmptyState>
             );
           const nowMs = Date.parse(data.generatedAt);
           const shown = data.providers.filter(
@@ -866,28 +851,13 @@ export const LimitsPage = () => {
                   />
                 </ControlGroup>
                 <ControlGroup label="Projection assumes">
-                  <Select
-                    items={futureOptions}
+                  <OptionSelect
+                    aria-label="Future usage"
+                    className={cn("w-36", quietControl)}
+                    options={futureOptions}
                     value={future}
-                    onValueChange={(next) => {
-                      if (next !== null) update({ future: next });
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Future usage"
-                      className={cn("w-36", quietControl)}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {futureOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onChange={(next) => update({ future: next })}
+                  />
                 </ControlGroup>
               </div>
               <UseFirstLine

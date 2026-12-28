@@ -1,4 +1,4 @@
-import { artworkTypes } from "../api/routers/gallery-helpers";
+import { artworkTypes } from "@aqt/gallery-db/schema/gallery";
 
 export const SERVER_INSTRUCTIONS = `This server lets you build a user's art exhibition end to end.
 

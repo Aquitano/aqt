@@ -3,12 +3,9 @@
 package hackernews
 
 import (
-	"bytes"
-	"context"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
@@ -16,8 +13,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "hackernews"
 
 type Data struct {
 	ID        int       `json:"id"`
@@ -38,20 +33,14 @@ type Comment struct {
 	Depth     int    `json:"depth"`
 }
 
-type Extractor struct{}
-
-func init() { extractor.Register(Extractor{}) }
-
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   1,
-		Hosts:     []string{"news.ycombinator.com"},
-		PathRegex: `^/item$`,
-		QueryKeys: []string{"id"},
-		Recapture: extractor.RecaptureAfterChange,
-	}
-}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "hackernews",
+	Version:   1,
+	Hosts:     []string{"news.ycombinator.com"},
+	PathRegex: `^/item$`,
+	QueryKeys: []string{"id"},
+	Recapture: extractor.RecaptureAfterChange,
+}}
 
 var (
 	story      = cascadia.MustCompile("table.fatitem")
@@ -66,14 +55,10 @@ var (
 	commText   = cascadia.MustCompile(".commtext")
 )
 
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	id, err := strconv.Atoi(pageURL.Query().Get("id"))
 	if err != nil {
 		return extractor.Record{}, extractor.ErrNoMatch
-	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
 	}
 	fatitem := story.MatchFirst(doc)
 	if fatitem == nil {
@@ -134,14 +119,12 @@ func comments(doc *html.Node) []Comment {
 		if body == nil {
 			continue
 		}
-		id, _ := strconv.Atoi(dom.Attr(row, "id"))
-		depth, _ := strconv.Atoi(dom.Attr(indent.MatchFirst(row), "indent"))
 		out = append(out, Comment{
-			ID:        id,
+			ID:        dom.Int(dom.Attr(row, "id")),
 			Author:    dom.Text(user.MatchFirst(row)),
 			Body:      dom.Text(body),
 			CreatedAt: createdAt(age.MatchFirst(row)),
-			Depth:     depth,
+			Depth:     dom.Int(dom.Attr(indent.MatchFirst(row), "indent")),
 		})
 	}
 	return out
@@ -151,15 +134,10 @@ func comments(doc *html.Node) []Comment {
 // may carry the Unix time after it.
 func createdAt(n *html.Node) string {
 	stamp, _, _ := strings.Cut(dom.Attr(n, "title"), " ")
-	t, err := time.Parse("2006-01-02T15:04:05", stamp)
-	if err != nil {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
+	return dom.UTC("2006-01-02T15:04:05", stamp)
 }
 
 func points(n *html.Node) int {
 	count, _, _ := strings.Cut(dom.Text(n), " ")
-	p, _ := strconv.Atoi(count)
-	return p
+	return dom.Int(count)
 }

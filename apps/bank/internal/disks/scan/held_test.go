@@ -31,7 +31,7 @@ func TestTrustedHashKeepsTimestampFastPath(t *testing.T) {
 	cancel()
 	if f, err := r.hold(ctx, path, stamp); !errors.Is(err, context.Canceled) {
 		if f != nil {
-			r.release(f)
+			f.Close()
 		}
 		t.Fatalf("legacy digest skipped verification: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestTrustedHashKeepsTimestampFastPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trusted digest reread the file: %v", err)
 	}
-	r.release(f)
+	f.Close()
 }
 
 func TestArchiveReopensReuseVerificationAndIndependentOffsets(t *testing.T) {

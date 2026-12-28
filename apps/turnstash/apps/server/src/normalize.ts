@@ -16,7 +16,8 @@ import {
   textOfParts,
 } from "@aqt/turnstash-core";
 import { resolveModel } from "@aqt/turnstash-pricing";
-import { and, asc, eq, lte, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, lte, ne, or, type SQL, sql } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { Array as Arr, Cause, Effect, Exit, Metric, Predicate, type Schema } from "effect";
 
 import { lockConversations } from "./conversation-locks.ts";
@@ -38,7 +39,7 @@ import {
   tombstones,
   valuations,
 } from "./db/schema.ts";
-import { differsFromExcluded, excluded, textValues, uuidValues } from "./db/sql.ts";
+import { columnsExcept, differsFromExcluded, excluded, textValues, uuidValues } from "./db/sql.ts";
 import { unknownProject } from "./filters.ts";
 import { relinkConversations } from "./git.ts";
 import { storedPartsOf } from "./message-parts.ts";
@@ -63,56 +64,17 @@ export const projectKeyOf = (projectPath: string): string =>
   homeRelative(projectPath).toLowerCase().replace(/[/-]+/g, "-").replace(/^-|-$/g, "") ||
   unknownProject;
 
-const messageColumns = [
-  "seq",
+const messageColumns = columnsExcept(messages, ["id", "conversationId", "messageKey"]);
+const toolColumns = columnsExcept(toolExecutions, ["id", "conversationId", "toolKey"]);
+// A shifted turn index is written apart from the request, see replaceTurns.
+const requestColumns = columnsExcept(modelRequests, [
+  "id",
+  "conversationId",
+  "provider",
+  "requestKey",
   "turnIndex",
-  "role",
-  "parentMessageKey",
-  "createdAt",
-  "parts",
-  "text",
-] as const;
-const toolColumns = [
-  "messageKey",
-  "name",
-  "input",
-  "output",
-  "status",
-  "startedAt",
-  "endedAt",
-] as const;
-const requestColumns = [
-  "messageKey",
-  "modelRaw",
-  "modelId",
-  "route",
-  "routeHint",
-  "requestedAt",
-  "inputTokens",
-  "cacheReadTokens",
-  "cacheWriteTokens",
-  "cacheWrite1hTokens",
-  "outputTokens",
-  "reasoningTokens",
-  "usageBasis",
-  "speed",
-  "sourceRecordKey",
-] as const;
-const turnColumns = [
-  "firstSeq",
-  "startedAt",
-  "userExcerpt",
-  "category",
-  "skill",
-  "primaryModelId",
-  "tools",
-  "skills",
-  "mcpServers",
-  "commands",
-  "edits",
-  "retries",
-  "analysisVersion",
-] as const;
+]);
+const turnColumns = columnsExcept(conversationTurns, ["conversationId", "turnIndex"]);
 
 const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   provider: ProviderId,
@@ -239,6 +201,20 @@ const searchTextOf = (normalized: NormalizedConversation) => {
       .join("\n");
 };
 
+const deleteUnlisted = (
+  table: typeof messages | typeof toolExecutions | typeof modelRequests,
+  key: AnyPgColumn,
+  conversationId: string,
+  keys: ReadonlyArray<string>,
+) =>
+  Effect.flatMap(Db, (db) =>
+    db
+      .delete(table)
+      .where(
+        and(eq(table.conversationId, conversationId), sql`${key} NOT IN (${textValues(keys)})`),
+      ),
+  );
+
 const replaceMessages = Effect.fn("Normalize.replaceMessages")(function* (
   conversationId: string,
   normalized: NormalizedConversation,
@@ -253,18 +229,11 @@ const replaceMessages = Effect.fn("Normalize.replaceMessages")(function* (
     .where(
       and(
         eq(bookmarks.conversationId, conversationId),
-        or(eq(bookmarks.kind, "message"), eq(bookmarks.kind, "turn")),
-        keys.length === 0 ? undefined : sql`${bookmarks.messageKey} NOT IN (${textValues(keys)})`,
+        ne(bookmarks.kind, "conversation"),
+        sql`${bookmarks.messageKey} NOT IN (${textValues(keys)})`,
       ),
     );
-  yield* db
-    .delete(messages)
-    .where(
-      and(
-        eq(messages.conversationId, conversationId),
-        keys.length === 0 ? undefined : sql`${messages.messageKey} NOT IN (${textValues(keys)})`,
-      ),
-    );
+  yield* deleteUnlisted(messages, messages.messageKey, conversationId, keys);
   for (const batch of Arr.chunksOf(normalized.messages, 200)) {
     yield* db
       .insert(messages)
@@ -297,15 +266,12 @@ const replaceToolExecutions = Effect.fn("Normalize.replaceToolExecutions")(funct
   normalized: NormalizedConversation,
 ) {
   const db = yield* Db;
-  const keys = normalized.toolExecutions.map((tool) => tool.toolKey);
-  yield* db
-    .delete(toolExecutions)
-    .where(
-      and(
-        eq(toolExecutions.conversationId, conversationId),
-        keys.length === 0 ? undefined : sql`${toolExecutions.toolKey} NOT IN (${textValues(keys)})`,
-      ),
-    );
+  yield* deleteUnlisted(
+    toolExecutions,
+    toolExecutions.toolKey,
+    conversationId,
+    normalized.toolExecutions.map((tool) => tool.toolKey),
+  );
   for (const batch of Arr.chunksOf(normalized.toolExecutions, 200)) {
     yield* db
       .insert(toolExecutions)
@@ -339,46 +305,32 @@ const replaceRequests = Effect.fn("Normalize.replaceRequests")(function* (
 ) {
   const db = yield* Db;
   const catalog = yield* activeCatalog();
-  const keys = normalized.requests.map((request) => request.requestKey);
-  yield* db
-    .delete(modelRequests)
-    .where(
-      and(
-        eq(modelRequests.conversationId, conversationId),
-        keys.length === 0
-          ? undefined
-          : sql`${modelRequests.requestKey} NOT IN (${textValues(keys)})`,
-      ),
-    );
+  yield* deleteUnlisted(
+    modelRequests,
+    modelRequests.requestKey,
+    conversationId,
+    normalized.requests.map((request) => request.requestKey),
+  );
   const changedIds: Array<string> = [];
   for (const batch of Arr.chunksOf(normalized.requests, 200)) {
     const rows = yield* db
       .insert(modelRequests)
       .values(
-        batch.map((request) => {
-          const resolved = resolveModel(catalog, request.modelRaw, request.routeHint);
-          return {
-            conversationId,
-            provider,
-            messageKey: request.messageKey ?? null,
-            requestKey: request.requestKey,
-            modelRaw: request.modelRaw,
-            modelId: resolved.modelId,
-            route: resolved.route?.id ?? null,
-            routeHint: request.routeHint ?? null,
-            requestedAt: new Date(request.requestedAt),
-            inputTokens: request.usage.inputTokens,
-            cacheReadTokens: request.usage.cacheReadTokens,
-            cacheWriteTokens: request.usage.cacheWriteTokens,
-            cacheWrite1hTokens: request.usage.cacheWrite1hTokens,
-            outputTokens: request.usage.outputTokens,
-            reasoningTokens: request.usage.reasoningTokens,
-            usageBasis: request.usageBasis,
-            speed: request.speed ?? null,
-            sourceRecordKey: request.sourceRecordKey ?? null,
-            turnIndex: analysis.turnOfRequest.get(request.requestKey) ?? null,
-          };
-        }),
+        batch.map((request) => ({
+          conversationId,
+          provider,
+          messageKey: request.messageKey ?? null,
+          requestKey: request.requestKey,
+          modelRaw: request.modelRaw,
+          ...resolveModel(catalog, request.modelRaw, request.routeHint),
+          routeHint: request.routeHint ?? null,
+          requestedAt: new Date(request.requestedAt),
+          ...request.usage,
+          usageBasis: request.usageBasis,
+          speed: request.speed ?? null,
+          sourceRecordKey: request.sourceRecordKey ?? null,
+          turnIndex: analysis.turnOfRequest.get(request.requestKey) ?? null,
+        })),
       )
       .onConflictDoUpdate({
         target: [modelRequests.conversationId, modelRequests.requestKey],
@@ -424,28 +376,18 @@ const replaceTurns = Effect.fn("Normalize.replaceTurns")(function* (
     yield* db
       .insert(conversationTurns)
       .values(
-        batch.map((turn) => {
-          const first = turn.requestKeys
-            .map((key) => requestByKey.get(key))
-            .find((request) => request !== undefined);
+        batch.map(({ index, requestKeys, ...turn }) => {
+          const first = requestByKey.get(requestKeys[0] ?? "");
           return {
+            ...turn,
             conversationId,
-            turnIndex: turn.index,
-            firstSeq: turn.firstSeq,
+            turnIndex: index,
             startedAt: new Date(turn.startedAt),
             userExcerpt: scrubText(turn.userExcerpt),
-            category: turn.category,
-            skill: turn.skill,
             primaryModelId:
               first === undefined
                 ? null
                 : resolveModel(catalog, first.modelRaw, first.routeHint).modelId,
-            tools: [...turn.tools],
-            skills: [...turn.skills],
-            mcpServers: [...turn.mcpServers],
-            commands: [...turn.commands],
-            edits: turn.edits,
-            retries: turn.retries,
             analysisVersion,
           };
         }),
@@ -627,37 +569,32 @@ export const normalizeDirty = Effect.fn("Normalize.dirty")(function* (limit: num
     const outcome = yield* normalizeConversation(item.provider, item.conversationKey).pipe(
       Effect.exit,
     );
-    const identity = and(
+    const mark = and(
       eq(dirtyConversations.provider, item.provider),
       eq(dirtyConversations.conversationKey, item.conversationKey),
+      sql`${dirtyConversations.markedAt} = ${item.markedAt}::timestamptz`,
     );
     if (Exit.isFailure(outcome)) {
       if (Cause.hasInterrupts(outcome.cause)) return yield* Effect.failCause(outcome.cause);
       const attempts = item.attempts + 1;
       const delayMinutes = retryDelayMinutes(attempts);
-      yield* Metric.update(
-        Metric.withAttributes(normalizeFailures, {
-          provider: item.provider,
-          error: errorName(outcome.cause),
-        }),
-        1,
-      );
+      const failure = { provider: item.provider, error: errorName(outcome.cause) };
+      yield* Metric.update(Metric.withAttributes(normalizeFailures, failure), 1);
       yield* Effect.logWarning("normalize failed, retrying later", {
-        provider: item.provider,
+        ...failure,
         conversationKey: item.conversationKey,
         attempts,
         delayMinutes,
-        error: errorName(outcome.cause),
         ...failureSummary(outcome.cause),
       });
       yield* db
         .update(dirtyConversations)
         .set({ markedAt: sql`now() + make_interval(mins => ${delayMinutes})`, attempts })
-        .where(and(identity, sql`${dirtyConversations.markedAt} = ${item.markedAt}::timestamptz`));
+        .where(mark);
       continue;
     }
     if (outcome.value !== null) normalizedIds.push(outcome.value);
-    done.push(and(identity, sql`${dirtyConversations.markedAt} = ${item.markedAt}::timestamptz`));
+    done.push(mark);
   }
   // Links are rebuilt before the marks go, so a crash in between re-normalizes instead of leaving stale links.
   yield* relinkConversations(normalizedIds);

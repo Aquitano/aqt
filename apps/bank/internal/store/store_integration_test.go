@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/search"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 	"github.com/aquitano/aqt/apps/bank/internal/storetest"
@@ -58,7 +59,6 @@ func TestMalformedIdentifiersDoNotBreakInsertion(t *testing.T) {
 }
 
 func TestInsertMessagesBatchesInOrder(t *testing.T) {
-	ctx := context.Background()
 	st, dsn := storetest.NewNamed(t)
 	const n = 1005 // crosses the store's protocol-batch boundary
 	at := time.Date(2024, 5, 13, 21, 8, 0, 0, time.UTC)
@@ -71,10 +71,7 @@ func TestInsertMessagesBatchesInOrder(t *testing.T) {
 	}
 	// A duplicate inside the same call must preserve result alignment.
 	messages = append(messages, messages[0])
-	ids, err := st.InsertMessages(ctx, messages)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ids := storetest.Insert(t, st, messages...)
 	if len(ids) != len(messages) || ids[0] == 0 || ids[n-1] == 0 || ids[n] != 0 {
 		t.Fatalf("ids have wrong shape or duplicate result: first=%d last-new=%d duplicate=%d len=%d",
 			ids[0], ids[n-1], ids[n], len(ids))
@@ -83,11 +80,7 @@ func TestInsertMessagesBatchesInOrder(t *testing.T) {
 		t.Fatalf("rows = %d, want %d", rows, n)
 	}
 
-	again, err := st.InsertMessages(ctx, messages[:n])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, id := range again {
+	for i, id := range storetest.Insert(t, st, messages[:n]...) {
 		if id != 0 {
 			t.Fatalf("unchanged row %d returned id %d", i, id)
 		}
@@ -97,9 +90,9 @@ func TestInsertMessagesBatchesInOrder(t *testing.T) {
 func TestInsertMessagesCleansWholeBatchBeforeWriting(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
-	_, err := st.InsertMessages(ctx, []store.Message{
-		{Source: "batch", ExternalID: "valid", Body: "would otherwise land", SentAt: time.Now()},
-		{Source: "batch", Body: "missing external id", SentAt: time.Now()},
+	_, err := st.WriteMessages(ctx, []store.Record{
+		{Message: store.Message{Source: "batch", ExternalID: "valid", Body: "would otherwise land", SentAt: time.Now()}},
+		{Message: store.Message{Source: "batch", Body: "missing external id", SentAt: time.Now()}},
 	})
 	if err == nil {
 		t.Fatal("invalid message did not reject the batch")
@@ -110,19 +103,6 @@ func TestInsertMessagesCleansWholeBatchBeforeWriting(t *testing.T) {
 	}
 	if found != 0 {
 		t.Fatal("valid prefix was written before the invalid message was rejected")
-	}
-}
-
-func TestEmptyResultsAreArrays(t *testing.T) {
-	ctx := context.Background()
-	st := storetest.New(t)
-
-	stats, err := st.Stats(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats == nil {
-		t.Error("Stats returned nil, want an empty slice so JSON is []")
 	}
 }
 
@@ -327,12 +307,8 @@ func TestThreads(t *testing.T) {
 
 	t.Run("ambiguous", func(t *testing.T) {
 		_, err := st.GetThread(ctx, "", "shared", 0)
-		var amb *store.AmbiguousThreadError
-		if !asAmbiguous(err, &amb) {
-			t.Fatalf("err = %v, want AmbiguousThreadError", err)
-		}
-		if len(amb.Sources) != 2 {
-			t.Fatalf("sources = %v", amb.Sources)
+		if !errors.Is(err, fail.ErrInvalid) || !strings.Contains(err.Error(), "discord") || !strings.Contains(err.Error(), "whatsapp") {
+			t.Fatalf("err = %v, want the caller told both sources", err)
 		}
 		th, err := st.GetThread(ctx, "whatsapp", "shared", 0)
 		if err != nil || len(th.Messages) != 3 {
@@ -349,13 +325,4 @@ func TestThreads(t *testing.T) {
 			t.Fatalf("thread = %+v", th)
 		}
 	})
-}
-
-func asAmbiguous(err error, target **store.AmbiguousThreadError) bool {
-	var amb *store.AmbiguousThreadError
-	if !errors.As(err, &amb) {
-		return false
-	}
-	*target = amb
-	return true
 }

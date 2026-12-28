@@ -142,11 +142,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   switch (descriptor.kind) {
     case "jsonl": {
       yield* Effect.gen(function* () {
-        const checkpoint = (yield* state.streamCheckpoint(provider, streamId)) ?? { byteOffset: 0 };
         const readPage = yield* openJsonl(
           streamId,
           absolutePath,
-          checkpoint,
+          yield* state.streamCheckpoint(provider, streamId),
           descriptor.compression,
         );
         while (true) {

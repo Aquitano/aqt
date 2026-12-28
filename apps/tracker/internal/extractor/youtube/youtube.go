@@ -3,14 +3,11 @@
 package youtube
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/url"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
@@ -18,8 +15,6 @@ import (
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "youtube"
 
 type Data struct {
 	VideoID         string      `json:"video_id"`
@@ -39,27 +34,17 @@ type Transcript struct {
 	Text     string `json:"text"`
 }
 
-type Extractor struct{}
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "youtube",
+	Version:   5,
+	// Every subdomain, so studio and music pages never fall through to
+	// the article fallback.
+	Hosts:     []string{"youtube.com", "*.youtube.com"},
+	PathRegex: `^/watch$`,
+	QueryKeys: []string{"v"},
+}}
 
-func init() { extractor.Register(Extractor{}) }
-
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   5,
-		// Every subdomain, so studio and music pages never fall through to
-		// the article fallback.
-		Hosts:     []string{"youtube.com", "*.youtube.com"},
-		PathRegex: `^/watch$`,
-		QueryKeys: []string{"v"},
-	}
-}
-
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
-	}
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
 	data, err := currentVideo(doc, pageURL.Query().Get("v"))
 	if err != nil {
 		return extractor.Record{}, err
@@ -217,68 +202,26 @@ func playerData(doc *html.Node) (Data, bool) {
 	if script == nil {
 		return Data{}, false
 	}
-	obj, ok := jsonObject(script.FirstChild.Data, playerMarker)
-	if !ok {
-		return Data{}, false
-	}
-	if err := json.Unmarshal([]byte(obj), &pr); err != nil {
+	// The object is followed by more script, which the decoder leaves unread.
+	_, assigned, _ := strings.Cut(script.FirstChild.Data, playerMarker)
+	object := assigned[max(0, strings.Index(assigned, "{")):]
+	if err := json.NewDecoder(strings.NewReader(object)).Decode(&pr); err != nil {
 		return Data{}, false
 	}
 	details := pr.VideoDetails
 	if details.VideoID == "" {
 		return Data{}, false
 	}
-	length, _ := strconv.Atoi(details.LengthSeconds)
-	keywords := details.Keywords
-	if keywords == nil {
-		keywords = []string{}
-	}
 	return Data{
 		VideoID:         details.VideoID,
 		Title:           details.Title,
 		Channel:         details.Author,
 		ChannelID:       details.ChannelID,
-		DurationSeconds: length,
+		DurationSeconds: dom.Int(details.LengthSeconds),
 		Published:       isoDate(pr.Microformat.PlayerMicroformatRenderer.PublishDate),
 		Description:     details.ShortDescription,
-		Keywords:        keywords,
+		Keywords:        append([]string{}, details.Keywords...),
 	}, true
-}
-
-// jsonObject returns the first brace-balanced object that starts after
-// marker. Braces inside string literals are skipped, so a description
-// containing "{" does not truncate the object.
-func jsonObject(s, marker string) (string, bool) {
-	from := strings.Index(s, marker)
-	if from < 0 {
-		return "", false
-	}
-	start := strings.Index(s[from:], "{")
-	if start < 0 {
-		return "", false
-	}
-	start += from
-	depth, inString, escaped := 0, false, false
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case escaped:
-			escaped = false
-		case c == '\\' && inString:
-			escaped = true
-		case c == '"':
-			inString = !inString
-		case inString:
-		case c == '{':
-			depth++
-		case c == '}':
-			depth--
-			if depth == 0 {
-				return s[start : i+1], true
-			}
-		}
-	}
-	return "", false
 }
 
 var (
@@ -319,20 +262,11 @@ func itemprop(root *html.Node, prop cascadia.Selector) string {
 	return dom.Attr(prop.MatchFirst(root), "content")
 }
 
-var durationRe = regexp.MustCompile(`^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$`)
-
+// parseISODuration reads the PT3M34S form, which past its prefix is a Go
+// duration in capitals.
 func parseISODuration(s string) int {
-	m := durationRe.FindStringSubmatch(s)
-	if m == nil {
-		return 0
-	}
-	units := []int{3600, 60, 1}
-	total := 0
-	for i, unit := range units {
-		n, _ := strconv.Atoi(m[i+1])
-		total += n * unit
-	}
-	return total
+	d, _ := time.ParseDuration(strings.ToLower(strings.TrimPrefix(s, "PT")))
+	return int(d.Seconds())
 }
 
 func isoDate(s string) string {

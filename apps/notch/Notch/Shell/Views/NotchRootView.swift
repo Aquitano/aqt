@@ -3,16 +3,11 @@ import NotchCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The one SwiftUI tree hosted in the panel. Draws the black blob, hosts the
-/// compact/expanded morph, the HUD overlay, and the drop target. All hit-testing
-/// is scoped to the actual content so the rest of the panel stays click-through.
 struct NotchRootView: View {
     var showsHUD = true
     @Environment(AppEnvironment.self) private var env
     @Environment(NotchState.self) private var state
     @Environment(HUDManager.self) private var hud
-    @Environment(MediaManager.self) private var media
-    @Environment(ActivityManager.self) private var activities
     @Environment(TrayManager.self) private var tray
     @Environment(Settings.self) private var settings
 
@@ -38,10 +33,7 @@ struct NotchRootView: View {
             notchContent
                 .zIndex(2)
 
-            // Detached tab capsule below the blob. Mounted through the whole
-            // close (fading with `isCollapsing`, like the expanded body). Hover
-            // is decided by the window controller from the content's hit rect,
-            // which covers the dock and the gap above it.
+            // Mounted through the whole close, like the expanded body.
             if settings.notch.tabBarStyle == .floating, state.isExpanded || state.isCollapsing, !state.isDropActive {
                 NotchTabStrip(floating: true)
                     .padding(.top, expandedSize.height + NotchLayout.floatingDockGap)
@@ -53,30 +45,20 @@ struct NotchRootView: View {
         .onChange(of: reduceMotion, initial: true) { _, newValue in
             state.reduceMotion = newValue
         }
-        // A single, always-present drop surface so the hosting view stays registered
-        // for dragged types and the panel is a valid destination the moment the
-        // window controller turns it interactive. Nested per-field onDrop regions
-        // don't resolve reliably, and SwiftUI's drop location proved unreliable too,
-        // so the two chooser fields are pure visuals and the field is resolved from
-        // the live cursor position in screen space (see `dropZoneAtCursor`).
+        // One always-present drop surface: nested onDrop regions and SwiftUI's drop location are both unreliable
+        // here, so the field is resolved from the cursor's screen position (see `dropZoneAtCursor`).
         .onDrop(of: TrayDropCapabilities.acceptedTypes, delegate: NotchDropDelegate(
             state: state,
             resolveZone: { env.windowController?.dropZoneAtCursor() ?? .keep },
-            moveEnabled: { settings.tray.moveEnabled },
-            originalFileURLs: { env.windowController?.originalFileURLsForDrop() ?? [] },
-            onKeep: { tray.handleDrop($0, moveOriginalURLs: $1) },
+            onKeep: { tray.handleDrop($0) },
             onShare: { env.shareDrop($0) }
         ))
     }
-
-    // MARK: - Notch content
 
     private var notchContent: some View {
         let expanded = state.presentation == .expanded
         let size = currentSize
         let bottomRadius = expanded ? NotchMetrics.expandedCornerRadius : NotchMetrics.compactCornerRadius
-        // Hover the compact pill and it swells slightly first (an intent preview),
-        // then opens after a brief delay — a softer, more deliberate reveal.
         let hoverGrow = state.presentation == .compact && state.isHovering && !state.isDropActive
 
         return ZStack {
@@ -90,13 +72,8 @@ struct NotchRootView: View {
             .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 18, y: 8)
 
             ZStack(alignment: .top) {
-                // Expanded body kept mounted (fading via opacity) through the whole
-                // close instead of removed by a `.transition`: a view SwiftUI is
-                // removing renders in its own layer at its pre-collapse size, so the
-                // blob's `clipShape` can't retract it and the widgets hang below the
-                // shrinking blob. As a plain child it clips into the notch in
-                // lockstep. `isCollapsing` holds it for the close, then drops it so
-                // the idle pill never keeps the widget grid (and its managers) alive.
+                // Kept mounted through the close and not removed by a `.transition`: a view being removed renders in
+                // its own layer at its old size, where the blob's `clipShape` cannot clip it.
                 if state.isExpanded || state.isCollapsing {
                     ExpandedView(namespace: morph)
                         .frame(width: expandedSize.width, height: expandedSize.height, alignment: .top)
@@ -139,15 +116,6 @@ struct NotchRootView: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private var compactContent: NotchLayout.CompactContent {
-        NotchLayout.compactContent(
-            hasMedia: settings.media.compactNowPlaying && !media.track.isEmpty,
-            agentCount: activities.compactActivity?.agentCount,
-            activityLabel: activities.compactActivity.map { ActivityPresenter.compactLabel(for: $0.kind) },
-            trayItemCount: tray.items.count
-        )
-    }
-
     private var currentSize: CGSize {
         NotchLayout.contentSize(
             presentation: state.presentation,
@@ -156,7 +124,7 @@ struct NotchRootView: View {
             tab: state.expandedTab,
             hasInfoRow: settings.hasInfoRowWidgets(for: displayKey),
             trayEmpty: tray.items.isEmpty,
-            compact: compactContent,
+            compact: env.compactContent,
             dropActive: state.isDropActive,
             tabBarStyle: settings.notch.tabBarStyle
         )
@@ -177,15 +145,10 @@ struct NotchRootView: View {
     }
 }
 
-/// Always-present drop surface for the panel. The field (keep vs share) is decided
-/// by `resolveZone`, which reads the live cursor position in screen space — SwiftUI's
-/// `DropInfo.location` is unreliable inside this overlay.
 private struct NotchDropDelegate: DropDelegate {
     let state: NotchState
     let resolveZone: () -> DropZone
-    let moveEnabled: () -> Bool
-    let originalFileURLs: () -> [URL]
-    let onKeep: ([NSItemProvider], [URL]) -> Bool
+    let onKeep: ([NSItemProvider]) -> Bool
     let onShare: ([NSItemProvider]) -> Bool
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -198,18 +161,13 @@ private struct NotchDropDelegate: DropDelegate {
     }
 
     func dropExited(info _: DropInfo) {
-        // Matching backup for dropEntered: if the controller missed the enter it
-        // also misses the exit, so without this a drag-away or Esc leaves
-        // isDropActive true and collapse() bails forever, pinning the panel open.
+        // If the controller missed the enter it also misses the exit, and `isDropActive` would pin the panel open.
         state.endDropTargeting()
         state.collapse()
     }
 
     func dropUpdated(info _: DropInfo) -> DropProposal? {
-        let canMove = moveEnabled()
-            && NSEvent.modifierFlags.contains(.option)
-            && !originalFileURLs().isEmpty
-        return DropProposal(operation: canMove ? .move : .copy)
+        DropProposal(operation: .copy)
     }
 
     func performDrop(info: DropInfo) -> Bool {
@@ -217,9 +175,7 @@ private struct NotchDropDelegate: DropDelegate {
         let providers = info.itemProviders(for: TrayDropCapabilities.acceptedTypes)
         state.activeDropZone = nil
         state.isDropActive = false
-        let moveURLs = moveEnabled() && NSEvent.modifierFlags.contains(.option)
-            ? originalFileURLs() : []
-        let accepted = target == .share ? onShare(providers) : onKeep(providers, moveURLs)
+        let accepted = target == .share ? onShare(providers) : onKeep(providers)
         if accepted {
             Haptics.tap(.alignment)
         }

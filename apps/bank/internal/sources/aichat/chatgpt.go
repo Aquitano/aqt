@@ -1,15 +1,17 @@
 package aichat
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,22 +37,30 @@ type cgptConversation struct {
 }
 
 type cgptNode struct {
-	Parent  string `json:"parent"`
-	Message *struct {
-		ID     string `json:"id"`
-		Author struct {
-			Role string `json:"role"`
-		} `json:"author"`
-		CreateTime *float64 `json:"create_time"`
-		Content    struct {
-			ContentType string            `json:"content_type"`
-			Parts       []json.RawMessage `json:"parts"`
-			Text        string            `json:"text"`
-		} `json:"content"`
-		Metadata struct {
-			Attachments []cgptAttachment `json:"attachments"`
-		} `json:"metadata"`
-	} `json:"message"`
+	Parent  string       `json:"parent"`
+	Message *cgptMessage `json:"message"`
+}
+
+type cgptMessage struct {
+	ID     string `json:"id"`
+	Author struct {
+		Role string `json:"role"`
+	} `json:"author"`
+	CreateTime *float64 `json:"create_time"`
+	Content    struct {
+		ContentType string            `json:"content_type"`
+		Parts       []json.RawMessage `json:"parts"`
+		Text        string            `json:"text"`
+	} `json:"content"`
+	Metadata struct {
+		Attachments []cgptAttachment `json:"attachments"`
+	} `json:"metadata"`
+}
+
+// spoken reports whether the message is one the user or the model said, not a
+// system or tool step.
+func (m *cgptMessage) spoken() bool {
+	return m != nil && (m.Author.Role == "user" || m.Author.Role == "assistant")
 }
 
 type cgptAttachment struct {
@@ -77,11 +87,7 @@ func (ChatGPT) Parse(_ context.Context, raw ingest.Raw, _ Options, out ingest.Em
 	files, err := eachConversation(raw, exp.FS, out, func(file string, c cgptConversation) error {
 		reportUnsupported(out, c)
 		thread := chatGPTThread(c)
-		named := c.Title
-		if named == "" {
-			named = thread
-		}
-		return emitConversation(out, "chatgpt", file+": conversation "+thread, named, parseChatGPTConversation(c), assets.part)
+		return emitConversation(out, "chatgpt", file+": conversation "+thread, cmp.Or(c.Title, thread), parseChatGPTConversation(c, assets))
 	})
 	if err != nil {
 		return err
@@ -93,14 +99,9 @@ func (ChatGPT) Parse(_ context.Context, raw ingest.Raw, _ Options, out ingest.Em
 }
 
 func reportUnsupported(out ingest.Emitter, c cgptConversation) {
-	keys := make([]string, 0, len(c.Mapping))
-	for key := range c.Mapping {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(c.Mapping)) {
 		m := c.Mapping[key].Message
-		if m == nil || (m.Author.Role != "user" && m.Author.Role != "assistant") {
+		if !m.spoken() {
 			continue
 		}
 		for _, part := range m.Content.Parts {
@@ -120,65 +121,48 @@ func reportUnsupported(out ingest.Emitter, c cgptConversation) {
 // stable one; the title is display data and repeats across unrelated chats
 // ("New chat"), so falling back to it is a last resort for an export that
 // carries neither id.
-func chatGPTThread(c cgptConversation) string {
-	switch {
-	case c.ConversationID != "":
-		return c.ConversationID
-	case c.ID != "":
-		return c.ID
-	}
-	return c.Title
-}
+func chatGPTThread(c cgptConversation) string { return cmp.Or(c.ConversationID, c.ID, c.Title) }
 
 // parseChatGPTConversation keeps the tree relationships on a deterministic
 // chronological list. Asset-only messages are kept so missing files are
 // reported even when the input carries no media.
-func parseChatGPTConversation(c cgptConversation) []message {
+func parseChatGPTConversation(c cgptConversation, assets chatGPTAssets) []ingest.Message {
 	thread := chatGPTThread(c)
-	var out []message
+	var out []ingest.Message
 	for nodeID, node := range c.Mapping {
 		m := node.Message
-		if m == nil || (m.Author.Role != "user" && m.Author.Role != "assistant") {
+		if !m.spoken() {
 			continue
 		}
-		var refs []assetRef
+		var parts []ingest.Part
 		seen := map[string]bool{}
+		attach := func(id, name, mimeType string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				parts = append(parts, assets.part(id, name, mimeType))
+			}
+		}
 		for _, a := range m.Metadata.Attachments {
-			if a.ID == "" || seen[a.ID] {
-				continue
-			}
-			seen[a.ID] = true
-			mime := a.Mime
-			if mime == "" {
-				mime = a.MimeAlt
-			}
-			name := a.Name
-			if name == a.ID {
-				name = "" // an id repeated as the name says nothing
-			}
-			refs = append(refs, assetRef{ID: a.ID, Name: name, Mime: mime})
+			attach(a.ID, a.Name, cmp.Or(a.Mime, a.MimeAlt))
 		}
 		var body string
 		if strings.TrimSpace(m.Content.Text) != "" {
 			body = m.Content.Text // content_type "code" and friends: indentation is content
 		}
 		if body == "" {
-			var parts []string
+			var lines []string
 			for _, p := range m.Content.Parts {
 				if s := partText(p); s != "" {
-					parts = append(parts, s)
+					lines = append(lines, s)
 				}
 				for _, id := range assetPointerIDs(p) {
-					if !seen[id] {
-						seen[id] = true
-						refs = append(refs, assetRef{ID: id})
-					}
+					attach(id, "", "")
 				}
 			}
-			if len(parts) == 0 && len(refs) == 0 {
+			if len(lines) == 0 && len(parts) == 0 {
 				continue
 			}
-			body = strings.Join(parts, "\n")
+			body = strings.Join(lines, "\n")
 		}
 		var sentAt time.Time
 		if m.CreateTime != nil {
@@ -188,25 +172,22 @@ func parseChatGPTConversation(c cgptConversation) []message {
 			sec, frac := math.Modf(*m.CreateTime)
 			sentAt = time.Unix(int64(sec), int64(frac*1e9))
 		}
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID:       m.ID,
 			ParentExternalID: chatGPTParent(c.Mapping, node.Parent),
 			BranchID:         nodeID,
-			Thread:           thread,
+			ThreadID:         thread,
 			Subject:          c.Title,
 			Sender:           m.Author.Role,
 			Body:             body,
 			SentAt:           sentAt,
-			Attachments:      refs,
+			Parts:            parts,
 		})
 	}
 	// Mapping is a map, so ties must break on something deterministic or the
 	// order of same-instant messages changes on every import.
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].SentAt.Equal(out[j].SentAt) {
-			return out[i].SentAt.Before(out[j].SentAt)
-		}
-		return out[i].ExternalID < out[j].ExternalID
+	slices.SortFunc(out, func(a, b ingest.Message) int {
+		return cmp.Or(a.SentAt.Compare(b.SentAt), cmp.Compare(a.ExternalID, b.ExternalID))
 	})
 	applyChatGPTBranches(c.Mapping, out)
 	return out
@@ -221,7 +202,7 @@ func chatGPTParent(nodes map[string]cgptNode, parent string) string {
 		if !ok {
 			return parent
 		}
-		if node.Message != nil && (node.Message.Author.Role == "user" || node.Message.Author.Role == "assistant") && node.Message.ID != "" {
+		if node.Message.spoken() && node.Message.ID != "" {
 			return node.Message.ID
 		}
 		parent = node.Parent
@@ -229,7 +210,7 @@ func chatGPTParent(nodes map[string]cgptNode, parent string) string {
 	return ""
 }
 
-func applyChatGPTBranches(nodes map[string]cgptNode, messages []message) {
+func applyChatGPTBranches(nodes map[string]cgptNode, messages []ingest.Message) {
 	children := map[string][]int{}
 	byID := map[string]int{}
 	for i, m := range messages {
@@ -374,16 +355,9 @@ func loadChatGPTAssets(fsys fs.FS) chatGPTAssets {
 	return a
 }
 
-func (a chatGPTAssets) part(ref assetRef) ingest.Part {
-	name := a.names[ref.ID+".dat"]
-	if name == "" {
-		name = ref.Name
-	}
-	if name == "" {
-		name = ref.ID
-	}
-	part := ingest.Part{Filename: name, MimeType: ref.Mime}
-	if p, ok := a.paths[ref.ID+".dat"]; ok && assetIDName.MatchString(ref.ID) {
+func (a chatGPTAssets) part(id, name, mimeType string) ingest.Part {
+	part := ingest.Part{Filename: cmp.Or(a.names[id+".dat"], name, id), MimeType: mimeType}
+	if p, ok := a.paths[id+".dat"]; ok && assetIDName.MatchString(id) {
 		part.Open = func() (io.ReadCloser, error) { return a.fsys.Open(p) }
 	}
 	return part

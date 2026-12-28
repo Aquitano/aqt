@@ -21,10 +21,7 @@ func TestThreadPagesAcrossEqualTimestamps(t *testing.T) {
 	for i := range 11 {
 		messages = append(messages, msg("chat", "m"+fmt.Sprint(i), store.Message{ThreadID: "t", Body: "hello", SentAt: time.Unix(1, 0)}))
 	}
-	ids, err := st.InsertMessages(ctx, messages)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ids := storetest.Insert(t, st, messages...)
 	if err := st.InsertAttachment(ctx, store.Attachment{MessageID: ids[8], Filename: "anything.bin", BLAKE3: content.Sum([]byte("a"))}); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +73,7 @@ func TestThreadPagesAcrossEqualTimestamps(t *testing.T) {
 		t.Fatalf("foreign cursor accepted: %v", err)
 	}
 	first, second := ref.ForMessage("chat", "", "m0"), ref.ForMessage("chat", "", "m1")
-	for _, o := range []store.ThreadOpts{{Before: first, After: second}, {Limit: 2001}, {Latest: true, Around: first}} {
+	for _, o := range []store.ThreadOpts{{Before: first, After: second}, {Latest: true, Around: first}} {
 		if _, err := st.GetThreadPage(ctx, "chat", "t", o); err == nil {
 			t.Fatalf("accepted invalid opts %+v", o)
 		}

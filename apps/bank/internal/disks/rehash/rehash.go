@@ -6,10 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
+	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
+	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
+	"github.com/aquitano/aqt/apps/bank/internal/page"
+	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
 
@@ -38,18 +41,10 @@ type Summary struct {
 	Complete    bool   `json:"complete"`
 }
 
-// Files pages through the catalogue's entries below a folder. *store.Store
-// is one; the machine with the disks reaches it through bank serve's API.
-type Files interface {
-	VerifyFiles(ctx context.Context, volumeID, under string, after store.VerifyFile, limit int) ([]store.VerifyFile, error)
-}
-
-const filesPage = 500
-
-func Run(ctx context.Context, files Files, volumeID, under string, mount disk.Volume, report func(Result) error) (Summary, error) {
+func Run(ctx context.Context, bank *client.Client, volumeID, under string, mount disk.Volume, report func(Result) error) (Summary, error) {
 	summary := Summary{Type: "summary", VolumeID: volumeID, Under: under}
 	var selected int64
-	err := eachFile(ctx, files, volumeID, under, func(f store.VerifyFile) error {
+	err := eachFile(ctx, bank, volumeID, under, func(f store.VerifyFile) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -93,22 +88,23 @@ func Run(ctx context.Context, files Files, volumeID, under string, mount disk.Vo
 }
 
 // eachFile visits the selected entries one page at a time.
-func eachFile(ctx context.Context, files Files, volumeID, under string, visit func(store.VerifyFile) error) error {
+func eachFile(ctx context.Context, bank *client.Client, volumeID, under string, visit func(store.VerifyFile) error) error {
 	var after store.VerifyFile
 	for {
-		page, err := files.VerifyFiles(ctx, volumeID, under, after, filesPage)
+		entries, err := client.Call(ctx, bank, server.ListDiskVolumeFiles, server.VolumeFilesInput{ID: volumeID, Under: under,
+			AfterPath: after.Path, AfterID: after.ID, PageSize: httpapi.PageSize{Limit: page.MaxLimit}})
 		if err != nil {
 			return err
 		}
-		for _, f := range page {
+		for _, f := range entries {
 			if err := visit(f); err != nil {
 				return err
 			}
 		}
-		if len(page) < filesPage {
+		if len(entries) < page.MaxLimit {
 			return nil
 		}
-		after = page[len(page)-1]
+		after = entries[len(entries)-1]
 	}
 }
 
@@ -124,16 +120,11 @@ func readOne(ctx context.Context, mount disk.Volume, f store.VerifyFile) Result 
 		r.Status, r.Detail = "unknown", "no full stored digest; hash state: "+f.HashState
 	case mount.Root == "":
 		r.Status, r.Detail = "unavailable", "selected volume is offline"
+	case !disk.Present(mount):
+		r.Status, r.Detail = "unavailable", "source volume is unavailable or its identity changed"
 	default:
-		if runtime.GOOS == "windows" {
-			current, _, err := disk.Locate(mount.Root)
-			if err != nil || current.Fingerprint != mount.Fingerprint {
-				r.Status, r.Detail = "unavailable", "source volume is unavailable or its identity changed"
-				return r
-			}
-		}
 		rel := filepath.FromSlash(strings.TrimPrefix(f.Path, "/"))
-		digest, n, err := disk.HashOrdinary(ctx, mount.Root, rel)
+		digest, n, _, err := disk.HashOrdinary(ctx, mount.Root, rel)
 		r.Bytes = n
 		switch {
 		case ctx.Err() != nil:

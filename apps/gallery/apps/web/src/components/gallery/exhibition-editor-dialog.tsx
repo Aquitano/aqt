@@ -8,7 +8,6 @@ import {
   DialogTitle,
 } from "@aqt/ui/components/dialog";
 import { Input } from "@aqt/ui/components/input";
-import { Label } from "@aqt/ui/components/label";
 import { Textarea } from "@aqt/ui/components/textarea";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -17,6 +16,9 @@ import { toast } from "sonner";
 
 import { useTRPC } from "@/utils/trpc";
 
+import { FormField } from "./form-field";
+
+/** Creates an exhibition and opens it in the studio. */
 export function ExhibitionEditorDialog({
   open,
   onOpenChange,
@@ -28,31 +30,19 @@ export function ExhibitionEditorDialog({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation(trpc.exhibitions.create.mutationOptions());
-  const [name, setName] = useState("");
-  const [tagline, setTagline] = useState("");
-  const [description, setDescription] = useState("");
-
-  const reset = () => {
-    setName("");
-    setTagline("");
-    setDescription("");
-  };
+  const [form, setForm] = useState({ name: "", tagline: "", description: "" });
+  const name = form.name.trim();
 
   const submit = async () => {
-    if (!name.trim()) return;
+    if (!name) return;
     const created = await create.mutateAsync({
-      name: name.trim(),
-      tagline: tagline.trim() || null,
-      description: description.trim() || null,
+      name,
+      tagline: form.tagline.trim() || null,
+      description: form.description.trim() || null,
     });
     await queryClient.invalidateQueries(trpc.exhibitions.pathFilter());
     toast.success("Exhibition created");
-    reset();
-    onOpenChange(false);
-    await navigate({
-      to: "/exhibitions/$exhibitionId",
-      params: { exhibitionId: created.id },
-    });
+    await navigate({ to: "/exhibitions/$exhibitionId", params: { exhibitionId: created.id } });
   };
 
   return (
@@ -66,45 +56,39 @@ export function ExhibitionEditorDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="exhibition-name">Name</Label>
+          <FormField id="exhibition-name" label="Name">
             <Input
               id="exhibition-name"
               autoFocus
-              value={name}
-              onChange={(event) => setName(event.target.value)}
+              value={form.name}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
               onKeyDown={(event) => {
                 if (event.key === "Enter") void submit();
               }}
             />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="exhibition-tagline">Tagline</Label>
+          </FormField>
+          <FormField id="exhibition-tagline" label="Tagline">
             <Input
               id="exhibition-tagline"
               placeholder="Shown beneath the title"
-              value={tagline}
-              onChange={(event) => setTagline(event.target.value)}
+              value={form.tagline}
+              onChange={(event) => setForm({ ...form, tagline: event.target.value })}
             />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="exhibition-description">Description</Label>
+          </FormField>
+          <FormField id="exhibition-description" label="Description">
             <Textarea
               id="exhibition-description"
               className="max-h-48"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
+              value={form.description}
+              onChange={(event) => setForm({ ...form, description: event.target.value })}
             />
-          </div>
+          </FormField>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={create.isPending}>
             Cancel
           </Button>
-          <Button
-            onClick={() => void submit()}
-            disabled={create.isPending || name.trim().length === 0}
-          >
+          <Button onClick={() => void submit()} disabled={create.isPending || !name}>
             Create exhibition
           </Button>
         </DialogFooter>

@@ -33,14 +33,6 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
         href: appCss,
       },
     ],
-    scripts: import.meta.env.DEV
-      ? [
-          {
-            src: "https://unpkg.com/react-scan/dist/auto.global.js",
-            crossOrigin: "anonymous",
-          },
-        ]
-      : undefined,
   }),
 
   component: RootDocument,

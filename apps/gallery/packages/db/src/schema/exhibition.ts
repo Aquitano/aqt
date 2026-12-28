@@ -49,9 +49,8 @@ export type ExhibitionKind = (typeof exhibitionKinds)[number];
 
 /**
  * One curated, walkable space: a building of one or more rooms, each hanging
- * an ordered set of artworks. A single-room exhibition is what the UI used to
- * call a gallery, a multi-room one a museum; the renderer, linter and studio
- * treat both as the same thing.
+ * an ordered set of artworks. The UI calls one room a gallery and several a
+ * museum; the renderer, linter and studio treat both as the same thing.
  */
 export const exhibition = pgTable(
   "exhibition",
@@ -136,27 +135,16 @@ export const placement = pgTable(
 
 export const exhibitionRelations = relations(exhibition, ({ one, many }) => ({
   rooms: many(room),
-  artist: one(artist, {
-    fields: [exhibition.artistId],
-    references: [artist.id],
-  }),
+  artist: one(artist, { fields: [exhibition.artistId], references: [artist.id] }),
+  cover: one(artwork, { fields: [exhibition.coverArtworkId], references: [artwork.id] }),
 }));
 
 export const roomRelations = relations(room, ({ one, many }) => ({
-  exhibition: one(exhibition, {
-    fields: [room.exhibitionId],
-    references: [exhibition.id],
-  }),
+  exhibition: one(exhibition, { fields: [room.exhibitionId], references: [exhibition.id] }),
   placements: many(placement),
 }));
 
 export const placementRelations = relations(placement, ({ one }) => ({
-  room: one(room, {
-    fields: [placement.roomId],
-    references: [room.id],
-  }),
-  artwork: one(artwork, {
-    fields: [placement.artworkId],
-    references: [artwork.id],
-  }),
+  room: one(room, { fields: [placement.roomId], references: [room.id] }),
+  artwork: one(artwork, { fields: [placement.artworkId], references: [artwork.id] }),
 }));

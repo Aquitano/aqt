@@ -17,14 +17,11 @@ func TestAttachmentLibraryFiltersAndFindsEveryOccurrence(t *testing.T) {
 	st := storetest.New(t)
 	ctx := context.Background()
 	at := time.Date(2025, 1, 2, 12, 0, 0, 0, time.UTC)
-	ids, err := st.InsertMessages(ctx, []store.Message{
+	ids := storetest.Insert(t, st, []store.Message{
 		{Source: "mail", ExternalID: "a", Sender: "alice@example.com", SentAt: at},
 		{Source: "mail", ExternalID: "b", Sender: "bob@example.com", Recipients: []string{"alice@example.com"}, SentAt: at.AddDate(0, 0, 1)},
 		{Source: "mail", ExternalID: "c", Sender: "carol@example.com", SentAt: at.AddDate(0, 0, 2)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}...)
 	sum := content.Sum([]byte("a"))
 	for i, id := range ids {
 		name := "renamed.pdf"
@@ -113,14 +110,11 @@ func TestAttachmentLibraryMatchesEachFilesOwnText(t *testing.T) {
 func TestBranchMissingParentAndCycleAreBounded(t *testing.T) {
 	st := storetest.New(t)
 	ctx := context.Background()
-	_, err := st.InsertMessages(ctx, []store.Message{
+	storetest.Insert(t, st, []store.Message{
 		{Source: "chatgpt", ExternalID: "a", ThreadID: "chat", ParentExternalID: "b", SentAt: time.Now()},
 		{Source: "chatgpt", ExternalID: "b", ThreadID: "chat", ParentExternalID: "a", SentAt: time.Now()},
 		{Source: "chatgpt", ExternalID: "c", ThreadID: "chat", ParentExternalID: "missing", SentAt: time.Now()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}...)
 	for i, externalID := range []string{"a", "b", "c"} {
 		branch, err := st.MessageBranch(ctx, ref.ForMessage("chatgpt", "", externalID))
 		if err != nil {

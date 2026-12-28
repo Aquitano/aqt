@@ -3,15 +3,12 @@
 package reddit
 
 import (
-	"context"
-	"errors"
-	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
 const (
@@ -19,30 +16,9 @@ const (
 	oldThreadURL = "https://old.reddit.com/r/golang/comments/10b9tto/is_it_just_me_or_does_nobody_really_know_what/"
 )
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, error) {
+func read(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/" + fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Extractor{}.Extract(context.Background(), raw, u)
-}
-
-func extractData(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	rec, err := extract(t, fixture, pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want reddit.Data", rec.Data)
-	}
-	return rec, data
+	return extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, fixture), pageURL)
 }
 
 func TestExtractThread(t *testing.T) {
@@ -62,7 +38,7 @@ func TestExtractThread(t *testing.T) {
 		}},
 	}
 	for _, c := range cases {
-		rec, data := extractData(t, c.fixture, c.pageURL)
+		rec, data := read(t, c.fixture, c.pageURL)
 		got := data
 		got.Body, got.Comments = c.want.Body, nil
 		if !reflect.DeepEqual(got, c.want) || !strings.HasPrefix(data.Body, c.want.Body) {
@@ -103,7 +79,7 @@ func TestExtractCommentsWithTheirDepth(t *testing.T) {
 		}},
 	}
 	for _, c := range cases {
-		rec, data := extractData(t, c.fixture, c.pageURL)
+		rec, data := read(t, c.fixture, c.pageURL)
 		if len(data.Comments) != c.count {
 			t.Errorf("%s: %d comments, want %d", c.fixture, len(data.Comments), c.count)
 			continue
@@ -128,37 +104,20 @@ func TestExtractCommentPermalinkIsItsOwnRecord(t *testing.T) {
 		{"old-thread.html", oldThreadURL + "j497eie/", "https://www.reddit.com/r/golang/comments/10b9tto/comment/j497eie/"},
 	}
 	for _, c := range cases {
-		rec, err := extract(t, c.fixture, c.pageURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rec.CanonicalURL != c.canonical {
+		if rec, _ := read(t, c.fixture, c.pageURL); rec.CanonicalURL != c.canonical {
 			t.Errorf("%s: canonical url = %q, want %q", c.pageURL, rec.CanonicalURL, c.canonical)
 		}
 	}
 }
 
-func TestExtractStaleWhenThePageIsAnotherThread(t *testing.T) {
-	for fixture, pageURL := range map[string]string{
-		"www-thread.html": "https://www.reddit.com/r/golang/comments/1wplsly/",
-		"old-thread.html": "https://old.reddit.com/r/golang/comments/10b9ttp/",
-	} {
-		if _, err := extract(t, fixture, pageURL); !errors.Is(err, extractor.ErrStale) {
-			t.Errorf("%s at %s: err = %v, want ErrStale", fixture, pageURL, err)
-		}
-	}
-}
-
-func TestBlockedPageHasNoMatch(t *testing.T) {
-	_, err := extract(t, "blocked.html", oldThreadURL)
-	if !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
+func TestUnreadablePages(t *testing.T) {
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "www-thread.html"), "https://www.reddit.com/r/golang/comments/1wplsly/", extractor.ErrStale)
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "old-thread.html"), "https://old.reddit.com/r/golang/comments/10b9ttp/", extractor.ErrStale)
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "blocked.html"), oldThreadURL, extractor.ErrNoMatch)
 }
 
 func TestMatchRule(t *testing.T) {
-	rules := []extractor.Rule{Extractor{}.Rule().WithDefaults()}
-	cases := map[string]bool{
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
 		wwwThreadURL: true,
 		oldThreadURL: true,
 		"https://www.reddit.com/r/golang/comments/1wplslx":                   true,
@@ -171,14 +130,5 @@ func TestMatchRule(t *testing.T) {
 		"https://www.reddit.com/search/?q=go":                                false,
 		"https://old.reddit.com/r/golang/new/":                               false,
 		"https://example.com/r/golang/comments/1wplslx/can_you_build_kernel": false,
-	}
-	for raw, want := range cases {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != want {
-			t.Errorf("MatchRule(%s) = %v, want %v", raw, ok, want)
-		}
-	}
+	})
 }

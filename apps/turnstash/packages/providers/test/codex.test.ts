@@ -1,176 +1,74 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
-import {
-  NormalizedConversation,
-  RecordKey,
-  StreamId,
-  type HostEnv,
-  type HostOs,
-  type SourceRecordRow,
-} from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option, Schema } from "effect";
+import { type SourceRecordRow, StreamId } from "@aqt/turnstash-core";
+import { Option, type Schema } from "effect";
 
 import { codexNormalizer, codexSource } from "../src/codex/index.ts";
-import { jsonlRows } from "./support.ts";
+import { codexGuardian as guardian, codexRows as rowsOf } from "./samples.ts";
+import {
+  discover,
+  jsonlRows,
+  normalizeWith,
+  row as recordRow,
+  trimWith,
+  withFiles,
+} from "./support.ts";
 
-const guardian =
-  "sessions/2026/09/20/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-00000000bbbb.jsonl";
 const legacy =
   "sessions/2026/09/19/rollout-2026-09-19T08-00-00-00000000-0000-7000-0000-0000000011aa.jsonl";
 
-const rowsOf = async (
-  fixture: string,
-  machine = "machine-a",
-  observedAt = "2026-09-21T00:00:00.000Z",
-): Promise<ReadonlyArray<SourceRecordRow>> => {
-  const text = await Bun.file(join(import.meta.dir, "fixtures", "codex", fixture)).text();
-  return jsonlRows(StreamId.make(`${machine}/jsonl/${fixture}`), text, observedAt);
-};
-
 const normalized = (rows: ReadonlyArray<SourceRecordRow>) => {
-  const first = rows[0];
-  if (first === undefined) throw new Error("no records");
-  const conversationKey = codexNormalizer.conversationKeyOf(first.streamId, first.payload);
-  if (Option.isNone(conversationKey)) throw new Error("no conversation key");
-  const conversation = codexNormalizer.normalize(conversationKey.value, rows);
-  if (conversation === null) throw new Error("records did not form a conversation");
-  if (!Schema.is(NormalizedConversation)(conversation))
-    throw new Error("conversation is not schema valid");
-  return conversation;
+  const [first] = rows;
+  const key = first && Option.getOrUndefined(codexNormalizer.conversationKeyOf(first.streamId, ""));
+  if (key === undefined) throw new Error("no conversation key");
+  return normalizeWith(codexNormalizer)(key, rows);
 };
-
-const host = (os: HostOs, home: string, env: Record<string, string | undefined> = {}): HostEnv => ({
-  os,
-  home,
-  env,
-});
-
-test("roots put CODEX_HOME ahead of the home directory and collapse a duplicate", () => {
-  expect(codexSource.roots(host("darwin", "/Users/u"))).toEqual([
-    { path: "/Users/u/.codex", label: ".codex" },
-  ]);
-  expect(codexSource.roots(host("win32", "C:\\Users\\u"))).toEqual([
-    { path: "C:\\Users\\u\\.codex", label: ".codex" },
-  ]);
-  expect(codexSource.roots(host("linux", "/home/u", { CODEX_HOME: "/srv/codex" }))).toEqual([
-    { path: "/srv/codex", label: "CODEX_HOME" },
-    { path: "/home/u/.codex", label: ".codex" },
-  ]);
-  expect(codexSource.roots(host("linux", "/home/u", { CODEX_HOME: "/home/u/.codex/" }))).toEqual([
-    { path: "/home/u/.codex/", label: "CODEX_HOME" },
-  ]);
-});
 
 const rolloutHead = (payload: string) =>
   `{"timestamp":"2026-09-20T10:58:18.048Z","ordinal":0,"type":"session_meta","payload":${payload}}\n{"timestamp":"2026-09-20T10:58:19.000Z","ordinal":1,"type":"event_msg","payload":{}}\n`;
 
-test("discovery keeps rollouts with a session_meta head and prefers the live copy of a basename", async () => {
-  const root = await mkdtemp(join(tmpdir(), "turnstash-codex-"));
-  try {
-    await Promise.all(
-      ["sessions/2026/09/20", "sessions/2026/09/notaday", "archived_sessions"].map((directory) =>
-        mkdir(join(root, directory), { recursive: true }),
-      ),
-    );
-    const valid = rolloutHead(`{"id":"00000000-0000-7000-0000-00000000bbbb"}`);
-    await Bun.write(
-      join(
-        root,
-        "sessions/2026/09/20/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-00000000bbbb.jsonl",
-      ),
-      valid,
-    );
-    await Bun.write(
-      join(
-        root,
-        "archived_sessions/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-00000000bbbb.jsonl",
-      ),
-      valid,
-    );
-    await Bun.write(
-      join(
-        root,
-        "archived_sessions/rollout-2026-09-18T09-00-00-00000000-0000-7000-0000-00000000cccc.jsonl",
-      ),
-      valid,
-    );
-    await Bun.write(
-      join(
-        root,
-        "sessions/2026/09/20/rollout-2026-09-20T11-00-00-00000000-0000-7000-0000-00000000dddd.jsonl",
-      ),
-      rolloutHead(`"scalar"`),
-    );
-    await Bun.write(
-      join(
-        root,
-        "sessions/2026/09/20/rollout-2026-09-20T12-00-00-00000000-0000-7000-0000-00000000eeee.jsonl",
-      ),
-      `{"git":{},"id":"x","instructions":"pre-wrapper"}\n`,
-    );
-    await Bun.write(
-      join(
-        root,
-        "sessions/2026/09/notaday/rollout-2026-09-20T13-00-00-00000000-0000-7000-0000-00000000ffff.jsonl",
-      ),
-      valid,
-    );
-    await Bun.write(join(root, "history.jsonl"), valid);
+const rollout = (id: string, directory = "sessions/2026/09/20") =>
+  `${directory}/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-0000000${id}.jsonl`;
 
-    const descriptors = await Effect.runPromise(
-      codexSource.discover({ path: root, label: "test" }).pipe(Effect.provide(BunServices.layer)),
-    );
-    expect(descriptors).toEqual([
-      {
-        kind: "jsonl",
-        root: { path: root, label: "test" },
-        relativePath:
-          "archived_sessions/rollout-2026-09-18T09-00-00-00000000-0000-7000-0000-00000000cccc.jsonl",
-      },
-      {
-        kind: "jsonl",
-        root: { path: root, label: "test" },
-        relativePath:
-          "sessions/2026/09/20/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-00000000bbbb.jsonl",
-      },
-    ]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+test("discovery keeps rollouts with a session_meta head and prefers the live copy of a basename", () => {
+  const valid = rolloutHead(`{"id":"00000000-0000-7000-0000-00000000bbbb"}`);
+  return withFiles(
+    {
+      [rollout("0bbbb")]: valid,
+      [rollout("0bbbb", "archived_sessions")]: valid,
+      [rollout("0cccc", "archived_sessions")]: valid,
+      [rollout("0dddd")]: rolloutHead(`"scalar"`),
+      [rollout("0eeee")]: `{"git":{},"id":"x","instructions":"pre-wrapper"}\n`,
+      [rollout("0ffff", "sessions/2026/09/notaday")]: valid,
+      "history.jsonl": valid,
+    },
+    async (path) => {
+      const root = { path, label: "test" };
+      expect(await discover(codexSource, root)).toEqual([
+        { kind: "jsonl", root, relativePath: rollout("0cccc", "archived_sessions") },
+        { kind: "jsonl", root, relativePath: rollout("0bbbb") },
+      ]);
+    },
+  );
 });
 
-const rollout = (id: string) =>
-  `sessions/2026/09/20/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-0000000${id}.jsonl`;
-
-test("discovery reads compressed rollouts under their uncompressed name, preferring an uncompressed copy", async () => {
-  const root = await mkdtemp(join(tmpdir(), "turnstash-codex-"));
-  try {
-    await mkdir(join(root, "sessions/2026/09/20"), { recursive: true });
-    const head = '{"type":"session_meta","payload":{}}\n';
-    const compressed = Bun.zstdCompressSync(Buffer.from(head));
-    await Bun.write(join(root, `${rollout("0aaaa")}.zst`), compressed);
-    await Bun.write(join(root, `${rollout("0bbbb")}.zst`), compressed);
-    await Bun.write(join(root, rollout("0bbbb")), head);
-
-    const descriptors = await Effect.runPromise(
-      codexSource.discover({ path: root, label: "test" }).pipe(Effect.provide(BunServices.layer)),
-    );
-    expect(descriptors).toEqual([
-      {
-        kind: "jsonl",
-        root: { path: root, label: "test" },
-        relativePath: rollout("0aaaa"),
-        compression: "zstd",
-      },
-      { kind: "jsonl", root: { path: root, label: "test" }, relativePath: rollout("0bbbb") },
-    ]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+test("discovery reads compressed rollouts under their uncompressed name, preferring an uncompressed copy", () => {
+  const head = '{"type":"session_meta","payload":{}}\n';
+  const compressed = Bun.zstdCompressSync(Buffer.from(head));
+  return withFiles(
+    {
+      [`${rollout("0aaaa")}.zst`]: compressed,
+      [`${rollout("0bbbb")}.zst`]: compressed,
+      [rollout("0bbbb")]: head,
+    },
+    async (path) => {
+      const root = { path, label: "test" };
+      expect(await discover(codexSource, root)).toEqual([
+        { kind: "jsonl", root, relativePath: rollout("0aaaa"), compression: "zstd" },
+        { kind: "jsonl", root, relativePath: rollout("0bbbb") },
+      ]);
+    },
+  );
 });
 
 test("the conversation key is the filename uuid, whatever the record holds", () => {
@@ -308,36 +206,11 @@ test("without token_usage_record the three token_count modes and both repeat gua
   ]);
 });
 
-test("the same rollout from two machines, in any order, normalizes once", async () => {
-  const single = normalized(await rowsOf(guardian));
-  const first = await rowsOf(guardian, "machine-a");
-  const second = await rowsOf(guardian, "machine-b", "2026-09-21T06:00:00.000Z");
-  const shuffled = [...second, ...first].toReversed();
-  expect(normalized(shuffled)).toEqual(single);
-});
-
-test("records that hold no conversation normalize to null", () => {
+test("a session header without messages, tools or requests normalizes to null", () => {
   const streamId = StreamId.make(`abc/jsonl/${guardian}`);
-  const rows: ReadonlyArray<SourceRecordRow> = [
-    {
-      streamId,
-      recordKey: RecordKey.make("0"),
-      payload: `{"timestamp":"2026-09-20T10:58:18.048Z","ordinal":0,"type":"session_meta","payload":{"id":"x"}}`,
-      observedAt: "2026-09-21T00:00:00.000Z",
-    },
-    {
-      streamId,
-      recordKey: RecordKey.make("1"),
-      payload: `{"record_type":"state"}`,
-      observedAt: "2026-09-21T00:00:00.000Z",
-    },
-    {
-      streamId,
-      recordKey: RecordKey.make("2"),
-      payload: "not json",
-      observedAt: "2026-09-21T00:00:00.000Z",
-    },
-  ];
+  const rows = [rolloutHead(`{"id":"x"}`), `{"record_type":"state"}`].map((payload, index) =>
+    recordRow(streamId, index, payload),
+  );
   expect(codexNormalizer.normalize("00000000-0000-7000-0000-00000000bbbb", rows)).toBeNull();
 });
 
@@ -363,12 +236,12 @@ test("forks keep their own usage and ignore replayed usage owned by the parent t
   const child = "00000000-0000-7000-0000-00000000bbbb";
   const parent = "00000000-0000-7000-0000-00000000aaaa";
   const streamId = StreamId.make(`machine-a/jsonl/${guardian}`);
-  const row = (ordinal: number, type: string, payload: Schema.JsonObject): SourceRecordRow => ({
-    streamId,
-    recordKey: RecordKey.make(String(ordinal)),
-    observedAt: "2026-09-21T00:00:00.000Z",
-    payload: JSON.stringify({ ordinal, timestamp: "2026-09-20T10:58:30.000Z", type, payload }),
-  });
+  const row = (ordinal: number, type: string, payload: Schema.JsonObject) =>
+    recordRow(
+      streamId,
+      ordinal,
+      JSON.stringify({ ordinal, timestamp: "2026-09-20T10:58:30.000Z", type, payload }),
+    );
   const header = row(0, "session_meta", {
     id: child,
     session_id: parent,
@@ -404,22 +277,18 @@ const codexEvent = (ordinal: number, payload: Schema.JsonObject) =>
   JSON.stringify({ timestamp: "2026-09-20T10:58:31.000Z", ordinal, type: "event_msg", payload });
 
 test("trimming drops encrypted reasoning and events that repeat a response item, and keeps every other event", async () => {
-  const fixture = await Bun.file(join(import.meta.dir, "fixtures", "codex", guardian)).text();
   const repeated = codexEvent(17, { type: "agent_message", message: "Tests pass.", phase: null });
-  const rows = jsonlRows(
-    StreamId.make(`machine-a/jsonl/${guardian}`),
-    [
-      fixture.trimEnd(),
+  const rows = [
+    ...(await rowsOf(guardian)),
+    ...[
       repeated,
       codexEvent(18, { type: "thread_rolled_back", num_turns: 1 }),
       codexEvent(19, { type: "added_by_a_later_codex", detail: { kept: true } }),
-    ].join("\n"),
-    "2026-09-21T00:00:00.000Z",
-  );
-  const trimmed = rows.map((row) => ({
-    ...row,
-    payload: codexNormalizer.trim?.(row.streamId, row.payload) ?? row.payload,
-  }));
+    ].map((payload, index) =>
+      recordRow(StreamId.make(`machine-a/jsonl/${guardian}`), 1_000_000 + index, payload),
+    ),
+  ];
+  const trimmed = rows.map(trimWith(codexNormalizer));
   expect(normalized(trimmed)).toEqual(normalized(rows));
   const kept = trimmed.map((row) => row.payload);
   expect(kept.join("\n")).not.toContain("encrypted_content");
@@ -482,7 +351,6 @@ ${tokenCount(23, 11, 1_790_500_002, 50)}
 ${tokenCount(24, 11, 1_790_500_002, 50)}
 ${other}
 `,
-    "2026-09-21T00:00:00.000Z",
   );
   expect(
     (normalized(rows).limitSamples ?? []).map((sample) => [

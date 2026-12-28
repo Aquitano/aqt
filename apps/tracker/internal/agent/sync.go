@@ -206,8 +206,8 @@ func (s *Syncer) bearer(ctx context.Context) (string, error) {
 	if s.tokenPath == "" {
 		return "", nil
 	}
-	// A refresh goes through oauth2's own client, which has no timeout of its
-	// own: a stalled issuer would otherwise hold up the sync loop.
+	// A stalled issuer would otherwise hold up the sync loop for the minute the
+	// CLI's client allows a refresh.
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	token, err := client.Bearer(ctx, s.tokenPath)

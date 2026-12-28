@@ -8,7 +8,9 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/aquitano/aqt/apps/bank/internal/blob"
@@ -63,8 +65,11 @@ func Run(ctx context.Context, st *store.Store, blobs *blob.Store) (Report, error
 
 func check(ctx context.Context, blobs *blob.Store, held store.HeldContent) (string, string, error) {
 	f, err := os.Open(blobs.Path(held.BLAKE3))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return MissingBlob, "no bytes in the blob store", nil
+	}
+	if err != nil {
+		return "", "", err
 	}
 	defer f.Close()
 	sum, size, err := content.Hash(ctx, f)

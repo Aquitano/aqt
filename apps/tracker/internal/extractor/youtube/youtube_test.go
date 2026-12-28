@@ -2,14 +2,11 @@ package youtube
 
 import (
 	"bytes"
-	"context"
-	"errors"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
 // These reduced captures omit playback URLs, visitor data, and third-party
@@ -21,44 +18,13 @@ const (
 	navigatedURL = "https://www.youtube.com/watch?v=UF8uR6Z6KLc"
 )
 
-func extractRaw(t *testing.T, raw []byte) (extractor.Record, Data) {
+func read(t *testing.T, raw []byte, pageURL string) (extractor.Record, Data) {
 	t.Helper()
-	return extractAt(t, raw, watchURL)
-}
-
-func extractAt(t *testing.T, raw []byte, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := Extractor{}.Extract(context.Background(), raw, u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want youtube.Data", rec.Data)
-	}
-	return rec, data
-}
-
-func fixture(t *testing.T) []byte {
-	t.Helper()
-	return readFixture(t, "watch.html")
-}
-
-func readFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	raw, err := os.ReadFile("testdata/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	return extractortest.Read[Data](t, Extractor, raw, pageURL)
 }
 
 func TestExtractWatchPage(t *testing.T) {
-	rec, data := extractRaw(t, fixture(t))
+	rec, data := read(t, extractortest.Fixture(t, "watch.html"), watchURL)
 
 	if data.VideoID != "dQw4w9WgXcQ" {
 		t.Errorf("video id = %q", data.VideoID)
@@ -93,7 +59,7 @@ func TestExtractWatchPage(t *testing.T) {
 }
 
 func TestExtractAttachedTranscript(t *testing.T) {
-	rec, data := extractAt(t, readFixture(t, "navigated.html"), navigatedURL)
+	rec, data := read(t, extractortest.Fixture(t, "navigated.html"), navigatedURL)
 
 	if data.VideoID != "UF8uR6Z6KLc" || !strings.Contains(data.Title, "Stanford") {
 		t.Fatalf("video = %q %q", data.VideoID, data.Title)
@@ -112,7 +78,7 @@ func TestExtractAttachedTranscript(t *testing.T) {
 }
 
 func TestExtractDropsTheTranscriptOfAnotherVideo(t *testing.T) {
-	rec, data := extractAt(t, readFixture(t, "navigated.html"), "https://www.youtube.com/watch?v=iG9CE55wbtY")
+	rec, data := read(t, extractortest.Fixture(t, "navigated.html"), "https://www.youtube.com/watch?v=iG9CE55wbtY")
 
 	if data.VideoID != "iG9CE55wbtY" || data.Transcript != nil {
 		t.Fatalf("video = %q, transcript = %+v", data.VideoID, data.Transcript)
@@ -123,7 +89,7 @@ func TestExtractDropsTheTranscriptOfAnotherVideo(t *testing.T) {
 }
 
 func TestExtractFallsBackToMicrodata(t *testing.T) {
-	_, data := extractRaw(t, withoutPlayerResponse(t, fixture(t)))
+	_, data := read(t, withoutPlayerResponse(t, extractortest.Fixture(t, "watch.html")), watchURL)
 
 	if data.VideoID != "dQw4w9WgXcQ" {
 		t.Errorf("video id = %q", data.VideoID)
@@ -146,26 +112,15 @@ func TestExtractFallsBackToMicrodata(t *testing.T) {
 	}
 }
 
-func TestExtractStaleWhenThePageStateIsAnotherVideo(t *testing.T) {
-	u, _ := url.Parse("https://www.youtube.com/watch?v=b0rdUpcs--w")
-	if _, err := (Extractor{}).Extract(context.Background(), fixture(t), u); !errors.Is(err, extractor.ErrStale) {
-		t.Fatalf("err = %v, want ErrStale", err)
-	}
-}
-
-func TestExtractNoMatchOnConsentShell(t *testing.T) {
-	shell := []byte(`<!doctype html><html><head><title>YouTube</title></head>
+func TestUnreadablePages(t *testing.T) {
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "watch.html"), "https://www.youtube.com/watch?v=b0rdUpcs--w", extractor.ErrStale)
+	consentShell := []byte(`<!doctype html><html><head><title>YouTube</title></head>
 		<body><div id="content">Before you continue to YouTube</div></body></html>`)
-	u, _ := url.Parse(watchURL)
-	if _, err := (Extractor{}).Extract(context.Background(), shell, u); !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
+	extractortest.Fails(t, Extractor, consentShell, watchURL, extractor.ErrNoMatch)
 }
 
 func TestMatchRule(t *testing.T) {
-	rule := Extractor{}.Rule().WithDefaults()
-	rules := []extractor.Rule{rule}
-	cases := map[string]bool{
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
 		"https://www.youtube.com/watch?v=dQw4w9WgXcQ": true,
 		"https://youtube.com/watch?v=dQw4w9WgXcQ":     true,
 		"https://www.youtube.com/watch":               true,
@@ -174,26 +129,7 @@ func TestMatchRule(t *testing.T) {
 		"https://www.youtube.com/watch/x":             false,
 		"https://www.youtube.com/@RickAstleyYT":       false,
 		"https://example.com/watch?v=x":               false,
-	}
-	for raw, want := range cases {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != want {
-			t.Errorf("MatchRule(%s) = %v, want %v", raw, ok, want)
-		}
-	}
-	// Two watch URLs on the same path are distinct page views only because
-	// the rule lists "v" as a query key.
-	if len(rule.QueryKeys) != 1 || rule.QueryKeys[0] != "v" {
-		t.Fatalf("query keys = %v", rule.QueryKeys)
-	}
-	first, _ := url.Parse("https://youtube.com/watch?v=x")
-	second, _ := url.Parse("https://youtube.com/watch?v=y")
-	if first.Query().Get("v") == second.Query().Get("v") {
-		t.Error("expected the two watch URLs to differ by the v query key")
-	}
+	})
 }
 
 func withoutPlayerResponse(t *testing.T, raw []byte) []byte {
@@ -221,7 +157,7 @@ func TestExtractCurrentWatchDOMAfterNavigation(t *testing.T) {
  <ytd-video-owner-renderer><div id="channel-name"><a>Current channel</a></div></ytd-video-owner-renderer>
  <div id="description-inline-expander"><div id="expanded">Current description</div><span id="snippet-text">Duplicate snippet</span></div>
  </ytd-watch-metadata></ytd-watch-flexy>`)
-	_, data := extractRaw(t, raw)
+	_, data := read(t, raw, watchURL)
 	if data.Title != "Current title" || data.Channel != "Current channel" || data.Description != "Current description" {
 		t.Fatalf("current watch data = %+v", data)
 	}
@@ -229,9 +165,6 @@ func TestExtractCurrentWatchDOMAfterNavigation(t *testing.T) {
 		strings.ReplaceAll(string(raw), `video-id="dQw4w9WgXcQ"`, `video-id="previous"`),
 		strings.ReplaceAll(string(raw), "<yt-formatted-string>Current title</yt-formatted-string>", ""),
 	} {
-		u, _ := url.Parse(watchURL)
-		if _, err := (Extractor{}).Extract(context.Background(), []byte(invalid), u); !errors.Is(err, extractor.ErrStale) {
-			t.Fatalf("invalid watch DOM error = %v, want stale", err)
-		}
+		extractortest.Fails(t, Extractor, []byte(invalid), watchURL, extractor.ErrStale)
 	}
 }

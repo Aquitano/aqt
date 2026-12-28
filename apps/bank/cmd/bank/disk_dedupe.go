@@ -65,12 +65,7 @@ type planGroup struct {
 	Extra []view.Place `json:"extra"`
 }
 
-func (cmd *dedupePlanCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *dedupePlanCmd) Run(ctx context.Context, bank *client.Client) error {
 	groups, mounts, err := cmd.plan(ctx, bank)
 	if err != nil {
 		return err
@@ -115,17 +110,17 @@ type dedupeApplyCmd struct {
 	dedupeFlags `embed:""`
 }
 
-func (cmd *dedupeApplyCmd) Run(ctx context.Context, connect connector) error {
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *dedupeApplyCmd) Run(ctx context.Context, bank *client.Client) error {
 	groups, mounts, err := cmd.plan(ctx, bank)
 	if err != nil {
 		return err
 	}
-	res, err := dedupe.Apply(ctx, remote{bank}, groups, mounts, time.Now().Format("20060102-150405"))
+	record := func(ctx context.Context, m store.DedupeMove) error {
+		_, err := client.Call(ctx, bank, server.RecordDiskDedupeMove, server.DedupeMoveInput{ID: m.EntryID,
+			Body: server.DedupeMoveRequest{KeptEntryID: m.KeptEntryID, MovedTo: m.MovedTo}})
+		return err
+	}
+	res, err := dedupe.Apply(ctx, record, groups, mounts, time.Now().Format("20060102-150405"))
 	if cmd.JSON {
 		return errors.Join(err, printJSON(res))
 	}

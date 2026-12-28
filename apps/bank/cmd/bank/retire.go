@@ -25,10 +25,7 @@ type retireCmd struct {
 	JSON           bool     `help:"JSON output."`
 }
 
-func (c *retireCmd) Run(ctx context.Context) error {
-	if err := onTheBox("retire", "deletes rows from the server's own database"); err != nil {
-		return err
-	}
+func (c *retireCmd) Run(ctx context.Context, a *localArchive) error {
 	var replacements map[string]string
 	if c.ReplacementMap != "" {
 		var err error
@@ -36,12 +33,7 @@ func (c *retireCmd) Run(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", c.ReplacementMap, err)
 		}
 	}
-	st, err := openStore(ctx)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	res, err := st.RetireMessages(ctx, store.RetireOptions{
+	res, err := a.Store.RetireMessages(ctx, store.RetireOptions{
 		Source: c.Source, ExternalPrefixes: c.ExternalPrefix, Replacements: replacements, Reason: c.Reason, Apply: c.Apply,
 	})
 	if err != nil {
@@ -51,7 +43,7 @@ func (c *retireCmd) Run(ctx context.Context) error {
 		return printJSON(res)
 	}
 	for _, p := range res.Prefixes {
-		fmt.Printf("%s %q: %s, %s\n", res.Source, p.Prefix, plural(int(p.Messages), "message"), plural(int(p.Attachments), "attachment"))
+		fmt.Printf("%s %q: %s, %s\n", res.Source, p.Prefix, pluralCount(p.Messages, "message"), pluralCount(p.Attachments, "attachment"))
 		for _, m := range p.Samples {
 			fmt.Printf("  %s  %s  %s  %s", m.Ref, formatSent(m.SentAt, time.DateOnly), m.ExternalID, excerpt(m.Subject, 60))
 			if m.Replacement != "" {
@@ -70,10 +62,10 @@ func (c *retireCmd) Run(ctx context.Context) error {
 		}
 	}
 	if !res.Applied {
-		fmt.Printf("dry run: %s would be retired; pass --apply to delete them and write tombstones\n", plural(int(res.Messages), "message"))
+		fmt.Printf("dry run: %s would be retired; pass --apply to delete them and write tombstones\n", pluralCount(res.Messages, "message"))
 		return nil
 	}
-	fmt.Printf("retired %s\n", plural(int(res.Retired), "message"))
+	fmt.Printf("retired %s\n", pluralCount(res.Retired, "message"))
 	return nil
 }
 

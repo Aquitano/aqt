@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
+	"github.com/aquitano/aqt/packages/go/extract"
 )
 
 const multipartMail = "From: =?UTF-8?Q?Bj=C3=B6rn?= <bjoern@example.com>\r\n" +
@@ -37,11 +38,29 @@ const multipartMail = "From: =?UTF-8?Q?Bj=C3=B6rn?= <bjoern@example.com>\r\n" +
 	"JVBERi0xLjQK\r\n" +
 	"--OUTER--\r\n"
 
-func TestParseMultipart(t *testing.T) {
-	m, err := Parse([]byte(multipartMail))
+func parseMail(t *testing.T, raw string) *Message {
+	t.Helper()
+	m, err := Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return m
+}
+
+func splitMbox(t *testing.T, mbox string) []string {
+	t.Helper()
+	var msgs []string
+	if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
+		msgs = append(msgs, string(raw))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return msgs
+}
+
+func TestParseMultipart(t *testing.T) {
+	m := parseMail(t, multipartMail)
 	if m.From != "Björn <bjoern@example.com>" {
 		t.Errorf("From = %q", m.From)
 	}
@@ -70,15 +89,12 @@ func TestParseMultipart(t *testing.T) {
 }
 
 func TestOversizedMessageIDFallsBackToContentKey(t *testing.T) {
-	raw := []byte("Message-ID: <" + strings.Repeat("x", 3000) + "@example.com>\r\nSubject: spam\r\n\r\nbody\r\n")
-	m, err := Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := "Message-ID: <" + strings.Repeat("x", 3000) + "@example.com>\r\nSubject: spam\r\n\r\nbody\r\n"
+	m := parseMail(t, raw)
 	if m.MessageID != "" {
 		t.Errorf("MessageID kept at %d bytes", len(m.MessageID))
 	}
-	if got, want := defaultExternalID(m, raw), content.Sum(raw).String(); got != want {
+	if got, want := defaultExternalID(m, []byte(raw)), content.Sum([]byte(raw)).String(); got != want {
 		t.Errorf("external id = %q, want the content digest %q", got, want)
 	}
 	if !slices.ContainsFunc(m.Warnings, func(w string) bool { return strings.Contains(w, "key limit") }) {
@@ -86,29 +102,13 @@ func TestOversizedMessageIDFallsBackToContentKey(t *testing.T) {
 	}
 }
 
-func TestParseHTMLOnly(t *testing.T) {
-	mail := "From: a@example.com\r\nSubject: hi\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
-		"<html><head><style>p{color:red}</style></head><body><p>line one</p><p>line &amp; two</p></body></html>"
-	m, err := Parse([]byte(mail))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "line one\nline & two"; m.Body != want {
-		t.Errorf("Body = %q, want %q", m.Body, want)
-	}
-}
-
 // Old mail writes headers as raw 8-bit bytes instead of encoded words. Those
 // bytes must be reinterpreted (Windows-1252) before storage turns them into
 // unrecoverable U+FFFD — the body of the same message already decodes fine.
 func TestRawEightBitHeaderIsDecoded(t *testing.T) {
-	raw := []byte("From: J\xfcrgen <j@example.com>\r\n" +
-		"Subject: Gru\xdf aus M\xfcnchen, caf\xe9\r\n" +
+	m := parseMail(t, "From: J\xfcrgen <j@example.com>\r\n"+
+		"Subject: Gru\xdf aus M\xfcnchen, caf\xe9\r\n"+
 		"Date: Mon, 13 May 2024 21:08:00 +0200\r\n\r\nbody\r\n")
-	m, err := Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if m.Subject != "Gruß aus München, café" {
 		t.Errorf("Subject = %q", m.Subject)
 	}
@@ -116,34 +116,9 @@ func TestRawEightBitHeaderIsDecoded(t *testing.T) {
 		t.Errorf("From = %q", m.From)
 	}
 	// Encoded words must keep decoding exactly as before.
-	enc, err := Parse([]byte("Subject: =?ISO-8859-1?Q?Gru=DF?=\r\n\r\nbody\r\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	enc := parseMail(t, "Subject: =?ISO-8859-1?Q?Gru=DF?=\r\n\r\nbody\r\n")
 	if enc.Subject != "Gruß" {
 		t.Errorf("encoded-word Subject = %q", enc.Subject)
-	}
-}
-
-func TestSplitMboxUnquotedFromLine(t *testing.T) {
-	// mboxo producers (Thunderbird) do not quote body lines starting with
-	// "From "; only a "From " line after a blank line is a separator.
-	mbox := "From 1@xxx Mon May 13 21:08:00 2024\n" +
-		"From: a@example.com\nSubject: first\n\nline one\nFrom now on, this is body text\nline three\n\n" +
-		"From 2@xxx Mon May 13 21:09:00 2024\n" +
-		"From: b@example.com\nSubject: second\n\nbody two\n"
-	var msgs []string
-	if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
-		msgs = append(msgs, string(raw))
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 2 {
-		t.Fatalf("got %d messages, want 2: %q", len(msgs), msgs)
-	}
-	if !strings.Contains(msgs[0], "From now on, this is body text\nline three") {
-		t.Errorf("body with unquoted From line was truncated: %q", msgs[0])
 	}
 }
 
@@ -153,10 +128,7 @@ func TestInlineImageWithoutFilenameKept(t *testing.T) {
 		"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>see image</p>\r\n" +
 		"--B\r\nContent-Type: image/png\r\nContent-ID: <img1>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n" +
 		"--B--\r\n"
-	m, err := Parse([]byte(mail))
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := parseMail(t, mail)
 	if len(m.Attachments) != 1 || m.Attachments[0].MimeType != "image/png" {
 		t.Fatalf("inline image dropped: %+v", m.Attachments)
 	}
@@ -170,13 +142,7 @@ func TestSplitMbox(t *testing.T) {
 		"From: a@example.com\nSubject: first\n\nbody one\n>From quoted line\n\n" +
 		"From 5678@xxx Mon May 13 21:09:00 2024\n" +
 		"From: b@example.com\nSubject: second\n\nbody two\n"
-	var msgs []string
-	if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
-		msgs = append(msgs, string(raw))
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	msgs := splitMbox(t, mbox)
 	if len(msgs) != 2 {
 		t.Fatalf("got %d messages, want 2", len(msgs))
 	}
@@ -206,39 +172,8 @@ func TestSplitMboxBoundsARunawayMessage(t *testing.T) {
 	}
 }
 
-func TestBlankPlainAlternativeFallsBackToHTML(t *testing.T) {
-	build := func(plain string) []byte {
-		return []byte("From: a@example.com\r\nSubject: hi\r\nMIME-Version: 1.0\r\n" +
-			"Content-Type: multipart/alternative; boundary=B\r\n\r\n" +
-			"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + plain + "\r\n" +
-			"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>the real body</p>\r\n" +
-			"--B--\r\n")
-	}
-	for name, plain := range map[string]string{"empty": "", "whitespace": "   \r\n\t"} {
-		t.Run(name, func(t *testing.T) {
-			m, err := Parse(build(plain))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if m.Body != "the real body" {
-				t.Errorf("Body = %q, want the HTML alternative", m.Body)
-			}
-		})
-	}
-	t.Run("nonempty plain still wins", func(t *testing.T) {
-		m, err := Parse(build("plain wins"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if m.Body != "plain wins" {
-			t.Errorf("Body = %q, want the plain alternative", m.Body)
-		}
-	})
-}
-
 // stubPlain and stubHTML are the two halves of a mail whose plain alternative
-// is a template and whose HTML part is the message. Shared with the body
-// healer's test, which needs mail that used to import as the stub.
+// is a template and whose HTML part is the message.
 const stubPlain = "Diese Nachricht ist im HTML-Format. Bitte oeffnen Sie sie in einem Mail-Programm, " +
 	"das HTML anzeigen kann.\r\n\r\n--\r\nMusterbank AG, Sitz Muenchen, HRB 12345. " +
 	"Diese E-Mail enthaelt vertrauliche Informationen."
@@ -255,21 +190,31 @@ const stubHTML = "<p>Sehr geehrter Herr Breindl,</p>" +
 	"ausgefuehrt. Eine gesonderte Benachrichtigung erhalten Sie in diesem Fall nicht.</p>" +
 	"<p>Mit freundlichen Gruessen<br>Ihre Musterbank</p>"
 
-// Some senders fill the text/plain alternative with a template — a "view this
-// in HTML" line and a legal footer — and put what they actually wrote only in
-// the HTML part. Preferring plain there archives the footer and loses the mail.
-func TestStubPlainAlternativeLosesToHTML(t *testing.T) {
-	mail := "From: bank@example.com\r\nSubject: Dauerauftrag\r\nMIME-Version: 1.0\r\n" +
+func alternative(plain, html string) string {
+	return "From: a@example.com\r\nSubject: hi\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/alternative; boundary=B\r\n\r\n" +
-		"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + stubPlain + "\r\n" +
-		"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + stubHTML + "\r\n" +
+		"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + plain + "\r\n" +
+		"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html + "\r\n" +
 		"--B--\r\n"
-	m, err := Parse([]byte(mail))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(m.Body, "Dauerauftrag ueber 450,00 EUR") {
-		t.Errorf("Body = %q, want the HTML part the sender actually wrote", m.Body)
+}
+
+func TestBodyPrefersTheTextTheSenderWrote(t *testing.T) {
+	const css = "96 body, table, td, div, p, span, a, strong, h1, h2 { font-family: Arial, sans-serif !important; mso-hyphenate: none; }\nDeine Fahrt hat Dir gefallen?"
+	for name, tc := range map[string]struct{ mail, want string }{
+		"html only": {"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			"<html><head><style>p{color:red}</style></head><body><p>line one</p><p>line &amp; two</p></body></html>", "line one\nline & two"},
+		"plain":            {alternative("plain wins", "<p>the real body</p>"), "plain wins"},
+		"empty plain":      {alternative("", "<p>the real body</p>"), "the real body"},
+		"whitespace plain": {alternative("   \r\n\t", "<p>the real body</p>"), "the real body"},
+		"plain is a stub":  {alternative(stubPlain, stubHTML), extract.StripHTML(stubHTML)},
+		// Some bulk senders dump the HTML with its <style> as the plain part.
+		"plain is css":           {alternative(css, "<p>Deine Fahrt hat Dir gefallen?</p>"), "Deine Fahrt hat Dir gefallen?"},
+		"css with nothing else":  {"Content-Type: text/plain; charset=utf-8\r\n\r\n" + css, css},
+		"braces that are no css": {alternative("Hi! The meeting {tentatively} moved to Friday. This is important!", "<p>html</p>"), "Hi! The meeting {tentatively} moved to Friday. This is important!"},
+	} {
+		if got := parseMail(t, tc.mail).Body; got != tc.want {
+			t.Errorf("%s: Body = %q, want %q", name, got, tc.want)
+		}
 	}
 }
 
@@ -341,10 +286,7 @@ func TestNamedInlineTextIsBody(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := Parse([]byte(tc.mail))
-			if err != nil {
-				t.Fatal(err)
-			}
+			m := parseMail(t, tc.mail)
 			if m.Body != tc.wantBody {
 				t.Errorf("Body = %q, want %q", m.Body, tc.wantBody)
 			}
@@ -367,10 +309,7 @@ func TestMalformedContentType(t *testing.T) {
 			"--B\r\nContent-Type: text/plain\r\n\r\nreadable text\r\n" +
 			"--B\r\nContent-Type: application/pdf; name=\"x.pdf\"\r\n\r\nPDFBYTES\r\n" +
 			"--B--\r\n"
-		m, err := Parse([]byte(mail))
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := parseMail(t, mail)
 		if m.Body != "readable text" {
 			t.Errorf("Body = %q", m.Body)
 		}
@@ -387,10 +326,7 @@ func TestMalformedContentType(t *testing.T) {
 			"Content-Type: multipart/mixed;;;\r\n\r\n" +
 			"--WHATEVER\r\nContent-Type: text/plain\r\n\r\nsome text\r\n" +
 			"--WHATEVER--\r\n"
-		m, err := Parse([]byte(mail))
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := parseMail(t, mail)
 		if strings.Contains(m.Body, "--WHATEVER") || strings.Contains(m.Body, "Content-Type:") {
 			t.Errorf("raw multipart syntax was indexed as the body: %q", m.Body)
 		}
@@ -412,10 +348,7 @@ func TestMalformedContentType(t *testing.T) {
 			"--OUTER\r\nContent-Type: multipart/alternative\r\n\r\n" +
 			"--INNER\r\nContent-Type: text/plain\r\n\r\ninner text\r\n--INNER--\r\n" +
 			"--OUTER--\r\n"
-		m, err := Parse([]byte(mail))
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := parseMail(t, mail)
 		if m.Body != "outer text" {
 			t.Errorf("Body = %q, want only the readable part", m.Body)
 		}
@@ -425,46 +358,13 @@ func TestMalformedContentType(t *testing.T) {
 	})
 }
 
-func TestSplitMboxSeparatorAfterNonblankLine(t *testing.T) {
-	// Gmail Takeout writes the numeric zone before the year; Thunderbird
-	// writes a bare "-" as the address. Neither message here ends on a blank
-	// line, which is exactly what the old previous-line heuristic missed.
-	mbox := "From 1@xxx Mon May 13 21:08:00 +0000 2024\n" +
-		"From: a@example.com\nSubject: first\n\nbody one\n" +
-		"From - Mon May 13 21:09:00 2024\n" +
-		"From: b@example.com\nSubject: second\n\nbody two\n"
-	var msgs []string
-	if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
-		msgs = append(msgs, string(raw))
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 2 {
-		t.Fatalf("got %d messages, want 2: %q", len(msgs), msgs)
-	}
-	if !strings.Contains(msgs[0], "Subject: first") || !strings.Contains(msgs[1], "Subject: second") {
-		t.Errorf("messages split wrongly: %q", msgs)
-	}
-}
-
-func TestSplitMboxBodyLineAfterBlankLineIsNotASeparator(t *testing.T) {
-	// The shape of the envelope, not the blank line before it, is what makes a
-	// separator — otherwise ordinary prose splits a message in half.
-	mbox := "From 1@xxx Mon May 13 21:08:00 2024\n" +
-		"From: a@example.com\nSubject: only\n\nline one\n\nFrom then on we agreed\nline three\n"
-	var msgs []string
-	if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
-		msgs = append(msgs, string(raw))
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 1 {
-		t.Fatalf("got %d messages, want 1: %q", len(msgs), msgs)
-	}
-	if !strings.Contains(msgs[0], "From then on we agreed\nline three") {
-		t.Errorf("body was truncated: %q", msgs[0])
+func TestSplitMboxKeepsProseThatStartsWithFrom(t *testing.T) {
+	// The shape of the envelope makes a separator, not the blank line before
+	// it: mboxo producers such as Thunderbird do not quote these lines.
+	msgs := splitMbox(t, "From 1@xxx Mon May 13 21:08:00 2024\n"+
+		"From: a@example.com\nSubject: only\n\nline one\nFrom now on, this is body\n\nFrom then on we agreed\nline three\n")
+	if len(msgs) != 1 || !strings.Contains(msgs[0], "line one\nFrom now on, this is body\n\nFrom then on we agreed\nline three") {
+		t.Errorf("got %q, want one whole message", msgs)
 	}
 }
 
@@ -482,13 +382,7 @@ func TestSplitMboxDialects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mbox := env[0] + "\nFrom: a@example.com\nSubject: first\n\nbody one\n" +
 				env[1] + "\nFrom: b@example.com\nSubject: second\n\nbody two\n"
-			var msgs []string
-			if err := SplitMbox(strings.NewReader(mbox), func(raw []byte) error {
-				msgs = append(msgs, string(raw))
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			msgs := splitMbox(t, mbox)
 			if len(msgs) != 2 {
 				t.Fatalf("got %d messages, want 2: %q", len(msgs), msgs)
 			}
@@ -496,52 +390,5 @@ func TestSplitMboxDialects(t *testing.T) {
 				t.Errorf("messages split wrongly: %q", msgs)
 			}
 		})
-	}
-}
-
-// Some bulk senders generate the text/plain alternative by dumping the HTML
-// including its <style> content. Such a part must lose to the HTML part; a
-// message with only the junk part still keeps it rather than going empty.
-func TestCSSJunkPlainPartLosesToHTML(t *testing.T) {
-	junk := "96 body, table, td, div, p, span, a, strong, h1, h2 { font-family: Arial, sans-serif !important; mso-hyphenate: none; }\nDeine Fahrt hat Dir gefallen?"
-	mail := "From: a@example.com\r\nSubject: hi\r\n" +
-		"Content-Type: multipart/alternative; boundary=B\r\n\r\n" +
-		"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + junk + "\r\n" +
-		"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
-		"<html><body><p>Deine Fahrt hat Dir gefallen?</p></body></html>\r\n--B--\r\n"
-	m, err := Parse([]byte(mail))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "Deine Fahrt hat Dir gefallen?"; m.Body != want {
-		t.Errorf("Body = %q, want %q (css junk plain must lose to html)", m.Body, want)
-	}
-
-	plainOnly := "From: a@example.com\r\nSubject: hi\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + junk
-	m, err = Parse([]byte(plainOnly))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.Body == "" {
-		t.Error("junk plain part with no alternative must still be kept")
-	}
-}
-
-func TestLeadsWithCSS(t *testing.T) {
-	for _, s := range []string{
-		"body, td { font-family: Arial !important; }",
-		"96  h1, h2 {\nmso-hyphenate: none; }",
-	} {
-		if !leadsWithCSS(s) {
-			t.Errorf("leadsWithCSS(%q) = false, want true", s)
-		}
-	}
-	for _, s := range []string{
-		"Hi! The meeting {tentatively} moved to Friday. This is important!",
-		"Normal newsletter text with a link https://example.com and nothing else.",
-	} {
-		if leadsWithCSS(s) {
-			t.Errorf("leadsWithCSS(%q) = true, want false", s)
-		}
 	}
 }

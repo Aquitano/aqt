@@ -1,31 +1,27 @@
 import { Button } from "@aqt/ui/components/button";
 import { Tabs, TabsList, TabsTrigger } from "@aqt/ui/components/tabs";
 import { cn } from "@aqt/ui/lib/utils";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ArrowLeft, Landmark } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { DetailPane } from "@/components/detail-pane";
-import { getStats } from "@/lib/api";
+import { useStats } from "@/lib/api";
 import {
   isView,
   navigate,
-  readSearch,
   readSelection,
   replacingHistoryDuring,
   select,
-  useLocation,
-  writeSearch,
+  useURLParams,
   writeSelection,
   type View,
 } from "@/lib/navigation";
 import { AttachmentsView } from "@/views/attachments";
-import { ALL_SOURCES, BrowseView } from "@/views/browse";
-import { CollectionsView } from "@/views/collections";
+import { BrowseView } from "@/views/browse";
 import { ContactsView } from "@/views/contacts";
 import { ImportsView } from "@/views/imports";
-import { LibraryView, ActivityView } from "@/views/library";
-import { MediaFilesView } from "@/views/media-files";
+import { ActivityView, CollectionsView, LibraryView, MediaFilesView } from "@/views/library";
 import { SearchView } from "@/views/search";
 import { StatsView } from "@/views/stats";
 
@@ -40,21 +36,45 @@ function setView(view: View) {
   });
 }
 
+function ViewTabs({
+  className,
+  value,
+  tabs,
+}: {
+  className: string;
+  value: View;
+  tabs: { value: View; label: string }[];
+}) {
+  return (
+    <Tabs
+      className={className}
+      value={value}
+      onValueChange={(next) => {
+        if (typeof next === "string" && isView(next)) setView(next);
+      }}
+    >
+      <TabsList className="w-max">
+        {tabs.map((tab) => (
+          <TabsTrigger key={tab.value} value={tab.value}>
+            {tab.label}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
+}
+
 function Shell() {
-  const location = useLocation();
-  const url = new URLSearchParams(location);
+  const url = useURLParams();
   const requestedView =
     url.get("view") || (url.has("message") || url.has("q") ? "search" : "library");
   const view = isView(requestedView) ? requestedView : "search";
   const selection = readSelection(url);
-  const searchParams = readSearch(url);
-  const browseSource = url.get("browseSource") || ALL_SOURCES;
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRef = useRef<HTMLButtonElement>(null);
 
-  const statsQ = useQuery({ queryKey: ["stats"], queryFn: getStats });
-  const stats = statsQ.data ?? [];
-  const total = stats.reduce((a, s) => a + s.messages, 0);
+  const stats = useStats();
+  const total = stats.data?.reduce((sum, source) => sum + source.messages, 0);
 
   // Global keys: "/" focuses search, arrows (or j/k) walk the list pane.
   useEffect(() => {
@@ -112,35 +132,24 @@ function Shell() {
           <span>aqt-bank</span>
         </h1>
         <div className="order-3 min-w-0 basis-full overflow-x-auto lg:order-none lg:flex-1 lg:basis-auto">
-          <Tabs
+          <ViewTabs
+            className="w-max"
             value={view === "attachments" ? "media-files" : view}
-            onValueChange={(value) => {
-              if (typeof value === "string" && isView(value)) setView(value);
-            }}
-          >
-            <TabsList className="w-max">
-              {(
-                [
-                  { value: "library", label: "Library" },
-                  { value: "activity", label: "Activity" },
-                  { value: "collections", label: "Collections" },
-                  { value: "search", label: "Search" },
-                  { value: "browse", label: "Messages" },
-                  { value: "media-files", label: "Files" },
-                  { value: "contacts", label: "Contacts" },
-                  { value: "imports", label: "Imports" },
-                  { value: "stats", label: "Sources" },
-                ] as const
-              ).map((tab) => (
-                <TabsTrigger key={tab.value} value={tab.value}>
-                  {tab.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
+            tabs={[
+              { value: "library", label: "Library" },
+              { value: "activity", label: "Activity" },
+              { value: "collections", label: "Collections" },
+              { value: "search", label: "Search" },
+              { value: "browse", label: "Messages" },
+              { value: "media-files", label: "Files" },
+              { value: "contacts", label: "Contacts" },
+              { value: "imports", label: "Imports" },
+              { value: "stats", label: "Sources" },
+            ]}
+          />
         </div>
         <div className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {statsQ.isError
+          {stats.isError
             ? "Archive unavailable"
             : total
               ? `${total.toLocaleString("en")} messages`
@@ -152,15 +161,7 @@ function Shell() {
         <ImportsView />
       ) : view === "stats" ? (
         <main className="min-h-0 flex-1 overflow-y-auto">
-          <StatsView
-            stats={stats}
-            onOpenSource={(s) => {
-              navigate((params) => {
-                params.set("browseSource", s);
-                params.set("view", "browse");
-              });
-            }}
-          />
+          <StatsView />
         </main>
       ) : (
         <main className="flex min-h-0 flex-1">
@@ -170,52 +171,24 @@ function Shell() {
               selection ? "hidden" : "flex",
             )}
           >
-            {view === "library" && <LibraryView selection={selection} />}
-            {view === "activity" && <ActivityView selection={selection} />}
-            {view === "collections" && <CollectionsView selection={selection} />}
             {(view === "attachments" || view === "media-files") && (
-              <Tabs
+              <ViewTabs
                 className="shrink-0 px-4 pt-4"
                 value={view}
-                onValueChange={(value) => {
-                  if (typeof value === "string" && isView(value)) setView(value);
-                }}
-              >
-                <TabsList>
-                  <TabsTrigger value="media-files">Library files</TabsTrigger>
-                  <TabsTrigger value="attachments">Message attachments</TabsTrigger>
-                </TabsList>
-              </Tabs>
-            )}
-            {view === "media-files" && <MediaFilesView selection={selection} />}
-            {view === "search" && (
-              <SearchView
-                params={searchParams}
-                onSearch={(search) =>
-                  navigate((params) => {
-                    writeSearch(params, search);
-                    writeSelection(params, null);
-                  })
-                }
-                stats={stats}
-                selection={selection}
-                onSelect={select}
-                searchRef={searchRef}
+                tabs={[
+                  { value: "media-files", label: "Library files" },
+                  { value: "attachments", label: "Message attachments" },
+                ]}
               />
             )}
-            {view === "browse" && (
-              <BrowseView
-                stats={stats}
-                selection={selection}
-                onSelect={select}
-                source={browseSource}
-                onSourceChange={(source) =>
-                  navigate((params) => params.set("browseSource", source))
-                }
-              />
-            )}
-            {view === "attachments" && <AttachmentsView onSelect={select} />}
-            {view === "contacts" && <ContactsView selection={selection} onSelect={select} />}
+            {view === "library" && <LibraryView />}
+            {view === "activity" && <ActivityView />}
+            {view === "collections" && <CollectionsView />}
+            {view === "media-files" && <MediaFilesView />}
+            {view === "attachments" && <AttachmentsView />}
+            {view === "search" && <SearchView searchRef={searchRef} />}
+            {view === "browse" && <BrowseView />}
+            {view === "contacts" && <ContactsView />}
           </div>
           <div
             className={cn(

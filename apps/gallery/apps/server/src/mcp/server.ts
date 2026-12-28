@@ -112,7 +112,7 @@ async function invoke(caller: Caller, path: string, input: unknown): Promise<unk
  * ownership/permission checks behind both surfaces.
  */
 export function createGalleryMcpServer(session: Session): McpServer {
-  const caller = createCaller({ auth: null, session });
+  const caller = createCaller({ session });
 
   const server = new McpServer(
     { name: "aqt-gallery", version: "1.0.0" },

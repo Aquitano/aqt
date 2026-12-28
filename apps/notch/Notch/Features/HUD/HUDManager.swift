@@ -2,19 +2,14 @@ import ApplicationServices
 import NotchCore
 import SwiftUI
 
-/// Volume/brightness HUD in two tiers. Listen-only observes media keys and
-/// shows the overlay alongside the system HUD. With "Replace the system HUD"
-/// on (and Accessibility granted) the tap consumes the keys, this manager
-/// applies the change itself, and the native HUD never appears. A key the
-/// hardware can't honour (external-display brightness, an unwritable device)
-/// is passed back to the system — never swallowed into a no-op.
+/// Listen-only, the overlay shows alongside the system HUD. With "Replace the system HUD" on, the tap consumes the
+/// keys and this manager applies them. A key the hardware cannot honour goes back to the system.
 @MainActor
 @Observable
 final class HUDManager {
     private(set) var isVisible = false
     private(set) var kind: HUDKind = .volume
     private(set) var value: Double = 0
-    /// True while the consuming tap is active (we own the keys and the HUD).
     private(set) var replacingSystemHUD = false
 
     private let diagnostics: Diagnostics

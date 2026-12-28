@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -98,21 +97,14 @@ func Sweep(ctx context.Context, inboxDir string, kinds []string, route Router) (
 	}
 	for _, kind := range kinds {
 		entries, err := os.ReadDir(filepath.Join(inboxDir, kind))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if err != nil && !os.IsNotExist(err) {
 			return res, err
 		}
-		names := make([]string, 0, len(entries))
 		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), ".") {
-				names = append(names, e.Name())
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
 			}
-		}
-		sort.Strings(names) // a deterministic order makes a re-run comparable
-		for _, name := range names {
-			path := filepath.Join(inboxDir, kind, name)
+			path := filepath.Join(inboxDir, kind, e.Name())
 			if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < settleWindow {
 				res.Files = append(res.Files, FileResult{
 					Path: path, Kind: kind, Disposition: Settling,
@@ -147,24 +139,13 @@ func sweepOne(ctx context.Context, inboxDir, kind, path string, route Router) (F
 	if raw.ID != 0 {
 		fr.RawInput = &raw
 	}
+	rejected := raw.Report.Issues[ingest.Rejected]
 	switch {
-	case err != nil && fail.IsOp(err):
-		fr.Disposition = Failed
-		fr.Detail = err.Error()
+	case fail.IsOp(err):
+		fr.Disposition, fr.Detail = Failed, err.Error()
 		return fr, err
 	case err != nil:
-		fr.Disposition = Rejected
-		fr.Detail = err.Error()
-		moved, moveErr := file(inboxDir, rejectedDir, kind, path)
-		fr.MovedTo = moved
-		return fr, moveErr
-	}
-	rejected := raw.Report.Issues[ingest.Rejected]
-	if rejected > 0 {
-		fr.Detail = fmt.Sprintf("%d record(s) rejected", rejected)
-	}
-	bucket := doneDir
-	switch {
+		fr.Disposition, fr.Detail = Rejected, err.Error()
 	case raw.Report.Stored() > 0:
 		fr.Disposition = Imported
 	case raw.Report.Known() > 0:
@@ -173,13 +154,18 @@ func sweepOne(ctx context.Context, inboxDir, kind, path string, route Router) (F
 		// The importer read the file but kept none of it; calling that
 		// "imported" would file a problem away as a success.
 		fr.Disposition = Rejected
-		bucket = rejectedDir
 	default:
 		fr.Disposition = Imported // read fine, had nothing to add
 	}
-	moved, moveErr := file(inboxDir, bucket, kind, path)
-	fr.MovedTo = moved
-	return fr, moveErr
+	if err == nil && rejected > 0 {
+		fr.Detail = fmt.Sprintf("%d record(s) rejected", rejected)
+	}
+	bucket := doneDir
+	if fr.Disposition == Rejected {
+		bucket = rejectedDir
+	}
+	fr.MovedTo, err = file(inboxDir, bucket, kind, path)
+	return fr, err
 }
 
 // file moves a processed entry out of the drop zone, never overwriting an

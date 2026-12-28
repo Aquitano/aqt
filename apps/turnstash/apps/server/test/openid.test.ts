@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
 import { ConfigProvider, Effect, Layer, Result } from "effect";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 import { ServerConfigLive } from "../src/config.ts";
 import { OpenId, OpenIdLive } from "../src/openid.ts";
@@ -8,57 +9,33 @@ import { OpenId, OpenIdLive } from "../src/openid.ts";
 const issuer = "https://issuer.test/application/o/turnstash/";
 const clientId = "turnstash";
 const subject = "owner";
-const config = ServerConfigLive.pipe(
-  Layer.provide(
-    ConfigProvider.layer(
-      ConfigProvider.fromUnknown({
-        DATABASE_URL: "postgres://unused",
-        OIDC_ISSUER: issuer,
-        OIDC_CLIENT_ID: clientId,
-        OIDC_CLIENT_SECRET: "client-secret",
-        OIDC_ADMIN_SUBJECT: subject,
-        APP_ORIGIN: "https://turnstash.test",
-      }),
-    ),
-  ),
-);
-const provider = OpenIdLive.pipe(Layer.provide(config));
-
-const signingKey = await crypto.subtle.generateKey(
-  {
-    name: "RSASSA-PKCS1-v1_5",
-    modulusLength: 2048,
-    publicExponent: new Uint8Array([1, 0, 1]),
-    hash: "SHA-256",
-  },
-  true,
-  ["sign", "verify"],
-);
-const jwk = {
-  ...(await crypto.subtle.exportKey("jwk", signingKey.publicKey)),
-  kid: "test-key",
-  alg: "RS256",
-  use: "sig",
+const settings = {
+  OIDC_ISSUER: issuer,
+  OIDC_CLIENT_ID: clientId,
+  OIDC_CLIENT_SECRET: "client-secret",
+  OIDC_ADMIN_SUBJECT: subject,
+  APP_ORIGIN: "https://turnstash.test",
 };
-const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const signedToken = async (claims: Record<string, unknown>, invalidSignature: boolean) => {
-  const input = `${encode({ alg: "RS256", kid: jwk.kid })}.${encode(claims)}`;
-  const signature = new Uint8Array(
-    await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      signingKey.privateKey,
-      new TextEncoder().encode(input),
+const configOf = (values: Record<string, string>) =>
+  ServerConfigLive.pipe(
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ DATABASE_URL: "postgres://unused", ...values }),
+      ),
     ),
   );
-  if (invalidSignature) signature[0] = (signature[0] ?? 0) ^ 1;
-  return `${input}.${Buffer.from(signature).toString("base64url")}`;
-};
+const provider = OpenIdLive.pipe(Layer.provide(configOf(settings)));
+
+const signingKey = await generateKeyPair("RS256");
+const forgedKey = await generateKeyPair("RS256");
+const header = { alg: "RS256", kid: "test-key" };
+const jwk = { ...(await exportJWK(signingKey.publicKey)), ...header, use: "sig" };
 
 test("OpenID uses PKCE and rejects invalid state, nonce, issuer, audience, subject and signatures", async () => {
   let nonce = "";
   let verifier = "";
   let overrides: Record<string, unknown> = {};
-  let invalidSignature = false;
+  let { privateKey } = signingKey;
   let exchanges = 0;
   const upstream = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -87,19 +64,18 @@ test("OpenID uses PKCE and rejects invalid state, nonce, issuer, audience, subje
             token_type: "Bearer",
             access_token: "unused-access-token",
             expires_in: 3600,
-            id_token: await signedToken(
-              {
-                iss: issuer,
-                aud: clientId,
-                sub: subject,
-                name: "Owner",
-                nonce,
-                iat: now,
-                exp: now + 3600,
-                ...overrides,
-              },
-              invalidSignature,
-            ),
+            id_token: await new SignJWT({
+              iss: issuer,
+              aud: clientId,
+              sub: subject,
+              name: "Owner",
+              nonce,
+              iat: now,
+              exp: now + 3600,
+              ...overrides,
+            })
+              .setProtectedHeader(header)
+              .sign(privateKey),
           });
         }
         throw new Error(`Unexpected OpenID request: ${url}`);
@@ -141,9 +117,9 @@ test("OpenID uses PKCE and rejects invalid state, nonce, issuer, audience, subje
           expect(failure.step).toBe(step);
         }
         overrides = {};
-        invalidSignature = true;
+        privateKey = forgedKey.privateKey;
         expect((yield* client.finish(callback, login).pipe(Effect.flip)).step).toBe("exchange");
-        invalidSignature = false;
+        privateKey = signingKey.privateKey;
         const before = exchanges;
         callback.searchParams.set("state", "wrong");
         expect((yield* client.finish(callback, login).pipe(Effect.flip)).step).toBe("exchange");
@@ -159,24 +135,10 @@ test("incomplete OIDC configuration fails instead of enabling the admin token", 
   for (const values of [
     { ADMIN_TOKEN: "" },
     { OIDC_ISSUER: issuer, ADMIN_TOKEN: "legacy-token" },
-    {
-      OIDC_ISSUER: issuer,
-      OIDC_CLIENT_ID: clientId,
-      OIDC_CLIENT_SECRET: "",
-      OIDC_ADMIN_SUBJECT: subject,
-      APP_ORIGIN: "https://turnstash.test",
-    },
+    { ...settings, OIDC_CLIENT_SECRET: "" },
   ]) {
     const result = await Effect.runPromise(
-      Layer.build(ServerConfigLive).pipe(
-        Effect.scoped,
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({ DATABASE_URL: "postgres://unused", ...values }),
-          ),
-        ),
-        Effect.result,
-      ),
+      Layer.build(configOf(values)).pipe(Effect.scoped, Effect.result),
     );
     expect(Result.isFailure(result)).toBe(true);
   }

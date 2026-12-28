@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"github.com/aquitano/aqt/apps/bank/internal/client"
 	"github.com/aquitano/aqt/apps/bank/internal/collect/imapsync"
@@ -39,8 +37,6 @@ func (c *imapCmd) Run(ctx context.Context) error {
 		}
 		return encoder.Encode(statuses)
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if c.Check {
 		mailboxes, err := imapsync.Check(ctx, config)
 		return errors.Join(err, encoder.Encode(mailboxes))

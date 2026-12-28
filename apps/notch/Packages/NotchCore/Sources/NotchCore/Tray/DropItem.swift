@@ -14,14 +14,6 @@ package struct TrayStore: Codable, Equatable, Sendable {
         self.items = items
     }
 
-    package static var empty: TrayStore {
-        TrayStore(
-            schemaVersion: currentSchemaVersion,
-            collections: [.shelf],
-            items: []
-        )
-    }
-
     package var normalized: TrayStore {
         var copy = self
         copy.schemaVersion = Self.currentSchemaVersion
@@ -70,9 +62,7 @@ package enum TrayItemKind: String, Codable, Equatable, Hashable, Sendable {
     case url
 }
 
-/// One materialized payload in Notch-owned storage. Every item kind has a
-/// managed representation, so previews and outbound drags never depend on a
-/// provider-temporary URL.
+/// Every kind has a managed file, so previews and drags never depend on a provider's temporary URL.
 package struct TrayItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     package var id: UUID
     package var kind: TrayItemKind
@@ -87,11 +77,6 @@ package struct TrayItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     package var collectionID: UUID
     package var isPinned: Bool
     package var cleanupError: Bool? = nil
-
-    package var fileName: String {
-        get { displayName }
-        set { displayName = newValue }
-    }
 
     package var contentType: UTType {
         UTType(typeIdentifier) ?? .data
@@ -183,6 +168,3 @@ package enum TrayStoreValidation {
         )
     }
 }
-
-/// Compatibility name while the existing tray views move to richer item APIs.
-package typealias DropItem = TrayItem

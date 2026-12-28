@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -76,14 +75,14 @@ var (
 
 // registerMessagesAPI serves the routes over single messages, threads, source notes, ad-hoc SQL and import reports.
 func (s *Server) registerMessagesAPI(api huma.API) {
-	httpapi.Register(api, ListThreads, s.browseThreads)
-	httpapi.Register(api, GetMessage, s.message)
-	httpapi.Register(api, GetThread, s.thread)
-	httpapi.Register(api, GetMessageBranch, s.messageBranch)
-	httpapi.Register(api, GetMessageParent, s.messageParent)
-	httpapi.Register(api, SetSourceNote, s.setNote)
-	httpapi.Register(api, RunQuery, s.query)
-	httpapi.Register(api, ListRawInputs, s.rawInputs)
+	serve(api, ListThreads, s.browseThreads)
+	serve(api, GetMessage, s.message)
+	serve(api, GetThread, s.thread)
+	serve(api, GetMessageBranch, s.messageBranch)
+	serve(api, GetMessageParent, s.messageParent)
+	serve(api, SetSourceNote, s.setNote)
+	serve(api, RunQuery, s.query)
+	serve(api, ListRawInputs, s.rawInputs)
 }
 
 type ListThreadsInput struct {
@@ -101,7 +100,7 @@ type ListThreadsInput struct {
 	httpapi.PageSize
 }
 
-func (s *Server) browseThreads(ctx context.Context, in *ListThreadsInput) (*httpapi.Body[[]store.ThreadGroup], error) {
+func (s *Server) browseThreads(ctx context.Context, in *ListThreadsInput) ([]store.ThreadGroup, error) {
 	o := store.BrowseOpts{Source: in.Source, Order: in.Order, From: in.From, To: in.To, Person: in.Person,
 		Subject: in.Subject, Limit: in.Limit, After: in.After, MailboxID: in.MailboxID}
 	if in.MailboxID != 0 && in.Source == "" {
@@ -112,28 +111,25 @@ func (s *Server) browseThreads(ctx context.Context, in *ListThreadsInput) (*http
 		o.HasAttachment = &has
 	}
 	var err error
-	if o.Since, err = parseDate(in.Since); err != nil {
-		return nil, failure(err)
+	if o.Since, err = store.ParseBoundary(in.Since); err != nil {
+		return nil, err
 	}
-	if o.Until, err = parseDate(in.Until); err != nil {
-		return nil, failure(err)
+	if o.Until, err = store.ParseBoundary(in.Until); err != nil {
+		return nil, err
 	}
-	if err := o.Validate(); err != nil {
-		return nil, failure(err)
-	}
-	return list(s.read.BrowseThreads(ctx, o))
+	return s.db.BrowseThreads(ctx, o)
 }
 
 type MessageInput struct {
 	Ref ref.Message `path:"ref" doc:"The message's ref, msg:<16 hex>."`
 }
 
-func (s *Server) message(ctx context.Context, in *MessageInput) (*httpapi.Body[store.MessageDetail], error) {
-	m, atts, err := s.read.GetMessageByRef(ctx, in.Ref)
+func (s *Server) message(ctx context.Context, in *MessageInput) (store.MessageDetail, error) {
+	m, err := s.db.GetMessageByRef(ctx, in.Ref)
 	if err != nil {
-		return nil, failure(fmt.Errorf("message %s: %w", in.Ref, err))
+		return m, fmt.Errorf("message %s: %w", in.Ref, err)
 	}
-	return &httpapi.Body[store.MessageDetail]{Body: store.MessageDetail{Message: m, Attachments: atts}}, nil
+	return m, nil
 }
 
 type ThreadInput struct {
@@ -146,32 +142,17 @@ type ThreadInput struct {
 	httpapi.PageSize
 }
 
-func (s *Server) thread(ctx context.Context, in *ThreadInput) (*httpapi.Body[store.Thread], error) {
+func (s *Server) thread(ctx context.Context, in *ThreadInput) (store.Thread, error) {
 	o := store.ThreadOpts{Limit: in.Limit, Before: in.Before, After: in.After, Around: in.Around, Latest: in.Latest}
-	if err := o.Validate(); err != nil {
-		return nil, failure(err)
-	}
-	thread, err := s.read.GetThreadPage(ctx, in.Source, in.ID, o)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New(fmt.Sprintf("no thread %q", in.ID))
-	}
-	return reply(thread, err)
+	return orMissing(s.db.GetThreadPage(ctx, in.Source, in.ID, o))(fmt.Sprintf("no thread %q", in.ID))
 }
 
-func (s *Server) messageBranch(ctx context.Context, in *MessageInput) (*httpapi.Body[store.Branch], error) {
-	branch, err := s.db.MessageBranch(ctx, in.Ref)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New("message is not in the archive")
-	}
-	return reply(branch, err)
+func (s *Server) messageBranch(ctx context.Context, in *MessageInput) (store.Branch, error) {
+	return orMissing(s.db.MessageBranch(ctx, in.Ref))("message is not in the archive")
 }
 
-func (s *Server) messageParent(ctx context.Context, in *MessageInput) (*httpapi.Body[store.Message], error) {
-	m, err := s.db.MessageParent(ctx, in.Ref)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, httpapi.NotFound.New("parent message is not in the archive")
-	}
-	return reply(m, err)
+func (s *Server) messageParent(ctx context.Context, in *MessageInput) (store.Message, error) {
+	return orMissing(s.db.MessageParent(ctx, in.Ref))("parent message is not in the archive")
 }
 
 type NoteInput struct {
@@ -188,14 +169,12 @@ type SourceNote struct {
 	Note   string `json:"note"`
 }
 
-func (s *Server) setNote(ctx context.Context, in *NoteInput) (*httpapi.Body[SourceNote], error) {
+func (s *Server) setNote(ctx context.Context, in *NoteInput) (SourceNote, error) {
+	note := SourceNote{Source: in.Source, Note: in.Body.Text}
 	if err := ingest.ValidSource(in.Source); err != nil {
-		return nil, httpapi.Invalid.New(err.Error())
+		return note, httpapi.Invalid.New(err.Error())
 	}
-	if err := s.db.SetNote(ctx, in.Source, in.Body.Text); err != nil {
-		return nil, failure(err)
-	}
-	return &httpapi.Body[SourceNote]{Body: SourceNote{Source: in.Source, Note: in.Body.Text}}, nil
+	return note, s.db.SetNote(ctx, in.Source, in.Body.Text)
 }
 
 type QueryInput struct {
@@ -209,11 +188,11 @@ type QueryInputBody struct {
 
 // query leaves safety to the store (read-only cursor, statement timeout, row
 // and size caps) and only separates wrong SQL from a broken archive.
-func (s *Server) query(ctx context.Context, in *QueryInput) (*httpapi.Body[store.QueryResult], error) {
+func (s *Server) query(ctx context.Context, in *QueryInput) (store.QueryResult, error) {
 	if strings.TrimSpace(in.Body.SQL) == "" {
-		return nil, httpapi.Invalid.New("missing sql")
+		return store.QueryResult{}, httpapi.Invalid.New("missing sql")
 	}
-	return reply(s.read.Query(ctx, in.Body.SQL, in.Body.Limit))
+	return s.db.Query(ctx, in.Body.SQL, in.Body.Limit)
 }
 
 type RawInputsInput struct {
@@ -221,6 +200,6 @@ type RawInputsInput struct {
 	httpapi.PageSize
 }
 
-func (s *Server) rawInputs(ctx context.Context, in *RawInputsInput) (*httpapi.Body[[]store.RawInput], error) {
-	return list(s.db.RawInputs(ctx, in.Before, in.Limit))
+func (s *Server) rawInputs(ctx context.Context, in *RawInputsInput) ([]store.RawInput, error) {
+	return s.db.RawInputs(ctx, in.Before, in.Limit)
 }

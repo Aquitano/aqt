@@ -10,12 +10,10 @@ import {
   addUsage,
   emptyUsage,
   sha256Hex,
-  textOfParts,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
   type NormalizedRequest,
-  type NormalizedToolExecution,
   type Normalizer,
   type SourceRecordRow,
   type StreamId,
@@ -23,7 +21,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
 
-import { toolExecutionOf, type ToolDraft } from "../tool-draft.ts";
+import { defined, messageOf, toolLog, usageOf } from "../build.ts";
 import { normalizeVscodeChat } from "./vscode.ts";
 
 const natural = (value: Schema.Json | undefined): number => {
@@ -156,6 +154,15 @@ const compareRecords = (a: SourceRecordRow, b: SourceRecordRow): number =>
       ? -1
       : 1;
 
+const usageFields = [
+  "inputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+  "cacheWrite1hTokens",
+  "outputTokens",
+  "reasoningTokens",
+] as const satisfies ReadonlyArray<keyof Usage>;
+
 const subtract = (from: Usage, taken: Usage): Usage => ({
   inputTokens: Math.max(0, from.inputTokens - taken.inputTokens),
   cacheReadTokens: Math.max(0, from.cacheReadTokens - taken.cacheReadTokens),
@@ -165,12 +172,7 @@ const subtract = (from: Usage, taken: Usage): Usage => ({
   reasoningTokens: Math.max(0, from.reasoningTokens - taken.reasoningTokens),
 });
 
-const isEmptyUsage = (usage: Usage): boolean =>
-  usage.inputTokens === 0 &&
-  usage.cacheReadTokens === 0 &&
-  usage.cacheWriteTokens === 0 &&
-  usage.outputTokens === 0 &&
-  usage.reasoningTokens === 0;
+const isEmptyUsage = (usage: Usage): boolean => usageFields.every((field) => usage[field] === 0);
 
 const excludeCache = (inclusiveInput: number, cacheRead: number, cacheWrite: number): number =>
   Math.max(0, inclusiveInput - cacheRead - cacheWrite);
@@ -188,14 +190,13 @@ const attachmentPart = (value: Schema.Json): MessagePart | null => {
 const usageOfRow = (row: Schema.JsonObject): Usage => {
   const cacheRead = natural(row["cache_read_tokens"]);
   const cacheWrite = natural(row["cache_write_tokens"]);
-  return {
+  return usageOf({
     inputTokens: excludeCache(natural(row["input_tokens"]), cacheRead, cacheWrite),
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
-    cacheWrite1hTokens: 0,
     outputTokens: natural(row["output_tokens"]),
     reasoningTokens: natural(row["reasoning_tokens"]),
-  };
+  });
 };
 
 const legMetricsOf = (data: Schema.JsonObject): ReadonlyMap<string, Usage> => {
@@ -203,47 +204,27 @@ const legMetricsOf = (data: Schema.JsonObject): ReadonlyMap<string, Usage> => {
   for (const [model, value] of Object.entries(objectAt(data, "modelMetrics") ?? {})) {
     if (!isJsonObject(value)) continue;
     const usage = objectAt(value, "usage");
-    metrics.set(model, {
-      inputTokens: natural(usage?.["inputTokens"]),
-      cacheReadTokens: natural(usage?.["cacheReadTokens"]),
-      cacheWriteTokens: natural(usage?.["cacheWriteTokens"]),
-      cacheWrite1hTokens: 0,
-      outputTokens: natural(usage?.["outputTokens"]),
-      reasoningTokens: natural(usage?.["reasoningTokens"]),
-    });
+    metrics.set(
+      model,
+      usageOf({
+        inputTokens: natural(usage?.["inputTokens"]),
+        cacheReadTokens: natural(usage?.["cacheReadTokens"]),
+        cacheWriteTokens: natural(usage?.["cacheWriteTokens"]),
+        outputTokens: natural(usage?.["outputTokens"]),
+        reasoningTokens: natural(usage?.["reasoningTokens"]),
+      }),
+    );
   }
   return metrics;
 };
 
 const legDelta = (cumulative: Usage, previous: Usage | undefined): Usage => {
   if (previous === undefined) return cumulative;
-  const reset =
-    cumulative.inputTokens < previous.inputTokens ||
-    cumulative.cacheReadTokens < previous.cacheReadTokens ||
-    cumulative.cacheWriteTokens < previous.cacheWriteTokens ||
-    cumulative.outputTokens < previous.outputTokens ||
-    cumulative.reasoningTokens < previous.reasoningTokens;
+  const reset = usageFields.some((field) => cumulative[field] < previous[field]);
   return reset ? cumulative : subtract(cumulative, previous);
 };
 
 const pairingWindowMillis = 120_000;
-
-const toMessage = (
-  messageKey: string,
-  seq: number,
-  role: NormalizedMessage["role"],
-  parentMessageKey: string | undefined,
-  createdAt: string,
-  parts: ReadonlyArray<MessagePart>,
-): NormalizedMessage => ({
-  messageKey,
-  seq,
-  role,
-  ...(parentMessageKey === undefined ? {} : { parentMessageKey }),
-  createdAt,
-  parts,
-  text: textOfParts(parts),
-});
 
 const rowRequest = (row: UsageRow & { readonly createdAt: string }): DraftRequest => ({
   requestKey: `store:${row.id}:${row.signature}`,
@@ -256,15 +237,8 @@ const rowRequest = (row: UsageRow & { readonly createdAt: string }): DraftReques
   sourceRecordKey: row.id,
 });
 
-const toRequest = (draft: DraftRequest): NormalizedRequest => ({
-  requestKey: draft.requestKey,
-  ...(draft.messageKey === undefined ? {} : { messageKey: draft.messageKey }),
-  modelRaw: draft.modelRaw ?? "unknown",
-  requestedAt: draft.requestedAt,
-  usage: draft.usage,
-  usageBasis: draft.usageBasis,
-  ...(draft.sourceRecordKey === undefined ? {} : { sourceRecordKey: draft.sourceRecordKey }),
-});
+const toRequest = ({ millis: _millis, ...draft }: DraftRequest): NormalizedRequest =>
+  defined({ ...draft, modelRaw: draft.modelRaw ?? "unknown" });
 
 interface JournalRows {
   readonly events: ReadonlyArray<JournalEvent>;
@@ -468,7 +442,7 @@ const normalize = (
 
   const messages: Array<NormalizedMessage> = [];
   const messageKeys = new Set<string>();
-  const tools = new Map<string, ToolDraft>();
+  const tools = toolLog();
   const drafts: Array<DraftRequest> = [];
   const legs: Array<Leg> = [];
   const modelSignals: Array<{ readonly position: number; readonly model: string }> = [];
@@ -490,7 +464,14 @@ const normalize = (
     parts: ReadonlyArray<MessagePart>,
   ) => {
     messages.push(
-      toMessage(messageKey, messages.length, role, previousMessageKey, createdAt, parts),
+      messageOf({
+        messageKey,
+        seq: messages.length,
+        role,
+        parentMessageKey: previousMessageKey,
+        createdAt,
+        parts,
+      }),
     );
     messageKeys.add(messageKey);
     previousMessageKey = messageKey;
@@ -546,15 +527,11 @@ const normalize = (
           const name = stringAt(request, "name", "toolName") ?? "unknown";
           const input = request["arguments"] ?? null;
           parts.push({ type: "tool_call", toolKey, name, input });
-          const existing = tools.get(toolKey);
-          tools.set(toolKey, {
+          tools.record(toolKey, {
             messageKey,
             name,
             input,
-            output: existing?.output ?? null,
-            status: existing?.status ?? "unknown",
-            startedAt: existing?.startedAt ?? event.timestamp,
-            endedAt: existing?.endedAt,
+            startedAt: tools.get(toolKey)?.startedAt ?? event.timestamp,
           });
         }
         pushMessage(messageKey, "assistant", event.timestamp, parts);
@@ -577,15 +554,11 @@ const normalize = (
         const toolCallId = stringAt(data, "toolCallId");
         if (toolCallId === undefined) return;
         const toolKey = `tool:${toolCallId}`;
-        const existing = tools.get(toolKey);
-        tools.set(toolKey, {
+        tools.record(toolKey, {
           messageKey: assistantMessageKey,
-          name: stringAt(data, "toolName") ?? existing?.name ?? "unknown",
-          input: existing?.input ?? data["arguments"] ?? null,
-          output: existing?.output ?? null,
-          status: existing?.status ?? "unknown",
+          name: stringAt(data, "toolName"),
+          input: tools.get(toolKey)?.input ?? data["arguments"],
           startedAt: event.timestamp,
-          endedAt: existing?.endedAt,
         });
         return;
       }
@@ -594,16 +567,13 @@ const normalize = (
         if (toolCallId === undefined) return;
         const toolKey = `tool:${toolCallId}`;
         const existing = tools.get(toolKey);
-        const result = objectAt(data, "result");
-        const output = stringAt(result, "detailedContent", "content") ?? null;
+        const output = stringAt(objectAt(data, "result"), "detailedContent", "content") ?? null;
         const isError = data["success"] === false;
-        tools.set(toolKey, {
+        tools.record(toolKey, {
           messageKey: existing?.messageKey ?? assistantMessageKey,
-          name: existing?.name ?? stringAt(data, "toolName") ?? "unknown",
-          input: existing?.input ?? null,
+          name: existing?.name ?? stringAt(data, "toolName"),
           output,
           status: isError ? "error" : "ok",
-          startedAt: existing?.startedAt,
           endedAt: event.timestamp,
         });
         const model = stringAt(data, "model");
@@ -685,36 +655,27 @@ const normalize = (
 
   if (messages.length === 0 && requests.length === 0) return null;
 
-  const toolExecutions: Array<NormalizedToolExecution> = [...tools.entries()].map(
-    ([toolKey, tool]) => toolExecutionOf(toolKey, tool),
-  );
-
   const stamps = [
     ...messages.map((message) => message.createdAt),
     ...requests.map((request) => request.requestedAt),
-    ...(startTime === null ? [] : [startTime]),
-    ...(session === null || session.createdAt === null ? [] : [session.createdAt]),
-    ...(session === null || session.updatedAt === null ? [] : [session.updatedAt]),
+    ...[startTime, session?.createdAt, session?.updatedAt].filter((stamp) => stamp != null),
   ].sort();
   const startedAt = stamps[0];
   const endedAt = stamps[stamps.length - 1];
   if (startedAt === undefined || endedAt === undefined) return null;
 
-  const project = projectPath ?? session?.cwd ?? session?.repository;
-  const branch = gitBranch ?? session?.branch;
-
-  return {
+  return defined({
     conversationKey,
-    ...(session?.summary === undefined ? {} : { title: session.summary }),
-    ...(project === undefined ? {} : { projectPath: project }),
-    ...(branch === undefined ? {} : { gitBranch: branch }),
-    ...(clientVersion === undefined ? {} : { clientVersion }),
+    title: session?.summary,
+    projectPath: projectPath ?? session?.cwd ?? session?.repository,
+    gitBranch: gitBranch ?? session?.branch,
+    clientVersion,
     startedAt,
     endedAt,
     messages,
-    toolExecutions,
+    toolExecutions: tools.all(),
     requests,
-  };
+  });
 };
 
 export const copilotNormalizer: Normalizer = {

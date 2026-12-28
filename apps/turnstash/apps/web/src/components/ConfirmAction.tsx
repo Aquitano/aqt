@@ -9,7 +9,10 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@aqt/ui/components/alert-dialog";
-import { useState, type ReactElement, type ReactNode } from "react";
+import { Button } from "@aqt/ui/components/button";
+import { Spinner } from "@aqt/ui/components/spinner";
+import { Trash2Icon } from "lucide-react";
+import { type ComponentProps, useState, type ReactElement, type ReactNode } from "react";
 
 export const ConfirmAction = ({
   trigger,
@@ -56,3 +59,21 @@ export const ConfirmAction = ({
     </AlertDialog>
   );
 };
+
+/** An icon button for a table row that asks before it deletes. */
+export const DeleteButton = ({
+  label,
+  deleting,
+  ...confirm
+}: Omit<ComponentProps<typeof ConfirmAction>, "trigger" | "children" | "disabled"> & {
+  readonly label: string;
+  readonly deleting: boolean;
+}) => (
+  <ConfirmAction
+    trigger={<Button size="icon-xs" variant="destructive" aria-label={label} />}
+    disabled={deleting}
+    {...confirm}
+  >
+    {deleting ? <Spinner /> : <Trash2Icon />}
+  </ConfirmAction>
+);

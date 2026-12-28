@@ -1,82 +1,63 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import { type BeaconEvent, planIncrements, utcDay } from "./beacon-events";
+import { type BeaconEvent, planIncrements } from "./beacon-events";
 
-const publishAll = () => true;
-const allowAllArtworks = () => true;
+const hung = new Map([
+  ["m1", new Set(["a1", "a2"])],
+  ["m2", new Set<string>()],
+]);
+const NOW = new Date("2026-07-07T23:30:00Z");
 
-function evt(over: Partial<BeaconEvent> = {}): BeaconEvent {
-  return {
-    entityKind: "exhibition",
-    entityId: "m1",
-    metric: "page_view",
-    ...over,
-  };
+/** Counts by "entity:metric:artwork". */
+function count(...events: [entityId: string, metric: BeaconEvent["metric"], artworkId?: string][]) {
+  const rows = planIncrements(
+    events.map(([entityId, metric, artworkId]) => ({
+      entityKind: "exhibition",
+      entityId,
+      metric,
+      artworkId,
+    })),
+    hung,
+    NOW,
+  );
+  return Object.fromEntries(
+    rows.map((row) => [`${row.entityId}:${row.metric}:${row.artworkId}`, row.count]),
+  );
 }
 
-describe("planIncrements", () => {
-  test("separates metrics, entities and inspected artworks", () => {
-    const result = planIncrements(
-      [
-        evt(),
-        evt({ artworkId: "ignored" }),
-        evt({ metric: "session_entered" }),
-        evt({ metric: "inspect_open", artworkId: "a1" }),
-        evt({ metric: "inspect_open", artworkId: "a1" }),
-        evt({ metric: "inspect_open", artworkId: "a2" }),
-        evt({ entityId: "e2", metric: "page_view" }),
-      ],
-      publishAll,
-      allowAllArtworks,
-    );
-    expect(result).toHaveLength(5);
-    const byKey = new Map(
-      result.map((r) => [`${r.entityKind}:${r.entityId}:${r.metric}:${r.artworkId}`, r.count]),
-    );
-    expect(byKey).toEqual(
-      new Map([
-        ["exhibition:m1:page_view:", 2],
-        ["exhibition:m1:session_entered:", 1],
-        ["exhibition:m1:inspect_open:a1", 2],
-        ["exhibition:m1:inspect_open:a2", 1],
-        ["exhibition:e2:page_view:", 1],
-      ]),
-    );
-  });
-
-  test("drops events for unpublished or unknown entities", () => {
-    const result = planIncrements(
-      [evt({ entityId: "published" }), evt({ entityId: "draft" })],
-      (_kind, id) => id === "published",
-      allowAllArtworks,
-    );
-    expect(result).toHaveLength(1);
-    expect(result[0]?.entityId).toBe("published");
-  });
-
-  test("validates the inspected artwork against its own entity", () => {
-    const result = planIncrements(
-      [
-        evt({ entityId: "m1", metric: "inspect_open", artworkId: "a1" }),
-        evt({ entityId: "m2", metric: "inspect_open", artworkId: "a1" }),
-        evt({ entityId: "m1", metric: "inspect_open", artworkId: "unhung" }),
-      ],
-      publishAll,
-      (_kind, entityId, artworkId) => entityId === "m1" && artworkId === "a1",
-    );
-    expect(result).toHaveLength(1);
-    expect(result[0]?.entityId).toBe("m1");
-  });
-
-  test("keeps inspect_open events that carry no artworkId", () => {
-    const result = planIncrements([evt({ metric: "inspect_open" })], publishAll, () => false);
-    expect(result).toHaveLength(1);
-    expect(result[0]?.artworkId).toBe("");
+test("folds a batch by exhibition, metric and inspected artwork", () => {
+  expect(
+    count(
+      ["m1", "page_view"],
+      ["m1", "page_view", "ignored"],
+      ["m1", "session_entered"],
+      ["m1", "inspect_open", "a1"],
+      ["m1", "inspect_open", "a1"],
+      ["m1", "inspect_open", "a2"],
+      ["m1", "inspect_open"],
+      ["m2", "page_view"],
+    ),
+  ).toEqual({
+    "m1:page_view:": 2,
+    "m1:session_entered:": 1,
+    "m1:inspect_open:a1": 2,
+    "m1:inspect_open:a2": 1,
+    "m1:inspect_open:": 1,
+    "m2:page_view:": 1,
   });
 });
 
-describe("utcDay", () => {
-  test("formats a UTC day bucket", () => {
-    expect(utcDay(new Date("2026-07-07T23:30:00Z"))).toBe("2026-07-07");
-  });
+test("drops unpublished exhibitions and works that don't hang there", () => {
+  expect(
+    count(["draft", "page_view"], ["m1", "inspect_open", "unhung"], ["m2", "inspect_open", "a1"]),
+  ).toEqual({});
+});
+
+test("buckets by UTC day", () => {
+  const [row] = planIncrements(
+    [{ entityKind: "exhibition", entityId: "m1", metric: "page_view" }],
+    hung,
+    NOW,
+  );
+  expect(row?.day).toBe("2026-07-07");
 });

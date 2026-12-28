@@ -14,7 +14,6 @@ enum HUDKind: Equatable {
         }
     }
 
-    /// Short name shown beside the glyph in the HUD capsule.
     var title: String {
         switch self {
         case .volume: "Volume"

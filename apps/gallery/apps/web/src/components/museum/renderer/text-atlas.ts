@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 import {
   MISSING_LABEL_COLOR,
@@ -153,41 +154,19 @@ export function buildPlaqueTextGeometries(
   atlas: PlaqueAtlas,
   transforms: readonly THREE.Matrix4[],
 ): THREE.BufferGeometry[] {
-  const corner = new THREE.Vector3();
-  const hw = PLAQUE_TEXT_WIDTH / 2;
-  const hh = PLAQUE_TEXT_HEIGHT / 2;
-  return atlas.textures.map((_, page) => {
-    const indices = atlas.tiles
-      .map((tile, i) => (tile.page === page ? i : -1))
-      .filter((i) => i >= 0);
-    const positions = new Float32Array(indices.length * 12);
-    const uvs = new Float32Array(indices.length * 8);
-    const index = new Uint32Array(indices.length * 6);
-    indices.forEach((plaque, q) => {
-      const tile = atlas.tiles[plaque];
-      const transform = transforms[plaque];
-      if (!tile || !transform) return;
-      const corners: [number, number, number, number][] = [
-        [-hw, -hh, tile.u0, tile.v1],
-        [hw, -hh, tile.u1, tile.v1],
-        [hw, hh, tile.u1, tile.v0],
-        [-hw, hh, tile.u0, tile.v0],
-      ];
-      corners.forEach(([x, y, u, v], c) => {
-        corner.set(x, y, 0).applyMatrix4(transform);
-        positions.set([corner.x, corner.y, corner.z], (q * 4 + c) * 3);
-        uvs.set([u, v], (q * 4 + c) * 2);
-      });
-      const b = q * 4;
-      index.set([b, b + 1, b + 2, b, b + 2, b + 3], q * 6);
-    });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-    geometry.setIndex(new THREE.BufferAttribute(index, 1));
-    geometry.computeBoundingSphere();
-    return geometry;
-  });
+  return atlas.textures.map((_, page) =>
+    mergeGeometries(
+      atlas.tiles.flatMap(({ u0, u1, v0, v1, ...tile }, i) => {
+        const transform = transforms[i];
+        if (tile.page !== page || !transform) return [];
+        const quad = new THREE.PlaneGeometry(PLAQUE_TEXT_WIDTH, PLAQUE_TEXT_HEIGHT);
+        // The plane's corners run top-left, top-right, bottom-left, bottom-right.
+        const uvs = new Float32Array([u0, v0, u1, v0, u0, v1, u1, v1]);
+        quad.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+        return quad.applyMatrix4(transform);
+      }),
+    ),
+  );
 }
 
 const ROOM_LABEL_FONT_PX = 84;

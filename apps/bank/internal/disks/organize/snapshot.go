@@ -59,7 +59,7 @@ func walk(ctx context.Context, root, rel, inside string, e disk.Entry, hash bool
 	if !e.Dir {
 		it.Size, it.Modified, it.Changed = e.Size, e.Modified, e.Changed
 		if hash {
-			d, info, err := disk.HashOrdinaryInfo(ctx, root, filepath.FromSlash(at))
+			d, _, info, err := disk.HashOrdinary(ctx, root, filepath.FromSlash(at))
 			if err != nil {
 				return err
 			}

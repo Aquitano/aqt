@@ -14,32 +14,16 @@ final class TrayQuickLookController: NSObject,
     private var previewURLs: [URL] = []
     private var onClose: (() -> Void)?
 
-    func present(
-        items: [TrayItem],
-        storageRoot: URL,
-        onClose: @escaping () -> Void
-    ) {
-        guard !items.isEmpty, let panel = QLPreviewPanel.shared() else { return }
-        if isVisible {
-            finish()
-        }
-        itemIDs = Set(items.map(\.id))
-        previewURLs = items.map { $0.url(relativeTo: storageRoot) }
-        self.onClose = onClose
-        panel.dataSource = self
-        panel.delegate = self
-        panel.currentPreviewItemIndex = 0
-        panel.reloadData()
-        panel.makeKeyAndOrderFront(nil)
-        isVisible = true
+    func present(items: [TrayItem], storageRoot: URL, onClose: @escaping () -> Void) {
+        present(urls: items.map { $0.url(relativeTo: storageRoot) }, itemIDs: Set(items.map(\.id)), onClose: onClose)
     }
 
-    func present(urls: [URL], onClose: @escaping () -> Void) {
+    func present(urls: [URL], itemIDs: Set<UUID> = [], onClose: @escaping () -> Void) {
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
         if isVisible {
             finish()
         }
-        itemIDs = []
+        self.itemIDs = itemIDs
         previewURLs = urls
         self.onClose = onClose
         panel.dataSource = self

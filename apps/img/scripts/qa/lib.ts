@@ -1,6 +1,7 @@
 /**
- * Shared harness for the independent QA scripts in scripts/qa/.
- * Sign-in mirrors scripts/e2e-smoke.ts: a Backend-API test user + __clerk_ticket.
+ * Shared harness for the independent QA scripts in scripts/qa/. Sign-in creates a
+ * test user through Clerk's Backend API and consumes a sign-in token via `__clerk_ticket`,
+ * which skips the bot challenge that blocks headless sign-up.
  */
 import { mkdir } from "node:fs/promises";
 
@@ -91,6 +92,7 @@ export const shot = (page: Page, name: string) => page.screenshot({ path: `${OUT
 
 const results: string[] = [];
 export function check(ok: boolean, label: string, detail = "") {
+  if (!ok) process.exitCode = 1;
   results.push(`${ok ? "PASS" : "FAIL"} ${label}${detail ? ` — ${detail}` : ""}`);
   console.log(`${ok ? "  ok  " : "  FAIL"} ${label}${detail ? ` — ${detail}` : ""}`);
 }
@@ -199,6 +201,45 @@ export async function createAlbum(page: Page, title: string, material = "linen")
   await page.waitForURL(/\/albums\/[^/]+$/);
   await page.locator("[data-sheet]").first().waitFor();
   return page.url().split("/").pop()!;
+}
+
+/** A browser signed in as `username`, on a new album named after `title`. */
+export async function openAlbum(username: string, title: string) {
+  const browser = await launch();
+  const ctx = await desktop(browser);
+  const page = await ctx.newPage();
+  const p = probe(page);
+  await signIn(page, username);
+  const id = await createAlbum(page, `${title} ${Date.now().toString(36)}`);
+  return { browser, ctx, page, p, id };
+}
+
+/** Switches the open album to edit mode and returns its left page. */
+export async function enterEdit(page: Page) {
+  const left = page.locator('[data-editable-page="left"]');
+  await clickUntil(page.getByRole("button", { name: /^edit$/i }), left);
+  return left;
+}
+
+/** Opens the photo library and uploads one JPEG per width, height and hue. Returns the file input. */
+export async function uploadPhotos(page: Page, ...photos: [number, number, number][]) {
+  await page.getByRole("button", { name: /add photo/i }).click();
+  const input = page.getByTestId("photo-input");
+  await input.waitFor({ state: "attached" });
+  await input.setInputFiles(
+    await Promise.all(
+      photos.map(async ([w, h, hue], i) => ({
+        name: `${i}.jpg`,
+        mimeType: "image/jpeg",
+        buffer: await makeJpeg(page, w, h, hue),
+      })),
+    ),
+  );
+  await page
+    .getByTestId("library-photo")
+    .nth(photos.length - 1)
+    .waitFor({ timeout: 180_000 });
+  return input;
 }
 
 export type Geom = { id: string; x: number; y: number; w: number; h: number; rot: number };

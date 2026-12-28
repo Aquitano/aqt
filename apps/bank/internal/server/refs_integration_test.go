@@ -107,7 +107,7 @@ func TestRefsResolveAcrossTheArchiveAndTheCatalogue(t *testing.T) {
 		}
 	}
 	for _, malformed := range []string{listed[0].Ref[len("msg:"):], digest.String(), "bank:000000000000", "attic:" + digest.String()[:16], "nonsense"} {
-		if status, body := authedGet(t, host, token, "/v1/refs/"+malformed); status != http.StatusUnprocessableEntity {
+		if status, body := send(t, host.Config.Handler, token, http.MethodGet, "/v1/refs/"+malformed, ""); status != http.StatusUnprocessableEntity {
 			t.Fatalf("%s: status %d, want 422 (%s)", malformed, status, body)
 		}
 	}

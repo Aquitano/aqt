@@ -1,48 +1,20 @@
 import AppKit
 import NotchCore
 
-/// Resolves the physical notch rectangle and the larger panel rectangle that
-/// surrounds it. Recomputed on every display-parameter change.
 struct ScreenGeometry: Equatable {
     let display: DisplayDescriptor
-    /// The black bezel notch, in screen coordinates (bottom-left origin).
+    /// Screen coordinates, bottom-left origin.
     let notchFrame: NSRect
-    /// The panel's frame: a region around the notch with room for the expanded
-    /// body and HUD to draw.
     let panelFrame: NSRect
-    /// Notch size in the panel's own (top-anchored) layout terms.
     let notchSize: CGSize
-    let hasRealNotch: Bool
     let usesVirtualChrome: Bool
     let expandedWidth: CGFloat
 
     static func == (lhs: ScreenGeometry, rhs: ScreenGeometry) -> Bool {
-        // Compare geometry only. NSScreen is recreated on every screen-parameter
-        // change, so including reference identity would defeat the dedup guard.
-        // Frames are in global coordinates, so equal frames imply same placement.
+        // Geometry only: frames are in global coordinates, so equal frames mean the same placement.
         lhs.notchFrame == rhs.notchFrame
             && lhs.panelFrame == rhs.panelFrame
             && lhs.expandedWidth == rhs.expandedWidth
-    }
-
-    /// Resolve the selected display and build its geometry. Built-in placement
-    /// falls back to main while docked with the lid closed.
-    static func current(
-        placement: DisplayPlacement,
-        followActiveDisplay: Bool,
-        activeDisplayKey: String?,
-        profiles: [DisplayProfile],
-        virtualMode: VirtualNotchMode = .automatic
-    ) -> ScreenGeometry {
-        let selection = DisplaySelectionPolicy.resolve(
-            displays: DisplayInventory.current(), placement: placement,
-            followActiveDisplay: followActiveDisplay,
-            activeDisplayKey: activeDisplayKey
-        )
-        let target = selection.targets.first ?? DisplayInventory.fallback()
-        let profile = profiles.first(where: { $0.displayKey == target.key })
-            ?? .standard(for: target.key)
-        return make(for: target, profile: profile, virtualMode: virtualMode)
     }
 
     static func make(
@@ -105,7 +77,6 @@ struct ScreenGeometry: Equatable {
             notchFrame: notchFrame,
             panelFrame: panelFrame,
             notchSize: CGSize(width: notchWidth, height: notchHeight),
-            hasRealNotch: hasRealNotch,
             usesVirtualChrome: virtualMode.usesVirtualChrome(for: display),
             expandedWidth: expandedWidth
         )

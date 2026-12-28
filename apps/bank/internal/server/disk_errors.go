@@ -1,14 +1,10 @@
 package server
 
 import (
-	"errors"
-	"log/slog"
 	"net/http"
 	"reflect"
 
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
-	"github.com/aquitano/aqt/apps/bank/internal/disks/session"
-	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
@@ -37,28 +33,4 @@ var (
 // Ambiguous is the documented failure for an ambiguous content ref.
 func Ambiguous(err *store.AmbiguousRefError) *httpapi.Error {
 	return AmbiguousRef.New(err.Error()).With("ref", err.Ref).With("candidates", err.Candidates)
-}
-
-// diskFailure turns a store error into the documented failure. Anything not
-// classified here is the server's, and its cause stays in the log.
-func diskFailure(err error) error {
-	if ambiguous, ok := errors.AsType[*store.AmbiguousRefError](err); ok {
-		return Ambiguous(ambiguous)
-	}
-	if ambiguous, ok := errors.AsType[*store.AmbiguousVolumeError](err); ok {
-		return AmbiguousVolume.New(ambiguous.Error()).With("fingerprint", ambiguous.Fingerprint).With("candidates", ambiguous.Candidates)
-	}
-	_, invalidSearch := errors.AsType[*store.InvalidSearchError](err)
-	switch {
-	case errors.Is(err, store.ErrScanRunning):
-		return errScanRunning.New(err.Error())
-	case errors.Is(err, store.ErrClaimLost):
-		return errClaimLost.New(err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, session.ErrNotOpen):
-		return errDiskNotFound.New(err.Error())
-	case invalidSearch, errors.Is(err, fail.ErrInvalid):
-		return httpapi.Invalid.New(err.Error())
-	}
-	slog.Error("HTTP request failed", "error", err)
-	return httpapi.Internal.New(http.StatusText(http.StatusInternalServerError))
 }

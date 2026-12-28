@@ -1,7 +1,9 @@
-import { authState, redirectUri, signIn, signOut } from "../../lib/auth.ts";
+import { browser } from "wxt/browser";
+
+import { authState, signIn } from "../../lib/auth.ts";
 import { element } from "../../lib/dom.ts";
 import { normalizeServerUrl } from "../../lib/settings.ts";
-import { loadSettings, settingsStore } from "../../lib/storage.ts";
+import { authTokensStore, loadSettings, settingsStore } from "../../lib/storage.ts";
 
 const serverUrl = element("server-url", HTMLInputElement);
 const privateHosts = element("private-hosts", HTMLTextAreaElement);
@@ -70,11 +72,11 @@ signInButton.addEventListener("click", () => {
 
 signOutButton.addEventListener("click", () => {
   void (async () => {
-    await signOut();
+    await authTokensStore.remove();
     await fill();
   })();
 });
 
-element("redirect-uri", HTMLElement).textContent = redirectUri();
+element("redirect-uri", HTMLElement).textContent = browser.identity.getRedirectURL();
 
 void fill();

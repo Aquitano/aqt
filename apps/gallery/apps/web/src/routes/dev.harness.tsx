@@ -1,4 +1,4 @@
-import { createFileRoute, notFound } from "@tanstack/react-router";
+import { createFileRoute, notFound, useHydrated } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { FrameStats } from "@/components/museum/museum-experience";
@@ -173,7 +173,6 @@ function buildHarnessContent(search: HarnessSearch): GalleryContent {
 
   return {
     id: `harness-${search.seed}-${search.rooms}-${search.works}-${search.curated ? "c" : "a"}`,
-    slug: "harness",
     name: "Renderer Harness",
     tagline: "Synthetic gallery for renderer work",
     description: null,
@@ -238,8 +237,7 @@ function PerfOverlay({ frame }: { frame: FrameStats | null }) {
 
 function HarnessPage() {
   const search = Route.useSearch();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const hydrated = useHydrated();
   const [frame, setFrame] = useState<FrameStats | null>(null);
   const lastFrameAt = useRef(0);
   const onFrameStats = useCallback((stats: FrameStats) => {
@@ -259,7 +257,7 @@ function HarnessPage() {
     [search.auto, search.x, search.z, search.yaw],
   );
 
-  if (!mounted) return <div className="h-screen bg-[#0b0a09]" />;
+  if (!hydrated) return <div className="h-screen bg-[#0b0a09]" />;
 
   return (
     <Suspense fallback={<div className="h-screen bg-[#0b0a09]" />}>

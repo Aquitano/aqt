@@ -4,11 +4,19 @@
 package all
 
 import (
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/article"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/github"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/hackernews"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/reddit"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/stackexchange"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/x"
-	_ "github.com/aquitano/aqt/apps/tracker/internal/extractor/youtube"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/article"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/github"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/hackernews"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/reddit"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/stackexchange"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/x"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/youtube"
 )
+
+// The article fallback matches every host and goes last, so a client that
+// takes the first match still prefers a site extractor.
+func init() {
+	extractor.Register(github.Extractor, hackernews.Extractor, reddit.Extractor, stackexchange.Extractor,
+		x.Extractor, youtube.Extractor, article.Extractor)
+}

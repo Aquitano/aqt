@@ -30,9 +30,7 @@ package enum TrayIngestionError: Error, Equatable {
     case materializationFailed
 }
 
-/// The only writer for durable tray payloads. Callers may acquire bytes in
-/// different ways, but every ingress path uses this materialization and metadata
-/// transaction before publishing an item on the main actor.
+/// The only writer for durable tray payloads.
 package struct TrayIngestionPipeline: Sendable {
     package let storageRoot: URL
 
@@ -44,102 +42,55 @@ package struct TrayIngestionPipeline: Sendable {
         _ input: TrayIngestionInput,
         context: TrayIngestionContext
     ) throws -> TrayItem {
+        switch input {
+        case let .file(source, typeIdentifier):
+            try store(
+                name: source.lastPathComponent, kind: Self.fileKind(typeIdentifier),
+                typeIdentifier: typeIdentifier, context: context,
+                write: { try FileManager.default.copyItem(at: source, to: $0) }
+            )
+        case let .bytes(data, kind, displayName, typeIdentifier, sourceURL, text):
+            try store(
+                name: displayName, kind: kind, typeIdentifier: typeIdentifier,
+                sourceURL: sourceURL, text: text, context: context,
+                write: { try data.write(to: $0, options: .atomic) }
+            )
+        }
+    }
+
+    private func store(
+        name proposedName: String,
+        kind: TrayItemKind,
+        typeIdentifier: String,
+        sourceURL: String? = nil,
+        text: String? = nil,
+        context: TrayIngestionContext,
+        write: (URL) throws -> Void
+    ) throws -> TrayItem {
+        let name = try Self.validatedName(proposedName)
         let id = UUID()
         let folder = storageRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+        let destination = folder.appendingPathComponent(name)
         do {
-            try FileManager.default.createDirectory(
-                at: folder, withIntermediateDirectories: true
-            )
-
-            let metadata: (
-                kind: TrayItemKind,
-                displayName: String,
-                destination: URL,
-                typeIdentifier: String,
-                sourceURL: String?,
-                text: String?
-            )
-
-            switch input {
-            case let .file(source, typeIdentifier):
-                let name = try Self.validatedName(source.lastPathComponent)
-                let destination = folder.appendingPathComponent(name)
-                try FileManager.default.copyItem(at: source, to: destination)
-                let type = UTType(typeIdentifier)
-                metadata = (
-                    type?.conforms(to: .image) == true ? .image : .file,
-                    name, destination, typeIdentifier, nil, nil
-                )
-
-            case let .bytes(
-                data, kind, displayName, typeIdentifier,
-                sourceURL, text
-            ):
-                let name = try Self.validatedName(displayName)
-                let destination = folder.appendingPathComponent(name)
-                try data.write(to: destination, options: .atomic)
-                metadata = (kind, name, destination, typeIdentifier, sourceURL, text)
-            }
-
-            let size = try Self.byteSize(of: metadata.destination)
-            return TrayItem(
-                id: id, kind: metadata.kind, displayName: metadata.displayName,
-                relativePath: "\(id.uuidString)/\(metadata.displayName)",
-                text: metadata.text, sourceURL: metadata.sourceURL,
-                typeIdentifier: metadata.typeIdentifier, byteSize: size,
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try write(destination)
+            return try TrayItem(
+                id: id, kind: kind, displayName: name,
+                relativePath: "\(id.uuidString)/\(name)",
+                text: text, sourceURL: sourceURL,
+                typeIdentifier: typeIdentifier, byteSize: Self.byteSize(of: destination),
                 addedAt: context.addedAt, expiresAt: context.expiresAt,
                 collectionID: context.collectionID,
                 isPinned: context.expiresAt == nil
             )
-        } catch let error as TrayIngestionError {
-            try? FileManager.default.removeItem(at: folder)
-            throw error
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw TrayIngestionError.materializationFailed
         }
     }
 
-    /// Same-volume destructive ingress. The move and metadata creation form one
-    /// recoverable transaction: if validation fails after the filesystem move,
-    /// the source is restored before the managed folder is removed.
-    package func materializeMovingFile(
-        _ source: URL,
-        typeIdentifier: String,
-        context: TrayIngestionContext
-    ) throws -> TrayItem {
-        let id = UUID()
-        let folder = storageRoot.appendingPathComponent(id.uuidString, isDirectory: true)
-        let name = try Self.validatedName(source.lastPathComponent)
-        let destination = folder.appendingPathComponent(name)
-        do {
-            try FileManager.default.createDirectory(
-                at: folder, withIntermediateDirectories: true
-            )
-            try FileManager.default.moveItem(at: source, to: destination)
-            do {
-                let size = try Self.byteSize(of: destination)
-                let type = UTType(typeIdentifier)
-                return TrayItem(
-                    id: id,
-                    kind: type?.conforms(to: .image) == true ? .image : .file,
-                    displayName: name, relativePath: "\(id.uuidString)/\(name)",
-                    text: nil, sourceURL: nil, typeIdentifier: typeIdentifier,
-                    byteSize: size, addedAt: context.addedAt,
-                    expiresAt: context.expiresAt, collectionID: context.collectionID,
-                    isPinned: context.expiresAt == nil
-                )
-            } catch {
-                try? FileManager.default.moveItem(at: destination, to: source)
-                throw error
-            }
-        } catch let error as TrayIngestionError {
-            try? FileManager.default.removeItem(at: folder)
-            throw error
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            throw TrayIngestionError.materializationFailed
-        }
+    private static func fileKind(_ typeIdentifier: String) -> TrayItemKind {
+        UTType(typeIdentifier)?.conforms(to: .image) == true ? .image : .file
     }
 
     private static func validatedName(_ proposed: String) throws -> String {

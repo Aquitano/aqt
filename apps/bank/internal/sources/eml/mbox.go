@@ -15,16 +15,11 @@ import (
 // a zone before the year — numeric as Gmail Takeout writes it, alphabetic
 // ("MET", "GMT", "PDT") as procmail, pine and mail.local do.
 //
-// Recognising the envelope by shape rather than by "the previous line was
-// blank" is what lets a message whose body ends without a trailing newline be
-// followed by another message, while ordinary unquoted body text starting with
-// "From " (mboxo producers do not quote it) stays part of the body.
-//
-// The trade-off that leaves: an unescaped body line with the full envelope
-// shape — a pasted git format-patch header is the realistic case — splits one
-// message into two, which misattributes text but loses no bytes. Demanding a
-// blank line before the separator would trade that for merging a message into
-// its successor, which loses whole messages.
+// The shape and not a blank line before it makes the envelope: a body can end
+// without a trailing newline, and mboxo producers do not quote body lines that
+// start with "From ". A pasted git format-patch header therefore splits one
+// message into two, which misattributes text but loses none. Demanding the blank
+// line would merge whole messages into the one before.
 var mboxEnvelope = regexp.MustCompile(
 	`^From \S+ +[A-Za-z]{3} +[A-Za-z]{3} +\d{1,2} +\d{1,2}:\d{2}(:\d{2})?( +([+-]\d{4}|[A-Za-z]{2,5}))? +\d{4}`)
 
@@ -60,8 +55,7 @@ func SplitMbox(r io.Reader, fn func(raw []byte) error) error {
 		if cur.Len() == 0 {
 			return nil
 		}
-		raw := make([]byte, cur.Len())
-		copy(raw, cur.Bytes())
+		raw := bytes.Clone(cur.Bytes())
 		cur.Reset()
 		return fn(raw)
 	}

@@ -2,9 +2,6 @@ import CoreLocation
 import NotchCore
 import SwiftUI
 
-/// At-a-glance weather: current conditions plus a short daily outlook. Owns its
-/// own glass chrome and only renders inside the expanded home surface, so it
-/// never animates while the notch is idle.
 struct WeatherWidgetView: View {
     @Environment(WeatherManager.self) private var weather
 
@@ -26,17 +23,13 @@ struct WeatherWidgetView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The location prompt never fired, or was denied — offer to (re)request it.
-    /// An authorized-but-empty snapshot is a transient/network gap, not a
-    /// permission problem, so it keeps the plain placeholder.
+    /// An authorized but empty snapshot is a network gap, not a permission problem.
     private var needsLocationAccess: Bool {
         switch weather.authorization {
         case .notDetermined, .denied, .restricted: true
         default: false
         }
     }
-
-    // MARK: - Current conditions
 
     private func current(_ s: WeatherSnapshot) -> some View {
         HStack(spacing: 10) {
@@ -54,8 +47,6 @@ struct WeatherWidgetView: View {
                     .contentTransition(.numericText())
                     .animation(.snappy, value: s.temperature)
 
-                // Condition and place on one line so the card leaves room for the
-                // daily outlook below instead of clipping it.
                 Text(subtitle(s))
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.7))
@@ -68,8 +59,6 @@ struct WeatherWidgetView: View {
         guard let location = s.locationName, !location.isEmpty else { return s.conditionText }
         return "\(s.conditionText) · \(location)"
     }
-
-    // MARK: - Daily outlook
 
     @ViewBuilder
     private func forecast(_ days: [WeatherDay]) -> some View {
@@ -89,8 +78,6 @@ struct WeatherWidgetView: View {
                         )
                         .frame(height: 16)
 
-                        // High and low share a line to keep the row to a single
-                        // compact band that fits inside the card.
                         HStack(spacing: 3) {
                             Text("\(Int(day.high.rounded()))°")
                                 .font(.caption2.weight(.semibold))
@@ -106,10 +93,6 @@ struct WeatherWidgetView: View {
         }
     }
 
-    // MARK: - Access prompt
-
-    /// Authorized but the fetch failed with nothing cached — say so and offer a
-    /// retry instead of the ambiguous em-dash placeholder.
     private var fetchFailedPrompt: some View {
         VStack(alignment: .leading, spacing: 8) {
             PixelIcon(
@@ -160,8 +143,6 @@ struct WeatherWidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-
-    // MARK: - Placeholder
 
     private var placeholder: some View {
         HStack(spacing: 10) {

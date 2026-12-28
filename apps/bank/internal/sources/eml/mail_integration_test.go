@@ -58,25 +58,26 @@ func TestMailboxObservationRecoveryAndFilters(t *testing.T) {
 	}
 }
 
+func threadOf(t *testing.T, st *store.Store, source, messageID string) string {
+	t.Helper()
+	id, err := st.FindByEmailMessageID(t.Context(), source, messageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := st.GetMessageDetail(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message.ThreadID
+}
+
 func TestGmailIMAPMailJoinsTakeoutThread(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	target := mailTarget(t, st)
 	takeout := "From 1278455344230334865@xxx Mon Aug 03 10:00:00 +0000 2026\r\nX-GM-THRID: 1278455344230334865\r\nX-Gmail-Labels: Inbox\r\nMessage-ID: <takeout@example.com>\r\nSubject: Plans\r\n\r\nfirst\r\n"
 	mustImportRaw(t, target, "mbox", "takeout.mbox", takeout, MboxOptions{Mailbox: "Archive"})
-	threadOf := func(messageID string) string {
-		t.Helper()
-		id, err := st.FindByEmailMessageID(ctx, "gmail", messageID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		message, err := st.GetMessageDetail(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return message.ThreadID
-	}
-	if thread := threadOf("takeout@example.com"); thread != "11bdfc5cae0c8191" {
+	if thread := threadOf(t, st, "gmail", "takeout@example.com"); thread != "11bdfc5cae0c8191" {
 		t.Fatalf("Takeout thread = %q, want the Gmail API form", thread)
 	}
 
@@ -86,7 +87,7 @@ func TestGmailIMAPMailJoinsTakeoutThread(t *testing.T) {
 	if result.Report.Inserted != 1 {
 		t.Fatalf("IMAP import: %+v", result.Report)
 	}
-	if thread := threadOf("imap@example.com"); thread != "11bdfc5cae0c8191" {
+	if thread := threadOf(t, st, "gmail", "imap@example.com"); thread != "11bdfc5cae0c8191" {
 		t.Fatalf("IMAP thread = %q, want the Takeout thread", thread)
 	}
 	folders, err := st.ListMailboxes(ctx, "gmail")
@@ -104,7 +105,6 @@ func TestGmailIMAPMailJoinsTakeoutThread(t *testing.T) {
 }
 
 func TestSenderThreadHeaderOutsideTakeoutIsIgnored(t *testing.T) {
-	ctx := context.Background()
 	st := storetest.New(t)
 	target := mailTarget(t, st)
 	mail := func(name string) string {
@@ -112,21 +112,9 @@ func TestSenderThreadHeaderOutsideTakeoutIsIgnored(t *testing.T) {
 	}
 	mustImportRaw(t, target, "eml", "one.eml", mail("one"), EMLOptions{})
 	mustImportRaw(t, target, "mbox", "Inbox", "From a Mon Aug 03 10:00:00 2026\r\n"+mail("two")+"From b Mon Aug 03 10:00:00 2026\r\n"+mail("three"), MboxOptions{Source: "proton"})
-	threadOf := func(messageID string) string {
-		t.Helper()
-		id, err := st.FindByEmailMessageID(ctx, "proton", messageID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		message, err := st.GetMessageDetail(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return message.ThreadID
-	}
 	threads := map[string]bool{}
 	for _, name := range []string{"one", "two", "three"} {
-		threads[threadOf(name+"@example.com")] = true
+		threads[threadOf(t, st, "proton", name+"@example.com")] = true
 	}
 	if len(threads) != 3 || threads["1"] {
 		t.Fatalf("unrelated mail joined on a sender's X-GM-THRID: %v", threads)

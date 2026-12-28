@@ -1,63 +1,90 @@
-import type { Element } from "@/domain/element";
 import { rejectFailures } from "@/lib/server-error";
 import type { Spread } from "@/server/db/schema";
+import * as albumFns from "@/server/fns/albums";
 import * as spreadFns from "@/server/fns/spreads";
 
-import type { EditorState, EditorStore } from "./store";
+import type { EditorStore } from "./store";
 
 const DEBOUNCE_MS = 800;
+const RETRY_MS = 5000;
 
 /**
  * Persists store edits. Element changes are detected by reference and debounced
  * per spread; structural changes (insert, delete, reorder) go out immediately.
- * Pending saves are flushed when the editor unmounts or the tab goes away, so
- * navigating inside the debounce window never drops an edit.
+ * A failed save is retried until it lands or its spread is gone, and the status
+ * is "saved" only while nothing is left to retry. Waiting saves are flushed when
+ * the editor unmounts or the tab goes away, so navigating never drops an edit.
  * Returns an unsubscribe function.
  */
 export function attachAutosave(store: EditorStore) {
+  /** Spreads whose elements still have to be sent. */
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pending = new Map<string, Element[]>();
-  let inFlight = 0;
+  const failed = new Set<string>();
+  /** The album's spreads as the server has them, or null after a failed structural save. */
+  let savedIds: string[] | null = idsOf(store.getState().spreads);
+  let structureTimer: ReturnType<typeof setTimeout> | undefined;
   // Structural saves rewrite every position of the album, so they must not
   // overlap: each one runs against the rows the previous one left behind.
   let structural: Promise<unknown> = Promise.resolve();
+  let inFlight = 0;
+  let attached = true;
 
-  const settle = (ok: boolean) => {
-    inFlight -= 1;
-    if (!ok) store.getState().setSaveStatus("error");
-    else if (inFlight === 0) store.getState().setSaveStatus("saved");
+  const report = () => {
+    const settled = failed.size === 0 && savedIds !== null ? "saved" : "error";
+    store.getState().setSaveStatus(inFlight > 0 ? "saving" : settled);
   };
 
-  const run = (work: Promise<unknown>) => {
+  const run = (work: Promise<unknown>, onFailure: () => void) => {
     inFlight += 1;
-    store.getState().setSaveStatus("saving");
-    work.then(
-      () => settle(true),
-      () => settle(false),
+    report();
+    void work.catch(onFailure).then(() => {
+      inFlight -= 1;
+      report();
+    });
+  };
+
+  const schedule = (spreadId: string, delay: number) => {
+    clearTimeout(timers.get(spreadId));
+    timers.set(
+      spreadId,
+      setTimeout(() => flush(spreadId), delay),
     );
   };
 
   /** Fires the request without awaiting it, so it survives a synchronous unmount. */
   const flush = (spreadId: string) => {
-    const elements = pending.get(spreadId);
     clearTimeout(timers.get(spreadId));
     timers.delete(spreadId);
-    pending.delete(spreadId);
-    if (!elements) return;
-    run(rejectFailures(spreadFns.saveElements({ data: { spreadId, elements } })));
+    failed.delete(spreadId);
+    const spread = store.getState().spreads.find((s) => s.id === spreadId);
+    if (!spread) {
+      report();
+      return;
+    }
+    const { elements } = spread;
+    run(rejectFailures(spreadFns.saveElements({ data: { spreadId, elements } })), () => {
+      // A newer edit is already waiting with its own timer.
+      if (timers.has(spreadId)) return;
+      failed.add(spreadId);
+      if (attached) schedule(spreadId, RETRY_MS);
+    });
   };
 
-  const flushAll = () => {
-    for (const spreadId of [...pending.keys()]) flush(spreadId);
+  const syncSpreads = async () => {
+    const { album, spreads } = store.getState();
+    const before = savedIds ?? (await fetchSpreadIds(album.id));
+    savedIds = null;
+    await saveStructure(album.id, before, spreads);
+    savedIds = idsOf(spreads);
   };
 
-  const queueElements = (spread: Spread) => {
-    pending.set(spread.id, spread.elements);
-    clearTimeout(timers.get(spread.id));
-    timers.set(
-      spread.id,
-      setTimeout(() => flush(spread.id), DEBOUNCE_MS),
-    );
+  const saveSpreads = () => {
+    clearTimeout(structureTimer);
+    structural = structural.then(syncSpreads, syncSpreads);
+    run(structural, () => {
+      clearTimeout(structureTimer);
+      if (attached) structureTimer = setTimeout(saveSpreads, RETRY_MS);
+    });
   };
 
   const unsubscribe = store.subscribe((state, prev) => {
@@ -66,56 +93,55 @@ export function attachAutosave(store: EditorStore) {
     const prevById = new Map(prev.spreads.map((s) => [s.id, s]));
     for (const spread of state.spreads) {
       const before = prevById.get(spread.id);
-      if (before && before.elements !== spread.elements) queueElements(spread);
+      if (before && before.elements !== spread.elements) schedule(spread.id, DEBOUNCE_MS);
     }
-
-    const ids = state.spreads.map((s) => s.id);
-    const prevIds = prev.spreads.map((s) => s.id);
-    if (ids.join() !== prevIds.join()) {
-      const sync = () => syncStructure(state, prevIds);
-      structural = structural.then(sync, sync);
-      run(structural);
-    }
+    if (idsOf(state.spreads).join() !== idsOf(prev.spreads).join()) saveSpreads();
   });
 
+  const flushAll = () => {
+    for (const spreadId of [...timers.keys()]) flush(spreadId);
+  };
   window.addEventListener("beforeunload", flushAll);
 
   return () => {
+    attached = false;
     unsubscribe();
     window.removeEventListener("beforeunload", flushAll);
+    clearTimeout(structureTimer);
     flushAll();
   };
 }
 
-async function syncStructure(state: EditorState, prevIds: string[]) {
-  const ids = state.spreads.map((s) => s.id);
-  const before = new Set(prevIds);
-  const after = new Set(ids);
+function idsOf(spreads: Spread[]) {
+  return spreads.map((s) => s.id);
+}
+
+/** A failed structural save may have landed in part, so its retry starts from what the server has. */
+async function fetchSpreadIds(albumId: string) {
+  const saved = await rejectFailures(albumFns.get({ data: { albumId } }));
+  if (!saved) throw new Error("The album no longer exists");
+  return idsOf(saved.spreads);
+}
+
+async function saveStructure(albumId: string, beforeIds: string[], spreads: Spread[]) {
+  const orderedIds = idsOf(spreads);
+  if (orderedIds.join() === beforeIds.join()) return;
+  const before = new Set(beforeIds);
+  const after = new Set(orderedIds);
 
   await Promise.all(
-    prevIds
+    beforeIds
       .filter((id) => !after.has(id))
-      .map((id) => rejectFailures(spreadFns.remove({ data: { spreadId: id } }))),
+      .map((spreadId) => rejectFailures(spreadFns.remove({ data: { spreadId } }))),
   );
 
   // Re-inserting carries the elements, so undoing a spread delete restores it whole.
-  for (const [index, spread] of state.spreads.entries()) {
-    if (before.has(spread.id)) continue;
+  for (const [index, { id, elements }] of spreads.entries()) {
+    if (before.has(id)) continue;
     await rejectFailures(
-      spreadFns.insert({
-        data: {
-          albumId: state.album.id,
-          afterPosition: index - 1,
-          id: spread.id,
-          elements: spread.elements,
-        },
-      }),
+      spreadFns.insert({ data: { albumId, afterPosition: index - 1, id, elements } }),
     );
   }
 
-  await rejectFailures(
-    spreadFns.reorder({
-      data: { albumId: state.album.id, orderedIds: ids },
-    }),
-  );
+  await rejectFailures(spreadFns.reorder({ data: { albumId, orderedIds } }));
 }

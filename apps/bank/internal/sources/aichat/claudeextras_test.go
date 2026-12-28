@@ -27,7 +27,7 @@ func TestParseClaudeProject(t *testing.T) {
 	if len(msgs) != 2 {
 		t.Fatalf("got %d messages, want description + one non-empty doc: %+v", len(msgs), msgs)
 	}
-	if msgs[0].Thread != "p-1" || msgs[0].Subject != "Uni" || msgs[0].Body != "Course planning.\n\nAnswer in German." {
+	if msgs[0].ThreadID != "p-1" || msgs[0].Subject != "Uni" || msgs[0].Body != "Course planning.\n\nAnswer in German." {
 		t.Errorf("project message = %+v", msgs[0])
 	}
 	if msgs[1].ExternalID != "d-1" || msgs[1].Subject != "Uni — modulplan.md" || msgs[1].Sender != "user" {
@@ -50,7 +50,7 @@ func TestParseClaudeMemoryVersionsByContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 2 || msgs[0].Thread != "memory" || msgs[1].Subject != "Claude project memory p-1" {
+	if len(msgs) != 2 || msgs[0].ThreadID != "memory" || msgs[1].Subject != "Claude project memory p-1" {
 		t.Fatalf("memory messages = %+v", msgs)
 	}
 	changed, err := parseClaudeMemory([]byte(`{"conversations_memory": "Thomas moved to Lisbon.", "account_uuid": "a-1"}`))
@@ -83,7 +83,7 @@ func TestParseClaudeDesignChat(t *testing.T) {
 	if len(msgs) != 2 {
 		t.Fatalf("got %d messages, want the tool-only turn dropped: %+v", len(msgs), msgs)
 	}
-	if msgs[0].Thread != "dc-1" || msgs[0].Subject != "Health app dashboard redesign — Chat" {
+	if msgs[0].ThreadID != "dc-1" || msgs[0].Subject != "Health app dashboard redesign — Chat" {
 		t.Errorf("first = %+v", msgs[0])
 	}
 	if msgs[1].Body != "Building two directions now." {
@@ -93,7 +93,7 @@ func TestParseClaudeDesignChat(t *testing.T) {
 
 func TestImportClaudeExtrasZip(t *testing.T) {
 	target := importtest.Target(t, claudeKind)
-	path := exportZip(t, map[string]string{
+	path := importtest.Zip(t, t.TempDir(), "export.zip", map[string]string{
 		"projects/p-1.json": `{"uuid": "p-1", "name": "Uni", "description": "Course planning.",
 		  "created_at": "2026-06-09T20:26:09+00:00",
 		  "docs": [{"uuid": "d-1", "filename": "plan.md", "content": "DBI, DBII", "created_at": "2026-06-10T08:00:00+00:00"}]}`,
@@ -118,9 +118,9 @@ func TestImportClaudeExtrasZip(t *testing.T) {
 func TestImportClaudeMixedDirImportsBoth(t *testing.T) {
 	target := importtest.Target(t, claudeKind)
 	dir := filepath.Join(t.TempDir(), "claude-export")
-	writeFile(t, dir, "conversations.json", `[{"uuid": "c-1", "name": "Bank schema", "chat_messages": [
+	importtest.Write(t, dir, "conversations.json", `[{"uuid": "c-1", "name": "Bank schema", "chat_messages": [
 	  {"uuid": "m-1", "sender": "human", "created_at": "2024-05-13T21:08:00Z", "text": "one datastore or two?", "content": []}]}]`)
-	writeFile(t, dir, "memories/a-1.json", `{"conversations_memory": "Thomas studies in Passau.", "account_uuid": "a-1"}`)
+	importtest.Write(t, dir, "memories/a-1.json", `{"conversations_memory": "Thomas studies in Passau.", "account_uuid": "a-1"}`)
 
 	got := importtest.MustImport(t, target, "claude", dir, nil)
 	if got.Report.Inserted != 2 {

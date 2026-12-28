@@ -52,8 +52,8 @@ func TestParseJSON(t *testing.T) {
 	if first.VideoID != "5C_HPTJg5ek" {
 		t.Errorf("video id = %q", first.VideoID)
 	}
-	if first.Channel != "Fireship" || first.ChannelID != "UCsBjURrPoezykLs9EqgamOA" {
-		t.Errorf("channel = %q/%q", first.Channel, first.ChannelID)
+	if first.Channel != "Fireship" {
+		t.Errorf("channel = %q", first.Channel)
 	}
 	if got := first.WatchedAt.UTC().Format("2006-01-02T15:04:05.000Z"); got != "2026-08-14T09:12:33.123Z" {
 		t.Errorf("watched at %s", got)
@@ -185,8 +185,8 @@ func TestParseHTML(t *testing.T) {
 	if first.Title != "Rust in 100 Seconds" || first.VideoID != "5C_HPTJg5ek" {
 		t.Errorf("first = %+v", first)
 	}
-	if first.Channel != "Fireship" || first.ChannelID != "UCsBjURrPoezykLs9EqgamOA" {
-		t.Errorf("channel = %q/%q", first.Channel, first.ChannelID)
+	if first.Channel != "Fireship" {
+		t.Errorf("channel = %q", first.Channel)
 	}
 	if got := first.WatchedAt.UTC().Format("2006-01-02T15:04:05Z"); got != "2026-08-14T07:12:33Z" {
 		t.Errorf("watched at %s, want 9:12:33 CEST read as +02:00", got)

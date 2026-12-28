@@ -27,7 +27,7 @@ export const env = createEnv({
     // it still boot; the webhook returns 503 until it's configured.
     CLERK_WEBHOOK_SIGNING_SECRET: z.string().min(1).optional(),
     // This server's own public origin, used to build absolute image URLs an
-    // agent can fetch (previously BETTER_AUTH_URL).
+    // agent can fetch.
     SERVER_URL: z.url(),
     CORS_ORIGIN: z.url(),
     // Where media lives when no S3 bucket is configured (development, tests).

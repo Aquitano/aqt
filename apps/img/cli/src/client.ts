@@ -16,6 +16,11 @@ export class ApiError extends Error {
   }
 }
 
+export function errorMessage(cause: unknown) {
+  if (cause instanceof ApiError) return `${cause.message} (${cause.status})`;
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 /** What `/api/v1` sends back, limited to the fields the CLI reads. */
 const albumRow = type({
   id: "string",

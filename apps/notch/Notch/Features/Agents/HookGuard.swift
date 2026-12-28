@@ -1,13 +1,8 @@
 import Foundation
 import NotchCore
 
-/// Puts our Claude hooks back when another tool (a dotfiles sync, a config
-/// manager, a hand edit) removes or overwrites them, and tells the user it
-/// happened.
-///
-/// The check is "are our hooks still fully installed", so our own writes need no
-/// suppression flag: they leave the hooks intact and the event is a no-op.
-/// Repairs are throttled by `HookRestorePolicy` — see there for the rules.
+/// Our own writes need no suppression flag: they leave the hooks intact, so the event is a no-op. Repairs are
+/// throttled by `HookRestorePolicy`.
 @MainActor
 final class HookGuard {
     private let installer = AgentConfigInstaller()

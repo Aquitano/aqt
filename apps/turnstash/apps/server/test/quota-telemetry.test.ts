@@ -1,79 +1,46 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect } from "bun:test";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, gt, sql } from "drizzle-orm";
 import { Clock, Effect, Exit, Metric } from "effect";
 
 import { Db } from "../src/db/client.ts";
 import { limitSamples } from "../src/db/schema.ts";
-import { makeQuotaSampler, quotaMetrics } from "../src/quota-telemetry.ts";
-import { runTest } from "./support.ts";
+import { quotaSampler, quotaMetrics } from "../src/quota-telemetry.ts";
+import { dbTest, insertSamples } from "./support.ts";
 
-setDefaultTimeout(30_000);
-const hour = 3_600_000;
+const gauges = (provider: string, windowMinutes: number) =>
+  Effect.forEach(Object.values(quotaMetrics), (metric) =>
+    Metric.value(
+      Metric.withAttributes(metric, { provider, window_minutes: String(windowMinutes) }),
+    ),
+  ).pipe(
+    Effect.map((values) =>
+      Object.fromEntries(Object.keys(quotaMetrics).map((name, i) => [name, values[i]?.value])),
+    ),
+  );
 
-test("quota gauges sample active limits without a dashboard and clear stale or removed windows", async () => {
-  await runTest(
-    Effect.gen(function* () {
+dbTest(
+  "quota gauges sample active limits without a dashboard and clear stale or removed windows",
+  function* () {
+    yield* Effect.gen(function* () {
       const db = yield* Db;
       const now = yield* Clock.currentTimeMillis;
-      yield* db.insert(limitSamples).values([
-        {
-          provider: "claude",
-          windowMinutes: 300,
-          observedAt: new Date(now - hour),
-          resetsAt: new Date(now + 2 * hour),
-          usedPercent: 60,
-        },
-        {
-          provider: "claude",
-          windowMinutes: 300,
-          observedAt: new Date(now),
-          resetsAt: new Date(now + 2 * hour),
-          usedPercent: 90,
-        },
-        {
-          provider: "codex",
-          windowMinutes: 10_080,
-          observedAt: new Date(now - hour),
-          resetsAt: new Date(now + hour / 2),
-          usedPercent: 60,
-        },
-        {
-          provider: "codex",
-          windowMinutes: 10_080,
-          observedAt: new Date(now),
-          resetsAt: new Date(now + hour / 2),
-          usedPercent: 60,
-        },
-        {
-          provider: "codex",
-          windowMinutes: 300,
-          observedAt: new Date(now - 20 * 60_000),
-          resetsAt: new Date(now - 10 * 60_000),
-          usedPercent: 100,
-        },
+      yield* insertSamples("claude", 300, [
+        [-60, 120, 60],
+        [0, 120, 90],
       ]);
-      const sample = yield* makeQuotaSampler;
+      yield* insertSamples("codex", 10_080, [
+        [-60, 30, 60],
+        [0, 30, 60],
+      ]);
+      yield* insertSamples("codex", 300, [[-20, -10, 100]]);
+      const sample = yield* quotaSampler;
       yield* sample();
-      const claude = { provider: "claude", window_minutes: "300" };
-      const codex = { provider: "codex", window_minutes: "10080" };
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.low, claude))).value).toBe(1);
-      expect(
-        (yield* Metric.value(Metric.withAttributes(quotaMetrics.remaining, claude))).value,
-      ).toBe(10);
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.unused, codex))).value).toBe(
-        1,
-      );
-      expect(
-        (yield* Metric.value(Metric.withAttributes(quotaMetrics.projected, codex))).value,
-      ).toBe(40);
-      expect(
-        (yield* Metric.value(Metric.withAttributes(quotaMetrics.sampled, claude))).value,
-      ).toBeGreaterThanOrEqual(now / 1000);
+      const claude = yield* gauges("claude", 300);
+      expect(claude).toMatchObject({ low: 1, remaining: 10 });
+      expect(claude["sampled"]).toBeGreaterThanOrEqual(now / 1000);
+      expect(yield* gauges("codex", 10_080)).toMatchObject({ unused: 1, projected: 40 });
 
-      const sampledBeforeFailure = yield* Metric.value(
-        Metric.withAttributes(quotaMetrics.sampled, claude),
-      );
       const failure = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
@@ -83,34 +50,20 @@ test("quota gauges sample active limits without a dashboard and clear stale or r
         )
         .pipe(Effect.exit);
       expect(Exit.isFailure(failure)).toBe(true);
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.sampled, claude))).value).toBe(
-        sampledBeforeFailure.value,
-      );
+      expect(yield* gauges("claude", 300)).toEqual(claude);
 
       yield* db.delete(limitSamples).where(eq(limitSamples.provider, "claude"));
       yield* db
         .update(limitSamples)
         .set({ observedAt: new Date(now - 31 * 60_000) })
-        .where(eq(limitSamples.observedAt, new Date(now)));
+        .where(gt(limitSamples.observedAt, new Date(now - 60_000)));
       yield* sample();
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.low, claude))).value).toBe(0);
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.fresh, claude))).value).toBe(
-        0,
-      );
-      expect(
-        (yield* Metric.value(Metric.withAttributes(quotaMetrics.observed, claude))).value,
-      ).toBe(0);
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.unused, codex))).value).toBe(
-        0,
-      );
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.fresh, codex))).value).toBe(0);
+      expect(yield* gauges("claude", 300)).toMatchObject({ low: 0, fresh: 0, observed: 0 });
+      expect(yield* gauges("codex", 10_080)).toMatchObject({ unused: 0, fresh: 0 });
 
       yield* db.delete(limitSamples);
       yield* sample();
-      expect(
-        (yield* Metric.value(Metric.withAttributes(quotaMetrics.remaining, codex))).value,
-      ).toBe(0);
-      expect((yield* Metric.value(Metric.withAttributes(quotaMetrics.reset, codex))).value).toBe(0);
-    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
-  );
-});
+      expect(yield* gauges("codex", 10_080)).toMatchObject({ remaining: 0, reset: 0 });
+    }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
+  },
+);

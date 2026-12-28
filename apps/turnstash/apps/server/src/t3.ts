@@ -4,7 +4,7 @@ import { Effect } from "effect";
 
 import { Db } from "./db/client.ts";
 import { t3Runs, t3Threads } from "./db/schema.ts";
-import { excluded } from "./db/sql.ts";
+import { columnsExcept, excluded } from "./db/sql.ts";
 
 const dateOrNull = (value: string | null) => (value === null ? null : new Date(value));
 
@@ -34,26 +34,7 @@ export const applyT3Batch = Effect.fn("T3.applyBatch")(function* (
       )
       .onConflictDoUpdate({
         target: [t3Threads.machineId, t3Threads.id],
-        set: excluded(t3Threads, [
-          "title",
-          "project",
-          "projectRoot",
-          "provider",
-          "createdBy",
-          "creationSource",
-          "parentThreadId",
-          "relationship",
-          "model",
-          "effort",
-          "fast",
-          "branch",
-          "worktreePath",
-          "pullRequests",
-          "createdAt",
-          "updatedAt",
-          "archivedAt",
-          "deletedAt",
-        ]),
+        set: excluded(t3Threads, columnsExcept(t3Threads, ["machineId", "id"])),
         setWhere: sql`excluded.updated_at >= ${t3Threads.updatedAt}`,
       });
   if (batch.runs.length > 0)
@@ -71,18 +52,10 @@ export const applyT3Batch = Effect.fn("T3.applyBatch")(function* (
       .onConflictDoUpdate({
         target: [t3Runs.machineId, t3Runs.id],
         set: {
-          ...excluded(t3Runs, [
-            "threadId",
-            "ordinal",
-            "provider",
-            "status",
-            "model",
-            "effort",
-            "fast",
-            "requestedAt",
-            "completedAt",
-            "attempts",
-          ]),
+          ...excluded(
+            t3Runs,
+            columnsExcept(t3Runs, ["machineId", "id", "startedAt", "nativeSessionId"]),
+          ),
           startedAt: sql`coalesce(excluded.started_at, ${t3Runs.startedAt})`,
           nativeSessionId: sql`CASE WHEN excluded.attempts = ${t3Runs.attempts}
           THEN coalesce(excluded.native_session_id, ${t3Runs.nativeSessionId})

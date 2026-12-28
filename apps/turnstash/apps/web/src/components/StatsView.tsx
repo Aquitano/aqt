@@ -1,17 +1,10 @@
 import type { Overall, PlanCost, ProviderId, Stats, StatsDaily } from "@aqt/turnstash-api";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@aqt/ui/components/empty";
 import { cn } from "cn";
 import { ChartColumnIcon } from "lucide-react";
 
 import { ConversationsTable } from "./ConversationsTable";
 import { DailyChart } from "./DailyChart";
+import { EmptyState, SyncHint } from "./EmptyState";
 import { Heatmap } from "./Heatmap";
 import { Section, surface } from "./Section";
 import { SpendFlow } from "./SpendFlow";
@@ -38,22 +31,18 @@ export const StatsView = ({
 }) => {
   if (stats.overall.conversations === 0) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <ChartColumnIcon />
-          </EmptyMedia>
-          <EmptyTitle>Nothing recorded</EmptyTitle>
-          <EmptyDescription>
-            {stats.range === null
-              ? "No machine has pushed logs to this archive yet. Enrol one and run:"
-              : "No requests in this period. Widen the period or push fresh logs:"}
-          </EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent>
-          <code className="rounded-md bg-muted px-2 py-1 font-mono text-xs">turnstash sync</code>
-        </EmptyContent>
-      </Empty>
+      <EmptyState
+        className="border-0"
+        Icon={ChartColumnIcon}
+        title="Nothing recorded"
+        description={
+          stats.range === null
+            ? "No machine has pushed logs to this archive yet. Enrol one and run:"
+            : "No requests in this period. Widen the period or push fresh logs:"
+        }
+      >
+        <SyncHint />
+      </EmptyState>
     );
   }
 

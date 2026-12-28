@@ -2,10 +2,6 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// Expanded now-playing surface: large album art that glides in from the compact
-/// pill via `matchedGeometryEffect(id: "artwork")`, title/artist, transport, and a
-/// scrubbable seek bar. The seek bar only mounts a periodic render loop while the
-/// track is actually playing; paused or non-seekable tracks cost nothing.
 struct MediaPlayerView: View {
     let namespace: Namespace.ID
 
@@ -19,22 +15,18 @@ struct MediaPlayerView: View {
                 info
                 Spacer(minLength: 0)
                 transport
-                if media.canSeek {
-                    SeekBar(
-                        duration: media.track.duration,
-                        isPlaying: media.track.isPlaying,
-                        position: { media.position(asOf: $0) },
-                        onScrub: { media.send(.seek($0)) }
-                    )
-                }
+                SeekBar(
+                    duration: media.track.duration,
+                    isPlaying: media.track.isPlaying,
+                    position: { media.position(asOf: $0) },
+                    onScrub: { media.send(.seek($0)) }
+                )
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
     }
-
-    // MARK: - Album art
 
     private var artwork: some View {
         Group {
@@ -59,8 +51,6 @@ struct MediaPlayerView: View {
         .matchedGeometryEffect(id: "artwork", in: namespace)
     }
 
-    // MARK: - Title / artist
-
     private var info: some View {
         VStack(alignment: .leading, spacing: 2) {
             MarqueeText(text: media.track.title, font: .headline, isActive: true)
@@ -71,32 +61,21 @@ struct MediaPlayerView: View {
         }
     }
 
-    // MARK: - Transport
-
     private var transport: some View {
         HStack(spacing: 12) {
-            if media.capabilities.contains(.shuffle) {
-                GlassButton(systemName: "shuffle", size: 30) { media.send(.toggleShuffle) }
-            }
+            GlassButton(systemName: "shuffle", size: 30) { media.send(.toggleShuffle) }
             GlassButton(systemName: "backward.fill", size: 36) { media.send(.previous) }
             GlassButton(
                 systemName: media.track.isPlaying ? "pause.fill" : "play.fill",
                 size: 44
             ) { media.send(.playPause) }
             GlassButton(systemName: "forward.fill", size: 36) { media.send(.next) }
-            if media.capabilities.contains(.repeatMode) {
-                GlassButton(systemName: "repeat", size: 30) { media.send(.toggleRepeat) }
-            }
+            GlassButton(systemName: "repeat", size: 30) { media.send(.toggleRepeat) }
         }
         .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - Seek bar
-
-/// Draggable progress bar. While the track plays it advances on a 0.5s periodic
-/// tick by interpolating the live position; during a scrub it tracks the finger and
-/// commits with a single seek on release. No periodic loop while paused.
 private struct SeekBar: View {
     let duration: TimeInterval
     let isPlaying: Bool
@@ -181,10 +160,8 @@ private struct SeekBar: View {
         return min(max(x / width, 0), 1) * duration
     }
 
-    /// The seek is async: clearing `isScrubbing` on release would let the next 0.5s
-    /// tick render the pre-seek position, snapping the fill back until the player
-    /// reports the new one. Keep showing the scrub target until the live position
-    /// lands near it (or a short timeout), so the fill holds steady across the trip.
+    /// The seek is asynchronous. Keep showing the target until the live position lands near it, or the next tick
+    /// snaps the fill back.
     private func holdUntilSeekLands(_ target: TimeInterval) {
         seekHoldTask?.cancel()
         seekHoldTask = Task { @MainActor in

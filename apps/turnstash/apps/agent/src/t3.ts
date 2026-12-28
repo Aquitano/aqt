@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 
 import {
   type HostEnv,
-  IsoTimestamp,
   type MachineId,
   type ProviderId,
   providerIds,
@@ -60,140 +59,60 @@ const modelSelection = (source: string) => `
    LIMIT 1) AS fast`;
 
 const threadsQuery = `
-  SELECT t.thread_id AS id, t.title, p.title AS project, p.workspace_root AS project_root,
+  SELECT t.thread_id AS id, t.title, p.title AS project, p.workspace_root AS projectRoot,
          t.default_provider AS provider,
-         json_extract(t.payload_json, '$.createdBy') AS created_by,
-         json_extract(t.payload_json, '$.creationSource') AS creation_source,
-         json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+         json_extract(t.payload_json, '$.createdBy') AS createdBy,
+         json_extract(t.payload_json, '$.creationSource') AS creationSource,
+         json_extract(t.payload_json, '$.lineage.parentThreadId') AS parentThreadId,
          json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship,
          ${modelSelection("t.payload_json")},
          json_extract(t.payload_json, '$.branch') AS branch,
-         json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
+         json_extract(t.payload_json, '$.worktreePath') AS worktreePath,
          (SELECT json_group_array(pr.url) FROM projection_thread_pull_requests pr
-          WHERE pr.thread_id = t.thread_id) AS pull_requests,
-         t.created_at, t.updated_at, t.archived_at, t.deleted_at
+          WHERE pr.thread_id = t.thread_id AND pr.url IS NOT NULL) AS pullRequests,
+         t.created_at AS createdAt, t.updated_at AS updatedAt, t.archived_at AS archivedAt, t.deleted_at AS deletedAt
   FROM orchestration_v2_projection_threads t
   LEFT JOIN projection_projects p ON p.project_id = t.project_id
   WHERE t.updated_at >= ?1 AND json_valid(t.payload_json)`;
 
 // A run is resent until it completes, so its final status and duration replace the in-flight copy.
 const runsQuery = `
-  SELECT r.run_id AS id, r.thread_id, r.ordinal, r.provider, r.status,
+  SELECT r.run_id AS id, r.thread_id AS threadId, r.ordinal, r.provider, r.status,
          ${modelSelection("r.payload_json")},
-         r.requested_at, json_extract(r.payload_json, '$.startedAt') AS started_at, r.completed_at,
+         r.requested_at AS requestedAt, json_extract(r.payload_json, '$.startedAt') AS startedAt,
+         r.completed_at AS completedAt,
          (SELECT count(*) FROM orchestration_v2_projection_run_attempts a WHERE a.run_id = r.run_id) AS attempts,
          (SELECT CASE WHEN json_valid(a.payload_json) THEN json_extract(a.payload_json, '$.nativeThreadId') END FROM orchestration_v2_projection_run_attempts a
-          WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC LIMIT 1) AS native_session_id
+          WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC LIMIT 1) AS nativeSessionId
   FROM orchestration_v2_projection_runs r
   WHERE (r.requested_at >= ?1 OR r.completed_at >= ?1 OR r.completed_at IS NULL) AND json_valid(r.payload_json)`;
 
-const Text = Schema.NullOr(Schema.String);
-const Timestamp = Schema.NullOr(IsoTimestamp);
-const Flag = Schema.NullOr(Schema.Number);
-
-const fastOf = (value: number | null) => (value === null ? null : value === 1);
-const redactedOrNull = (value: string | null) =>
-  value === null ? null : omitInlineImages(redact(value).text);
-
+const Flag = Schema.NullOr(Schema.BooleanFromBit);
 const ThreadRow = Schema.Struct({
-  id: Schema.String,
-  title: Text,
-  project: Text,
-  project_root: Text,
-  provider: Text,
-  created_by: Text,
-  creation_source: Text,
-  parent_thread_id: Text,
-  relationship: Text,
-  model: Text,
-  effort: Text,
+  ...T3Thread.fields,
   fast: Flag,
-  branch: Text,
-  worktree_path: Text,
-  pull_requests: Schema.fromJsonString(Schema.Array(Schema.NullOr(Schema.String))),
-  created_at: IsoTimestamp,
-  updated_at: IsoTimestamp,
-  archived_at: Timestamp,
-  deleted_at: Timestamp,
+  pullRequests: Schema.fromJsonString(T3Thread.fields.pullRequests),
 });
+const RunRow = Schema.Struct({ ...T3Run.fields, fast: Flag });
 
-const RunRow = Schema.Struct({
-  id: Schema.String,
-  thread_id: Schema.String,
-  ordinal: Schema.Int,
-  provider: Text,
-  status: Schema.String,
-  model: Text,
-  effort: Text,
-  fast: Flag,
-  requested_at: IsoTimestamp,
-  started_at: Timestamp,
-  completed_at: Timestamp,
-  attempts: Schema.Int,
-  native_session_id: Text,
-});
+const redacted = (value: string) => omitInlineImages(redact(value).text);
+const redactedOrNull = (value: string | null) => (value === null ? null : redacted(value));
 
 const threadOf = (row: typeof ThreadRow.Type): T3Thread => ({
-  id: row.id,
+  ...row,
   title: redactedOrNull(row.title),
   project: redactedOrNull(row.project),
-  projectRoot: redactedOrNull(row.project_root),
-  provider: row.provider,
-  createdBy: row.created_by,
-  creationSource: row.creation_source,
-  parentThreadId: row.parent_thread_id,
-  relationship: row.relationship,
-  model: row.model,
-  effort: row.effort,
-  fast: fastOf(row.fast),
+  projectRoot: redactedOrNull(row.projectRoot),
   branch: redactedOrNull(row.branch),
-  worktreePath: redactedOrNull(row.worktree_path),
-  pullRequests: row.pull_requests.flatMap((url) =>
-    url === null ? [] : [omitInlineImages(redact(url).text)],
-  ),
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  archivedAt: row.archived_at,
-  deletedAt: row.deleted_at,
+  worktreePath: redactedOrNull(row.worktreePath),
+  pullRequests: row.pullRequests.map(redacted),
 });
-
-const runOf = (row: typeof RunRow.Type): T3Run => ({
-  id: row.id,
-  threadId: row.thread_id,
-  ordinal: row.ordinal,
-  provider: row.provider,
-  status: row.status,
-  model: row.model,
-  effort: row.effort,
-  fast: fastOf(row.fast),
-  requestedAt: row.requested_at,
-  startedAt: row.started_at,
-  completedAt: row.completed_at,
-  attempts: row.attempts,
-  nativeSessionId: row.native_session_id,
-});
-
-const isT3Thread = Schema.is(T3Thread);
-const isT3Run = Schema.is(T3Run);
 
 // A row T3 wrote in a shape this agent does not know, or one the server would refuse, such as a title with a
 // NUL in it, is skipped, so one odd thread cannot hold back the rest.
-const decodeEach = <S extends Schema.Decoder<unknown>, A>(
-  schema: S,
-  rows: ReadonlyArray<unknown>,
-  to: (row: S["Type"]) => A,
-  accepted: (value: A) => boolean,
-) => {
+const decodeEach = <S extends Schema.Decoder<unknown>>(schema: S, rows: ReadonlyArray<unknown>) => {
   const decode = Schema.decodeUnknownOption(schema);
-  return rows.flatMap((row) =>
-    Option.match(decode(row), {
-      onNone: () => [],
-      onSome: (decoded) => {
-        const value = to(decoded);
-        return accepted(value) ? [value] : [];
-      },
-    }),
-  );
+  return rows.flatMap((row) => Option.toArray(decode(row)));
 };
 
 export const readT3 = (
@@ -203,12 +122,10 @@ export const readT3 = (
   providers: ReadonlyArray<ProviderId>,
 ) =>
   sqliteOperation("readT3", path, () => ({
-    threads: decodeEach(ThreadRow, db.query(threadsQuery).all(since), threadOf, isT3Thread).filter(
-      selected(providers),
-    ),
-    runs: decodeEach(RunRow, db.query(runsQuery).all(since), runOf, isT3Run).filter(
-      selected(providers),
-    ),
+    threads: decodeEach(ThreadRow, db.query(threadsQuery).all(since))
+      .filter(selected(providers))
+      .map(threadOf),
+    runs: decodeEach(RunRow, db.query(runsQuery).all(since)).filter(selected(providers)),
   }));
 
 export interface T3SyncSummary {

@@ -5,12 +5,10 @@ import {
   type ConversationSummary,
   type MessagePage,
   type MessageQuery,
-  type MessageView,
   NotFound,
   type RequestDetail,
   type RequestSummary,
   type StatsFilter,
-  type ToolExecutionView,
 } from "@aqt/turnstash-api";
 import { findPrice } from "@aqt/turnstash-pricing";
 import {
@@ -28,6 +26,7 @@ import {
   lt,
   or,
   sql,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { Effect } from "effect";
 
@@ -47,22 +46,19 @@ import {
   tombstones,
   valuations,
 } from "./db/schema.ts";
-import { activeValuation, conversationConditions, number, unknownProject } from "./filters.ts";
+import {
+  activeCost,
+  activeValuation,
+  conversationConditions,
+  number,
+  unknownProject,
+} from "./filters.ts";
 import { commitsForConversation } from "./git.ts";
-import { messageContent, restoreParts } from "./message-parts.ts";
+import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
 import { deleteConversationSegments } from "./segments.ts";
 import { activeCatalog, costBreakdown } from "./valuation.ts";
 
-const costByConversation = (db: Db["Service"], ids: ReadonlyArray<string>) =>
-  db
-    .select({
-      conversationId: modelRequests.conversationId,
-      costUsd: sql<string>`coalesce(sum(${valuations.costUsd}), 0)`,
-    })
-    .from(modelRequests)
-    .leftJoin(valuations, activeValuation)
-    .where(inArray(modelRequests.conversationId, ids))
-    .groupBy(modelRequests.conversationId);
+const tokens = (count: SQLWrapper) => sql`coalesce(sum(${count}), 0)`.mapWith(Number);
 
 export const conversationSummaries = Effect.fn("Conversations.summaries")(function* (
   ids: ReadonlyArray<string>,
@@ -71,51 +67,31 @@ export const conversationSummaries = Effect.fn("Conversations.summaries")(functi
   if (ids.length === 0) return [];
   const db = yield* Db;
   const rows = yield* db.select().from(conversations).where(inArray(conversations.id, ids));
-  const costMap =
+  const costs =
     knownCosts ??
     new Map(
-      (yield* costByConversation(db, ids)).map((row) => [row.conversationId, number(row.costUsd)]),
+      (yield* db
+        .select({ id: modelRequests.conversationId, costUsd: activeCost })
+        .from(modelRequests)
+        .leftJoin(valuations, activeValuation)
+        .where(inArray(modelRequests.conversationId, ids))
+        .groupBy(modelRequests.conversationId)).map((row) => [row.id, row.costUsd]),
     );
-  const machinesOf = yield* db
-    .select()
-    .from(conversationMachines)
-    .where(inArray(conversationMachines.conversationId, ids));
-  const machinesMap = new Map<string, string[]>();
-  for (const link of machinesOf) {
-    let list = machinesMap.get(link.conversationId);
-    if (list === undefined) {
-      list = [];
-      machinesMap.set(link.conversationId, list);
-    }
-    list.push(link.machineId);
-  }
+  const links = Map.groupBy(
+    yield* db
+      .select()
+      .from(conversationMachines)
+      .where(inArray(conversationMachines.conversationId, ids)),
+    (link) => link.conversationId,
+  );
   return rows.map((row): ConversationSummary => ({
-    id: row.id,
-    provider: row.provider,
-    conversationKey: row.conversationKey,
-    parentId: row.parentId,
-    title: row.title,
-    projectKey: row.projectKey,
-    projectPath: row.projectPath,
-    gitBranch: row.gitBranch,
+    ...row,
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt.toISOString(),
-    messageCount: row.messageCount,
-    requestCount: row.requestCount,
-    costUsd: costMap.get(row.id) ?? 0,
-    machineIds: machinesMap.get(row.id) ?? [],
+    costUsd: costs.get(row.id) ?? 0,
+    machineIds: links.get(row.id)?.map((link) => link.machineId) ?? [],
   }));
 });
-
-const decodeCursor = (
-  cursor: string | undefined,
-): { readonly startedAt: Date; readonly id: string } | null => {
-  if (cursor === undefined) return null;
-  const [time, id] = cursor.split("|");
-  if (time === undefined || id === undefined) return null;
-  const startedAt = new Date(Number(time));
-  return Number.isNaN(startedAt.getTime()) ? null : { startedAt, id };
-};
 
 const containing = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 
@@ -151,7 +127,8 @@ export const listConversations = Effect.fn("Conversations.list")(function* (
 ) {
   const db = yield* Db;
   const limit = query.limit ?? 50;
-  const cursor = decodeCursor(query.cursor);
+  const [cursorTime, cursorId = ""] = query.cursor?.split("|") ?? [];
+  const cursorStart = new Date(Number(cursorTime));
   const rows = yield* db
     .select({ id: conversations.id, startedAt: conversations.startedAt })
     .from(conversations)
@@ -159,11 +136,11 @@ export const listConversations = Effect.fn("Conversations.list")(function* (
       and(
         conversationConditions(query),
         query.q === undefined ? undefined : matchesSession(query.q),
-        cursor === null
+        cursorTime === undefined
           ? undefined
           : or(
-              lt(conversations.startedAt, cursor.startedAt),
-              and(eq(conversations.startedAt, cursor.startedAt), lt(conversations.id, cursor.id)),
+              lt(conversations.startedAt, cursorStart),
+              and(eq(conversations.startedAt, cursorStart), lt(conversations.id, cursorId)),
             ),
       ),
     )
@@ -171,15 +148,39 @@ export const listConversations = Effect.fn("Conversations.list")(function* (
     .limit(limit + 1);
   const page = rows.slice(0, limit);
   const summaries = yield* conversationSummaries(page.map((row) => row.id));
-  const last = page[page.length - 1];
-  const summaryMap = new Map(summaries.map((summary) => [summary.id, summary]));
+  const last = page.at(-1);
+  const byId = new Map(summaries.map((summary) => [summary.id, summary]));
   return {
-    items: page
-      .map((row) => summaryMap.get(row.id))
-      .filter((summary): summary is ConversationSummary => summary !== undefined),
+    items: page.flatMap((row) => byId.get(row.id) ?? []),
     nextCursor:
       rows.length > limit && last !== undefined ? `${last.startedAt.getTime()}|${last.id}` : null,
   } satisfies ConversationPage;
+});
+
+const requestsWithValuation = (db: Db["Service"]) =>
+  db
+    .select({
+      request: modelRequests,
+      valuation: { costUsd: valuations.costUsd, unpricedReason: valuations.unpricedReason },
+      total: sql<string>`count(*) over ()`,
+    })
+    .from(modelRequests)
+    .leftJoin(valuations, activeValuation);
+
+const requestSummary = ({
+  request,
+  valuation,
+}: {
+  readonly request: typeof modelRequests.$inferSelect;
+  readonly valuation:
+    | Pick<typeof valuations.$inferSelect, "costUsd" | "unpricedReason">
+    | null
+    | undefined;
+}): RequestSummary => ({
+  ...request,
+  requestedAt: request.requestedAt.toISOString(),
+  costUsd: valuation?.costUsd == null ? null : number(valuation.costUsd),
+  unpricedReason: valuation ? valuation.unpricedReason : "pending",
 });
 
 // Copilot's session store can leave a long session's every request without a message.
@@ -207,18 +208,20 @@ export const getConversation = Effect.fn("Conversations.get")(function* (id: str
       modelId: modelRequests.modelId,
       route: modelRequests.route,
       requests: count(),
-      costUsd: sql<string>`coalesce(sum(${valuations.costUsd}), 0)`,
-      inputTokens: sql<string>`coalesce(sum(${modelRequests.inputTokens}), 0)`,
-      outputTokens: sql<string>`coalesce(sum(${modelRequests.outputTokens}), 0)`,
-      cacheReadTokens: sql<string>`coalesce(sum(${modelRequests.cacheReadTokens}), 0)`,
-      cacheWriteTokens: sql<string>`coalesce(sum(${modelRequests.cacheWriteTokens} + ${modelRequests.cacheWrite1hTokens}), 0)`,
+      costUsd: activeCost,
+      inputTokens: tokens(modelRequests.inputTokens),
+      outputTokens: tokens(modelRequests.outputTokens),
+      cacheReadTokens: tokens(modelRequests.cacheReadTokens),
+      cacheWriteTokens: tokens(
+        sql`${modelRequests.cacheWriteTokens} + ${modelRequests.cacheWrite1hTokens}`,
+      ),
     })
     .from(modelRequests)
     .leftJoin(valuations, activeValuation)
     .where(eq(modelRequests.conversationId, id))
     .groupBy(modelRequests.modelId, modelRequests.route);
   const [redactions] = yield* db
-    .select({ total: sql<string>`coalesce(sum(${sourceRecords.redactions}), 0)` })
+    .select({ total: tokens(sourceRecords.redactions) })
     .from(sourceRecords)
     .where(
       and(
@@ -228,14 +231,7 @@ export const getConversation = Effect.fn("Conversations.get")(function* (id: str
     );
   const commits = yield* commitsForConversation(id);
   const turns = yield* conversationTurnViews(id);
-  const withoutMessage = yield* db
-    .select({
-      request: modelRequests,
-      valuation: { costUsd: valuations.costUsd, unpricedReason: valuations.unpricedReason },
-      total: sql<number>`count(*) over ()`,
-    })
-    .from(modelRequests)
-    .leftJoin(valuations, activeValuation)
+  const withoutMessage = yield* requestsWithValuation(db)
     .leftJoin(
       messages,
       and(
@@ -250,50 +246,13 @@ export const getConversation = Effect.fn("Conversations.get")(function* (id: str
     conversation: summary,
     children: childSummaries,
     machines: machinesOf,
-    byModel: byModel.map((row) => ({
-      modelId: row.modelId,
-      route: row.route,
-      requests: number(row.requests),
-      costUsd: number(row.costUsd),
-      inputTokens: number(row.inputTokens),
-      outputTokens: number(row.outputTokens),
-      cacheReadTokens: number(row.cacheReadTokens),
-      cacheWriteTokens: number(row.cacheWriteTokens),
-    })),
-    redactions: number(redactions?.total),
+    byModel,
+    redactions: redactions?.total ?? 0,
     commits,
     turns,
-    requestsWithoutMessage: withoutMessage.map((entry) =>
-      requestSummary(entry.request, entry.valuation ?? undefined),
-    ),
+    requestsWithoutMessage: withoutMessage.map(requestSummary),
     requestsWithoutMessageTotal: number(withoutMessage[0]?.total),
   } satisfies ConversationDetail;
-});
-
-const requestSummary = (
-  row: typeof modelRequests.$inferSelect,
-  valuation: Pick<typeof valuations.$inferSelect, "costUsd" | "unpricedReason"> | undefined,
-): RequestSummary => ({
-  id: row.id,
-  conversationId: row.conversationId,
-  messageKey: row.messageKey,
-  requestKey: row.requestKey,
-  modelRaw: row.modelRaw,
-  modelId: row.modelId,
-  route: row.route,
-  requestedAt: row.requestedAt.toISOString(),
-  inputTokens: row.inputTokens,
-  cacheReadTokens: row.cacheReadTokens,
-  cacheWriteTokens: row.cacheWriteTokens,
-  cacheWrite1hTokens: row.cacheWrite1hTokens,
-  outputTokens: row.outputTokens,
-  reasoningTokens: row.reasoningTokens,
-  usageBasis: row.usageBasis,
-  costUsd:
-    valuation?.costUsd === null || valuation?.costUsd === undefined
-      ? null
-      : number(valuation.costUsd),
-  unpricedReason: valuation?.unpricedReason ?? (valuation === undefined ? "pending" : null),
 });
 
 export const getMessages = Effect.fn("Conversations.messages")(function* (
@@ -331,9 +290,8 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
       .where(and(eq(messages.conversationId, id), lt(messages.seq, matched.seq)))
       .orderBy(desc(messages.seq))
       .limit(Math.floor(limit / 2));
-    startSeq = earlier[earlier.length - 1]?.seq ?? matched.seq;
+    startSeq = earlier.at(-1)?.seq ?? matched.seq;
   }
-  const afterSeq = cursor === undefined ? -1 : Number(cursor);
   const beforeSeq = target.before === undefined ? undefined : Number(target.before);
   const backwards = target.tail !== undefined || beforeSeq !== undefined;
   const omitDetails = target.view === "compact" || target.view === "summary";
@@ -355,7 +313,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
           ? lt(messages.seq, beforeSeq)
           : startSeq !== undefined
             ? gte(messages.seq, startSeq)
-            : gt(messages.seq, Number.isFinite(afterSeq) ? afterSeq : -1),
+            : gt(messages.seq, cursor === undefined ? -1 : Number(cursor)),
       ),
     )
     .orderBy(backwards ? desc(messages.seq) : asc(messages.seq))
@@ -363,106 +321,55 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
   const page = rows.slice(0, limit);
   if (backwards) page.reverse();
   const first = page[0];
-  const last = page[page.length - 1];
-  const hasEarlier = backwards
-    ? rows.length > limit
-    : first !== undefined &&
-      (yield* db
-        .select({ seq: messages.seq })
-        .from(messages)
-        .where(and(eq(messages.conversationId, id), lt(messages.seq, first.seq)))
-        .limit(1)).length > 0;
-  const hasLater = !backwards
-    ? rows.length > limit
-    : last !== undefined &&
-      (yield* db
-        .select({ seq: messages.seq })
-        .from(messages)
-        .where(and(eq(messages.conversationId, id), gt(messages.seq, last.seq)))
-        .limit(1)).length > 0;
+  const last = page.at(-1);
+  // The extra row tells whether the scan's own direction goes on, and only the other one needs a query.
+  const behind = backwards
+    ? last && gt(messages.seq, last.seq)
+    : first && lt(messages.seq, first.seq);
+  const hasBehind =
+    behind !== undefined &&
+    (yield* db
+      .select({ seq: messages.seq })
+      .from(messages)
+      .where(and(eq(messages.conversationId, id), behind))
+      .limit(1)).length > 0;
+  const hasAhead = rows.length > limit;
+  const [hasEarlier, hasLater] = backwards ? [hasAhead, hasBehind] : [hasBehind, hasAhead];
   const keys = page.map((row) => row.messageKey);
   const requests =
-    target.view === "compact" || keys.length === 0
+    target.view === "compact"
       ? []
-      : yield* db
-          .select({
-            request: modelRequests,
-            valuation: { costUsd: valuations.costUsd, unpricedReason: valuations.unpricedReason },
-          })
-          .from(modelRequests)
-          .leftJoin(valuations, activeValuation)
-          .where(
-            and(eq(modelRequests.conversationId, id), inArray(modelRequests.messageKey, keys)),
-          );
-  // A result part leaves its output to the tool execution, which belongs to the call's message.
-  const resultKeys = [
-    ...new Set(
-      page.flatMap((row) =>
-        row.parts.flatMap((part) => (part.type === "tool_result" ? [part.toolKey] : [])),
-      ),
-    ),
-  ];
+      : yield* requestsWithValuation(db).where(
+          and(eq(modelRequests.conversationId, id), inArray(modelRequests.messageKey, keys)),
+        );
   const deferred =
     target.view === "transcript"
       ? sql<boolean>`octet_length(${toolExecutions.output}) > 4096`
       : sql<boolean>`false`;
-  const tools =
-    keys.length === 0
-      ? []
-      : yield* db
-          .select({
-            ...getTableColumns(toolExecutions),
-            input: omitDetails ? sql<null>`null` : toolExecutions.input,
-            output: omitDetails
-              ? sql<null>`null`
-              : sql<
-                  string | null
-                >`case when ${deferred} then null else ${toolExecutions.output} end`,
-            deferred,
-          })
-          .from(toolExecutions)
-          .where(
-            and(
-              eq(toolExecutions.conversationId, id),
-              or(
-                inArray(toolExecutions.messageKey, keys),
-                resultKeys.length === 0 ? undefined : inArray(toolExecutions.toolKey, resultKeys),
-              ),
-            ),
-          );
+  const tools = yield* db
+    .select({
+      ...getTableColumns(toolExecutions),
+      input: omitDetails ? sql<null>`null` : toolExecutions.input,
+      output: omitDetails
+        ? sql<null>`null`
+        : sql<string | null>`case when ${deferred} then null else ${toolExecutions.output} end`,
+      deferred,
+    })
+    .from(toolExecutions)
+    .where(executionsOf(id, page));
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
-  const requestsMap = new Map<string, typeof requests>();
-  for (const entry of requests) {
-    if (entry.request.messageKey === null) continue;
-    let list = requestsMap.get(entry.request.messageKey);
-    if (list === undefined) {
-      list = [];
-      requestsMap.set(entry.request.messageKey, list);
-    }
-    list.push(entry);
-  }
+  const requestsByMessage = Map.groupBy(requests, ({ request }) => request.messageKey);
   return {
-    items: page.map((row): MessageView => ({
-      id: row.id,
-      messageKey: row.messageKey,
-      seq: row.seq,
-      role: row.role,
-      parentMessageKey: row.parentMessageKey,
+    items: page.map(({ body, ...row }) => ({
+      ...row,
       createdAt: row.createdAt.toISOString(),
-      parts: restoreParts(row, inputs, omitDetails),
-      requests: (requestsMap.get(row.messageKey) ?? []).map((entry) =>
-        requestSummary(entry.request, entry.valuation ?? undefined),
-      ),
+      parts: restoreParts({ body, parts: row.parts }, inputs, omitDetails),
+      requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
     })),
-    toolExecutions: tools.map((tool): ToolExecutionView => ({
-      id: tool.id,
-      toolKey: tool.toolKey,
-      messageKey: tool.messageKey,
-      name: tool.name,
+    toolExecutions: tools.map(({ deferred: outputDeferred, ...tool }) => ({
+      ...tool,
       input: target.view === "transcript" ? null : (tool.input ?? null),
-      output: tool.output,
-      ...(tool.deferred ? { outputDeferred: true } : {}),
-      status: tool.status,
+      ...(outputDeferred ? { outputDeferred } : {}),
       startedAt: tool.startedAt?.toISOString() ?? null,
       endedAt: tool.endedAt?.toISOString() ?? null,
     })),
@@ -483,24 +390,22 @@ export const getToolOutput = Effect.fn("Conversations.toolOutput")(function* (id
 
 export const getRequest = Effect.fn("Conversations.request")(function* (id: string) {
   const db = yield* Db;
-  const [row] = yield* db.select().from(modelRequests).where(eq(modelRequests.id, id)).limit(1);
-  if (row === undefined) return yield* new NotFound({ entity: "request", id });
-  const [conversation] = yield* db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, row.conversationId))
-    .limit(1);
-  if (conversation === undefined)
-    return yield* new NotFound({ entity: "conversation", id: row.conversationId });
+  const [found] = yield* db
+    .select({ request: modelRequests, conversation: conversations })
+    .from(modelRequests)
+    .innerJoin(conversations, eq(conversations.id, modelRequests.conversationId))
+    .where(eq(modelRequests.id, id));
+  if (found === undefined) return yield* new NotFound({ entity: "request", id });
+  const { request, conversation } = found;
   const history = yield* db
     .select()
     .from(valuations)
     .where(eq(valuations.requestId, id))
     .orderBy(desc(valuations.computedAt));
   const active = history.find((valuation) => valuation.active);
-  const priceEntry = findPrice(yield* activeCatalog(), row.modelRaw);
+  const priceEntry = findPrice(yield* activeCatalog(), request.modelRaw);
   const source =
-    row.sourceRecordKey === null
+    request.sourceRecordKey === null
       ? []
       : yield* db
           .select({
@@ -514,24 +419,21 @@ export const getRequest = Effect.fn("Conversations.request")(function* (id: stri
             and(
               eq(sourceRecords.provider, conversation.provider),
               eq(sourceRecords.conversationKey, conversation.conversationKey),
-              eq(sourceRecords.recordKey, row.sourceRecordKey),
+              eq(sourceRecords.recordKey, request.sourceRecordKey),
             ),
           )
           .limit(1);
   return {
-    request: requestSummary(row, active),
+    request: requestSummary({ request, valuation: active }),
     provider: conversation.provider,
     conversationKey: conversation.conversationKey,
     conversationTitle: conversation.title,
     valuations: yield* Effect.forEach(history, (valuation) =>
-      Effect.map(costBreakdown(row, valuation), (breakdown) => ({
-        catalogVersion: valuation.catalogVersion,
-        priceKey: valuation.priceKey,
+      Effect.map(costBreakdown(request, valuation), (breakdown) => ({
+        ...valuation,
         costUsd: valuation.costUsd === null ? null : number(valuation.costUsd),
-        unpricedReason: valuation.unpricedReason,
         breakdown,
         computedAt: valuation.computedAt.toISOString(),
-        active: valuation.active,
       })),
     ),
     priceEntry:

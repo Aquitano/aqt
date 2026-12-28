@@ -23,9 +23,7 @@ import (
 
 const fakeVersion = 1
 
-func init() {
-	extractor.Register(fake.Extractor{Version: fakeVersion})
-}
+func init() { extractor.Register(fake.New(0)) }
 
 const pageHTML = `<html><head><title>Bun ORM</title></head><body><h1>Bun</h1><p>SQL-first Golang ORM for PostgreSQL.</p></body></html>`
 
@@ -35,12 +33,12 @@ func newProcessor(t *testing.T) (*Processor, *store.Store, string) {
 	return New(st, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), 1), st, dsn
 }
 
-func ingest(t *testing.T, st *store.Store, pageURL, html string) store.CaptureResult {
+func ingest(t *testing.T, st *store.Store, pageURL, html string) (deduplicated bool) {
 	t.Helper()
 	return ingestAt(t, st, pageURL, html, time.Now())
 }
 
-func ingestAt(t *testing.T, st *store.Store, pageURL, html string, capturedAt time.Time) store.CaptureResult {
+func ingestAt(t *testing.T, st *store.Store, pageURL, html string, capturedAt time.Time) (deduplicated bool) {
 	t.Helper()
 	ctx := context.Background()
 	normalized, host, err := urlnorm.Normalize(pageURL)
@@ -57,7 +55,7 @@ func ingestAt(t *testing.T, st *store.Store, pageURL, html string, capturedAt ti
 	raw := []byte(html)
 	hash := blob.Hash(raw)
 	payload := blob.Compress(raw)
-	res, err := st.InsertCapture(ctx, store.CaptureInput{
+	deduplicated, err = st.InsertCapture(ctx, store.CaptureInput{
 		Capture: store.Capture{ID: uuid.Must(uuid.NewV7()), PageViewID: pv, DeviceID: device, RawHash: hash[:],
 			Extractor: fake.Name, CapturedAt: capturedAt, Reason: "initial", URL: pageURL},
 		URL:     key,
@@ -67,7 +65,7 @@ func ingestAt(t *testing.T, st *store.Store, pageURL, html string, capturedAt ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res
+	return deduplicated
 }
 
 func drain(t *testing.T, p *Processor) int {
@@ -89,8 +87,8 @@ func TestSameHTMLTwiceYieldsOneBlobOneDerivationOneRecord(t *testing.T) {
 	p, st, _ := newProcessor(t)
 	first := ingest(t, st, "https://example.com/bun?utm_source=x", pageHTML)
 	second := ingest(t, st, "https://example.com/bun", pageHTML)
-	if first.Deduplicated || !second.Deduplicated {
-		t.Fatalf("dedup flags: first=%v second=%v", first.Deduplicated, second.Deduplicated)
+	if first || !second {
+		t.Fatalf("dedup flags: first=%v second=%v", first, second)
 	}
 	if n := drain(t, p); n != 1 {
 		t.Errorf("processed %d derivations, want 1", n)

@@ -1,9 +1,3 @@
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@aqt/ui/components/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@aqt/ui/components/alert";
 import {
   AlertDialog,
@@ -16,10 +10,8 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@aqt/ui/components/alert-dialog";
-import { Avatar, AvatarFallback, AvatarGroup } from "@aqt/ui/components/avatar";
 import { Badge } from "@aqt/ui/components/badge";
 import { Button } from "@aqt/ui/components/button";
-import { ButtonGroup } from "@aqt/ui/components/button-group";
 import { Card, CardContent, CardHeader, CardTitle } from "@aqt/ui/components/card";
 import { Checkbox } from "@aqt/ui/components/checkbox";
 import {
@@ -30,28 +22,12 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@aqt/ui/components/empty";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from "@aqt/ui/components/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@aqt/ui/components/field";
 import { Input } from "@aqt/ui/components/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@aqt/ui/components/input-group";
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
-} from "@aqt/ui/components/item";
 import { Kbd } from "@aqt/ui/components/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@aqt/ui/components/popover";
 import { Progress } from "@aqt/ui/components/progress";
-import { RadioGroup, RadioGroupItem } from "@aqt/ui/components/radio-group";
 import {
   Select,
   SelectContent,
@@ -92,7 +68,6 @@ import {
   TooltipTrigger,
 } from "@aqt/ui/components/tooltip";
 import {
-  BookmarkIcon,
   InboxIcon,
   InfoIcon,
   PlusIcon,
@@ -211,11 +186,6 @@ function Controls() {
               Saving
             </Button>
           </div>
-          <ButtonGroup>
-            <Button variant="outline">Day</Button>
-            <Button variant="outline">Week</Button>
-            <Button variant="outline">Month</Button>
-          </ButtonGroup>
           <div className="flex flex-wrap gap-2">
             <Badge>Default</Badge>
             <Badge variant="secondary">Secondary</Badge>
@@ -283,19 +253,6 @@ function Controls() {
               <Checkbox id="redact" defaultChecked />
               <FieldLabel htmlFor="redact">Redact secrets before upload</FieldLabel>
             </Field>
-            <FieldSet>
-              <FieldLegend variant="label">Density</FieldLegend>
-              <RadioGroup defaultValue="comfortable">
-                <Field orientation="horizontal">
-                  <RadioGroupItem value="compact" id="compact" />
-                  <FieldLabel htmlFor="compact">Compact</FieldLabel>
-                </Field>
-                <Field orientation="horizontal">
-                  <RadioGroupItem value="comfortable" id="comfortable" />
-                  <FieldLabel htmlFor="comfortable">Comfortable</FieldLabel>
-                </Field>
-              </RadioGroup>
-            </FieldSet>
             <Field>
               <FieldLabel id="budget-label">Monthly budget</FieldLabel>
               <Slider aria-labelledby="budget-label" defaultValue={[60]} max={100} />
@@ -423,41 +380,6 @@ function Data() {
           </Tabs>
         </CardContent>
       </Card>
-      <div className="flex flex-col gap-4">
-        <Item variant="outline">
-          <ItemMedia>
-            <AvatarGroup>
-              <Avatar>
-                <AvatarFallback>TB</AvatarFallback>
-              </Avatar>
-              <Avatar>
-                <AvatarFallback>AQ</AvatarFallback>
-              </Avatar>
-            </AvatarGroup>
-          </ItemMedia>
-          <ItemContent>
-            <ItemTitle>Invoice for September</ItemTitle>
-            <ItemDescription>billing@hetzner.com, two attachments</ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Button size="icon" variant="ghost" aria-label="Bookmark">
-              <BookmarkIcon />
-            </Button>
-          </ItemActions>
-        </Item>
-        <Accordion defaultValue={["what"]}>
-          <AccordionItem value="what">
-            <AccordionTrigger>What does the agent collect?</AccordionTrigger>
-            <AccordionContent>
-              Local transcripts from each coding tool, with known secret formats redacted.
-            </AccordionContent>
-          </AccordionItem>
-          <AccordionItem value="where">
-            <AccordionTrigger>Where are records stored?</AccordionTrigger>
-            <AccordionContent>On one server, in Postgres.</AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      </div>
     </div>
   );
 }

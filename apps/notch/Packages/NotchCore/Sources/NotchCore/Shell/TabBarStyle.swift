@@ -12,7 +12,6 @@ package enum TabBarStyle: String, CaseIterable, Identifiable, Codable {
         rawValue
     }
 
-    /// Name shown in Settings.
     package var title: String {
         switch self {
         case .floating: "Floating below the notch"

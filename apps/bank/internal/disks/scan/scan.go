@@ -92,15 +92,6 @@ type Slow struct {
 const progressEvery = 500 * time.Millisecond
 
 func Run(ctx context.Context, cat Catalogue, o Options) (Result, error) {
-	if err := o.Config.ValidateScan(); err != nil {
-		return Result{}, err
-	}
-	if err := o.Config.NormalizeTemp(); err != nil {
-		return Result{}, err
-	}
-	if o.NoHash && o.RebuildContent {
-		return Result{}, errors.New("rebuild content requires hashing")
-	}
 	started := time.Now()
 	log := o.Log
 	if log == nil {
@@ -151,11 +142,10 @@ func Run(ctx context.Context, cat Catalogue, o Options) (Result, error) {
 	if textMax == 0 {
 		textMax = math.MaxInt64
 	}
-	r := &run{o: o, sc: sc, rules: o.Config.Rules(vol.ID, vol.Label), mountRoot: mounted.Root, lastProgress: time.Now(),
-		changeTimes: slices.Contains([]string{"NTFS", "REFS"}, strings.ToUpper(vol.FS)),
-		archives:    unpack.Options{Depth: a.Depth, UnpackMaxBytes: a.UnpackMaxBytes, Temp: o.Config.Temp, Log: log},
-		textsRead:   map[int64]bool{}, log: log}
-	r.folders = config.NewFolders(mounted.Root, r.rules)
+	r := &run{o: o, sc: sc, folders: config.NewFolders(mounted.Root, o.Config.Rules(vol.ID, vol.Label)), mountRoot: mounted.Root, lastProgress: time.Now(),
+		changeTimes:  slices.Contains([]string{"NTFS", "REFS"}, strings.ToUpper(vol.FS)),
+		archives:     unpack.Options{Depth: a.Depth, UnpackMaxBytes: a.UnpackMaxBytes, Temp: o.Config.Temp, Log: log},
+		archiveTried: map[archiveAttempt]bool{}, textsRead: map[int64]bool{}, log: log}
 	if r.o.list == nil {
 		r.o.list = disk.List
 	}
@@ -183,9 +173,8 @@ func Run(ctx context.Context, cat Catalogue, o Options) (Result, error) {
 
 type run struct {
 	o            Options
-	sc           Session
+	sc           *remoteScan
 	times        store.PhaseTimes
-	rules        config.Rules
 	folders      *config.Folders
 	archiveDepth int
 	archiveTried map[archiveAttempt]bool
@@ -202,7 +191,6 @@ type run struct {
 	readErr      error
 	total        int64
 	done         int64
-	seen         map[int64]bool
 	current      string
 	phase        string
 	lastProgress time.Time
@@ -446,7 +434,7 @@ func (r *run) folder(ctx context.Context, job folderJob) ([]folderJob, error) {
 		r.folders.Block(dir.Path)
 		return nil, nil
 	}
-	rules := r.rulesFor(dir.Path)
+	rules := r.folders.For(dir.Path)
 	if len(entries) > 0 {
 		rules, err = r.folders.Load(dir.Path, job.os, entries)
 		if err != nil {
@@ -542,7 +530,7 @@ func (r *run) hash(ctx context.Context) error {
 	}
 	r.progress(true)
 	return eachPage(ctx, func(ctx context.Context, after store.Pending) ([]store.Pending, error) {
-		return r.sc.NextPending(ctx, after, 256)
+		return r.sc.NextPending(ctx, after, pageSize)
 	}, r.hashOne, r.afterItem)
 }
 
@@ -550,7 +538,7 @@ func (r *run) hashOne(ctx context.Context, p store.Pending) error {
 	// A file listed by an earlier scan was queued under the rules of that day.
 	// Exclusions and caps added since must still keep its bytes unread.
 	path := lowerComponents(p.Path)
-	rules := r.rulesFor(p.Path)
+	rules := r.folders.For(p.Path)
 	if excluded, rule := rules.Excluded(path, false); excluded {
 		return r.sc.SkipHash(ctx, p, "excluded", rule, "")
 	}
@@ -571,7 +559,7 @@ func (r *run) hashOne(ctx context.Context, p store.Pending) error {
 		}
 		return r.sc.HashFailed(ctx, p, err)
 	}
-	defer r.release(f)
+	defer f.Close()
 	stamp := store.Stamp{Size: p.Size, Modified: p.Modified, Changed: p.Changed, FileID: p.PhysicalFileID}
 	if f.Entry.Dir || f.Entry.Link || f.Entry.Remote || !stamp.Matches(f.Entry) {
 		return r.readFailure(ctx, p.Path, errChanged)
@@ -610,28 +598,20 @@ type archiveAttempt struct {
 // listArchives reads archives below the scan root whose cached listings do
 // not reach the requested depth, in path order like hashing.
 func (r *run) listArchives(ctx context.Context) error {
-	var err error
 	ranges := config.ArchiveRanges(r.folders.ArchiveScopes())
-	r.archiveTried = map[archiveAttempt]bool{}
-	if r.total, err = r.sc.ArchiveTotals(ctx, ranges, r.archives.UnpackMaxBytes); err != nil {
+	total, err := r.sc.ArchiveTotals(ctx, ranges, r.archives.UnpackMaxBytes)
+	if err != nil {
 		return err
 	}
-	r.done, r.seen = 0, map[int64]bool{}
-	r.progress(true)
-	if r.total == 0 {
-		return nil
-	}
-	return eachPage(ctx, func(ctx context.Context, after store.PendingArchive) ([]store.PendingArchive, error) {
-		return r.sc.NextArchives(ctx, after, 64, ranges, r.archives.UnpackMaxBytes)
-	}, func(ctx context.Context, a store.PendingArchive) error {
-		r.count(a.ContentID)
-		return r.listArchive(ctx, a)
-	}, r.afterItem)
+	return contents(ctx, r, total, func(a store.PendingArchive) int64 { return a.ContentID },
+		func(ctx context.Context, after store.PendingArchive) ([]store.PendingArchive, error) {
+			return r.sc.NextArchives(ctx, after, pageSize, ranges, r.archives.UnpackMaxBytes)
+		}, r.listArchive)
 }
 
 func (r *run) listArchive(ctx context.Context, a store.PendingArchive) error {
 	// Hashed under older rules; the ones in force now may forbid reading it.
-	rules := r.rulesFor(a.Path)
+	rules := r.folders.For(a.Path)
 	if rules.SkipContent(a.Path) || rules.ArchiveDepth == 0 {
 		r.log.Debug("archive left unread by the rules", "path", a.Path)
 		return nil
@@ -713,9 +693,6 @@ func (r *run) listArchive(ctx context.Context, a store.PendingArchive) error {
 	verified := opener.held[opener.source] != nil
 	res.CacheableFailure = res.CacheableFailure && verified && !opener.multipart
 	if verified && (res.Status == unpack.Listed && !res.Incomplete || res.CacheableFailure) {
-		if r.archiveTried == nil {
-			r.archiveTried = map[archiveAttempt]bool{}
-		}
 		r.archiveTried[attempt] = true
 	}
 	if err := l.Finish(ctx, res); err != nil {
@@ -751,23 +728,19 @@ var documents = []string{"txt", "text", "md", "markdown", "csv", "tsv", "vcf", "
 // readTexts reads the documents below the scan root whose content has no
 // text yet, in path order like hashing.
 func (r *run) readTexts(ctx context.Context) error {
-	var err error
-	if r.total, err = r.sc.TextTotals(ctx, documents); err != nil {
+	total, err := r.sc.TextTotals(ctx, documents)
+	if err != nil {
 		return err
 	}
-	r.done, r.seen = 0, map[int64]bool{}
-	r.progress(true)
-	return eachPage(ctx, func(ctx context.Context, after store.PendingText) ([]store.PendingText, error) {
-		return r.sc.NextTexts(ctx, after, documents, 64)
-	}, func(ctx context.Context, p store.PendingText) error {
-		r.count(p.ContentID)
-		return r.readText(ctx, p)
-	}, r.afterItem)
+	return contents(ctx, r, total, func(p store.PendingText) int64 { return p.ContentID },
+		func(ctx context.Context, after store.PendingText) ([]store.PendingText, error) {
+			return r.sc.NextTexts(ctx, after, documents, pageSize)
+		}, r.readText)
 }
 
 func (r *run) readText(ctx context.Context, p store.PendingText) error {
 	// Hashed under older rules; the ones in force now may forbid reading it.
-	if r.rulesFor(p.Path).SkipContent(p.Path) {
+	if r.folders.For(p.Path).SkipContent(p.Path) {
 		r.log.Debug("document left unread by the rules", "path", p.Path)
 		return nil
 	}
@@ -789,7 +762,7 @@ func (r *run) readText(ctx context.Context, p store.PendingText) error {
 	}
 	r.readErr = nil
 	res := extract.Read(ctx, watchedDocument{Reader: io.NewSectionReader(f, 0, f.Entry.Size), err: &r.readErr}, f.Entry.Size, p.Name, "", r.text)
-	r.release(f)
+	f.Close()
 	if strings.EqualFold(filepath.Ext(p.Name), ".pdf") && res.Status == extract.StatusFailed && r.readErr == nil && r.text.PDFToText != "" && ctx.Err() == nil {
 		w, path, err := r.toolCopy(ctx, source, p.Stamp, r.o.Config.Text.MaxBytes)
 		if err != nil {
@@ -867,13 +840,4 @@ func (d watchedDocument) note(err error) {
 // read or a bad offset from a corrupt file, which say something about the file.
 func ioError(err error) bool {
 	return errors.As(err, new(syscall.Errno))
-}
-
-// count marks a content as done for the progress line; the totals count
-// contents, and a disk can hold several copies of one.
-func (r *run) count(contentID int64) {
-	if !r.seen[contentID] {
-		r.seen[contentID] = true
-		r.done++
-	}
 }

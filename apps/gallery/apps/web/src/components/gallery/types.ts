@@ -1,5 +1,7 @@
-/** Mirrors `artworkTypes` in apps/server's gallery-helpers. */
-export type ArtworkType = "painting" | "photo" | "sculpture" | "print" | "object" | "other";
+import type { RouterOutputs } from "@/utils/trpc";
+
+export type ArtworkCard = RouterOutputs["artworks"]["list"][number];
+export type ArtworkType = ArtworkCard["artworkType"];
 
 export const ARTWORK_TYPES: { value: ArtworkType; label: string }[] = [
   { value: "painting", label: "Painting" },
@@ -9,23 +11,6 @@ export const ARTWORK_TYPES: { value: ArtworkType; label: string }[] = [
   { value: "object", label: "Object" },
   { value: "other", label: "Other" },
 ];
-
-export type ArtworkCard = {
-  id: string;
-  /** False for another curator's published work: viewable and hangable, not editable. */
-  isOwn: boolean;
-  title: string;
-  artist: string | null;
-  artworkType: string;
-  year: string | null;
-  rating: number | null;
-  assetId: string | null;
-  width: number | null;
-  height: number | null;
-  thumbnailUrl: string | null;
-  originalUrl: string | null;
-  tags: { id: string; name: string; slug: string }[];
-};
 
 export type ActiveGalleryTab = "explore" | "journal" | "reviews" | "connect";
 

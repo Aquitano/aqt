@@ -15,7 +15,6 @@ export type StoredObject = {
   stream: ReadableStream<Uint8Array>;
   size: number;
   etag: string;
-  contentType?: string;
 };
 
 export type MediaStore = {
@@ -106,7 +105,6 @@ export function createS3Store(client: Bun.S3Client): MediaStore {
         stream: file.stream(),
         size: stats.size,
         etag: quotedEtag(stats.etag),
-        contentType: stats.type,
       };
     },
     async head(key) {

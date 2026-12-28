@@ -16,7 +16,7 @@
 - [Turnstash](apps/turnstash/) shows coding agent sessions and their costs in a web dashboard.
 - [Bank](apps/bank/) searches mail, chats and files from the terminal or a browser.
 - [Tracker](apps/tracker/) records pages in Chromium and app usage on macOS and Windows.
-- [Notch](apps/notch/) puts coding agent approvals in the MacBook notch.
+- [Notch](apps/notch/) shows in the MacBook notch when a coding agent needs you.
 - [Starboard](apps/starboard/) switches Mac apps with the right Command key and a letter.
 - [Gallery](apps/gallery/) turns an art collection into a 3D museum in the browser.
 - [Album](apps/img/) is a drag-and-drop web editor for photo books.

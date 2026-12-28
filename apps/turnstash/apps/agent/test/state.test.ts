@@ -74,7 +74,9 @@ test("scan commits isolate roots and roll back checkpoint, hashes and outbox tog
           now,
         );
         const secondRoot = streamIdOf({ ...source, root: { path: "/b", label: "test" } });
-        expect(yield* state.streamCheckpoint("claude", secondRoot)).toBeNull();
+        expect(yield* state.streamCheckpoint("claude", secondRoot)).toEqual({
+          byteOffset: 0,
+        });
         const db = new Database(path);
         db.exec(
           "CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'fixture failure'); END",
@@ -84,7 +86,9 @@ test("scan commits isolate roots and roll back checkpoint, hashes and outbox tog
           .commitScan("claude", streamId, { byteOffset: 20 }, [record("10", "second")], now)
           .pipe(Effect.result);
         expect(Result.isFailure(result) && result.failure._tag).toBe("SqliteError");
-        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({ byteOffset: 10 });
+        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({
+          byteOffset: 10,
+        });
         const known = yield* state.knownHashes("claude", streamId, [
           RecordKey.make("0"),
           RecordKey.make("10"),
@@ -171,16 +175,23 @@ test("JSONL prefix hashes migrate with old state and survive reopening", () =>
       path,
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({ byteOffset: 10 });
+        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({
+          byteOffset: 10,
+        });
         yield* state.commitScan("claude", streamId, checkpoint, [], now);
       }),
     );
     expect(
       await runState(
         path,
-        Effect.flatMap(AgentState.Service, (state) => state.streamCheckpoint("claude", streamId)),
+        Effect.flatMap(AgentState.Service, (state) =>
+          Effect.all({
+            checkpoint: state.streamCheckpoint("claude", streamId),
+            fingerprints: state.fingerprints("claude"),
+          }),
+        ),
       ),
-    ).toEqual(checkpoint);
+    ).toEqual({ checkpoint, fingerprints: new Map() });
   }));
 
 test("an earlier agent's record hashes move to the smaller table and stay known", () =>
@@ -222,7 +233,9 @@ test("lines an earlier agent skipped as too large are read again exactly once", 
       path,
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({ byteOffset: 0 });
+        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({
+          byteOffset: 0,
+        });
         expect(yield* state.rejectedRecords()).toEqual([]);
         yield* scanPastSkippedLine;
       }),
@@ -230,9 +243,14 @@ test("lines an earlier agent skipped as too large are read again exactly once", 
     expect(
       await runState(
         path,
-        Effect.flatMap(AgentState.Service, (state) => state.streamCheckpoint("claude", streamId)),
+        Effect.flatMap(AgentState.Service, (state) =>
+          Effect.all({
+            checkpoint: state.streamCheckpoint("claude", streamId),
+            fingerprints: state.fingerprints("claude"),
+          }),
+        ),
       ),
-    ).toEqual(checkpoint);
+    ).toEqual({ checkpoint, fingerprints: new Map() });
   }));
 
 test("an existing state file switches to incremental vacuum and delivered batches free their space", () =>

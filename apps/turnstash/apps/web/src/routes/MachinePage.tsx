@@ -1,13 +1,12 @@
 import { providerLabels } from "@aqt/turnstash-api";
 import type { MachineDetail } from "@aqt/turnstash-api";
 import { Badge } from "@aqt/ui/components/badge";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 
 import { isUnauthorized } from "../api";
 import { Async, RequestFailure } from "../components/Async";
-import { DataTable, PrimaryTd, Td, Th } from "../components/DataTable";
+import { DataTable } from "../components/DataTable";
 import { Page } from "../components/Page";
 import { Section } from "../components/Section";
 import { StatsView } from "../components/StatsView";
@@ -25,30 +24,25 @@ const Streams = ({ detail }: { readonly detail: MachineDetail }) => (
         : `${int(detail.streamCount)} streams synced from this machine`
     }
   >
-    <DataTable>
-      <TableHeader>
-        <TableRow>
-          <Th>Stream</Th>
-          <Th>Provider</Th>
-          <Th>Last seen</Th>
-          <Th numeric>Records</Th>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {detail.streams.map((stream) => (
-          <TableRow key={`${stream.provider}:${stream.streamId}`}>
-            <PrimaryTd className="font-mono text-xs" title={stream.streamId}>
-              {stream.streamId}
-            </PrimaryTd>
-            <Td>
-              <Badge variant="secondary">{providerLabels[stream.provider]}</Badge>
-            </Td>
-            <Td>{dateTime(stream.lastSeenAt)}</Td>
-            <Td numeric>{int(stream.records)}</Td>
-          </TableRow>
-        ))}
-      </TableBody>
-    </DataTable>
+    <DataTable
+      rows={detail.streams}
+      rowKey={(stream) => `${stream.provider}:${stream.streamId}`}
+      columns={[
+        {
+          header: "Stream",
+          primary: true,
+          className: "font-mono text-xs",
+          title: (stream) => stream.streamId,
+          render: (stream) => stream.streamId,
+        },
+        {
+          header: "Provider",
+          render: (stream) => <Badge variant="secondary">{providerLabels[stream.provider]}</Badge>,
+        },
+        { header: "Last seen", render: (stream) => dateTime(stream.lastSeenAt) },
+        { header: "Records", value: (stream) => stream.records, format: int },
+      ]}
+    />
   </Section>
 );
 

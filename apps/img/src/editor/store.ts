@@ -186,18 +186,14 @@ export function useEditorStore(): EditorStore {
 }
 
 export function useEditor<T>(selector: (state: EditorState) => T): T {
-  const store = useContext(EditorStoreContext);
-  if (!store) throw new Error("useEditor must be used inside EditorStoreProvider");
-  return useStore(store, selector);
+  return useStore(useEditorStore(), selector);
 }
 
 /** Undo/redo controls for the current album, backed by zundo. */
 export function useEditorTemporal<T>(
   selector: (state: TemporalState<Pick<EditorState, "spreads">>) => T,
 ): T {
-  const store = useContext(EditorStoreContext);
-  if (!store) throw new Error("useEditor must be used inside EditorStoreProvider");
-  return useStore(store.temporal, selector);
+  return useStore(useEditorStore().temporal, selector);
 }
 
 function merge<T extends Element>(element: T, patch: Partial<T>): T {
@@ -223,14 +219,14 @@ function moveInArray(elements: Element[], id: string, to: ZOrder): Element[] {
   if (from === -1) return elements;
   const peers = elements.flatMap((el, index) => (el.page === elements[from].page ? [index] : []));
   const at = peers.indexOf(from);
-  const target =
-    to === "front"
-      ? peers[peers.length - 1]
-      : to === "back"
-        ? peers[0]
-        : to === "forward"
-          ? peers[Math.min(at + 1, peers.length - 1)]
-          : peers[Math.max(at - 1, 0)];
+  const last = peers.length - 1;
+  const slot = {
+    front: last,
+    back: 0,
+    forward: Math.min(at + 1, last),
+    backward: Math.max(at - 1, 0),
+  };
+  const target = peers[slot[to]];
   if (target === from) return elements;
   const next = [...elements];
   const [moved] = next.splice(from, 1);

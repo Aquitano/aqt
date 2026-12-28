@@ -1,31 +1,24 @@
 import { Button } from "@aqt/ui/components/button";
 import { Input } from "@aqt/ui/components/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@aqt/ui/components/select";
 import { Spinner } from "@aqt/ui/components/spinner";
-import { cn } from "@aqt/ui/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserPlus } from "lucide-react";
 import { useState } from "react";
 
 import { AliasScope, refreshContacts } from "@/components/contact-editor";
-import type { Selection } from "@/components/detail-pane";
+import { Choice } from "@/components/form";
+import { ErrorNotice } from "@/components/library-common";
+import { ListEmpty, ListSkeleton, Row } from "@/components/list";
 import {
-  createContact,
   addContactAlias,
-  getContacts,
+  createContact,
   suggestContacts,
+  useContacts,
   type Contact,
   type ContactSuggestion,
 } from "@/lib/api";
 import { isMe, SourceBadge } from "@/lib/format";
-import { ListSkeleton } from "@/views/search";
+import { select } from "@/lib/navigation";
 
 // "Pocket" <team@x.com> -> Pocket; bare identities get title-cased words
 function suggestedName(s: ContactSuggestion) {
@@ -89,27 +82,14 @@ function SuggestionRow({ s, contacts }: { s: ContactSuggestion; contacts: Contac
           add.mutate();
         }}
       >
-        <Select
-          items={targets}
+        <Choice
+          className="col-span-2 w-full"
+          label={`Contact for ${s.identity}`}
           value={target}
-          onValueChange={(next) => {
-            if (next !== null) setTarget(next);
-          }}
+          onChange={setTarget}
           disabled={add.isPending || created !== null}
-        >
-          <SelectTrigger className="col-span-2 w-full" aria-label={`Contact for ${s.identity}`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {targets.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+          options={targets}
+        />
         {target === "new" && (
           <Input
             className="col-span-2"
@@ -145,13 +125,7 @@ function SuggestionRow({ s, contacts }: { s: ContactSuggestion; contacts: Contac
   );
 }
 
-export function ContactsView({
-  selection,
-  onSelect,
-}: {
-  selection: Selection;
-  onSelect: (s: Selection) => void;
-}) {
+export function ContactsView() {
   const [filter, setFilter] = useState("");
   const [name, setName] = useState("");
   const client = useQueryClient();
@@ -160,11 +134,11 @@ export function ContactsView({
     onSuccess: async (contact) => {
       setName("");
       await refreshContacts(client);
-      onSelect({ kind: "contact", name: contact.name });
+      select({ kind: "contact", id: contact.name });
     },
   });
-  const q = useQuery({ queryKey: ["contacts"], queryFn: getContacts });
-  const sugg = useQuery({ queryKey: ["contact-suggestions"], queryFn: () => suggestContacts(40) });
+  const q = useContacts();
+  const sugg = useQuery({ queryKey: ["contact-suggestions"], queryFn: suggestContacts });
 
   const f = filter.toLowerCase();
   const contacts = (q.data ?? []).filter(
@@ -205,47 +179,28 @@ export function ContactsView({
             Create
           </Button>
         </form>
-        {create.isError && (
-          <p role="alert" className="mt-2 text-sm text-destructive">
-            {create.error.message}
-          </p>
-        )}
+        {create.isError && <ErrorNotice error={create.error} />}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-        {sugg.isError && (
-          <p role="alert" className="p-3 text-sm text-destructive">
-            {sugg.error.message}
-          </p>
-        )}
-        {q.isLoading ? (
-          <ListSkeleton />
-        ) : q.isError ? (
-          <div className="py-12 text-center text-sm text-muted-foreground">{q.error.message}</div>
-        ) : (
+        {sugg.isError && <ErrorNotice error={sugg.error} />}
+        {q.isError && <ErrorNotice error={q.error} />}
+        {q.isLoading && <ListSkeleton />}
+        {q.isSuccess && (
           <>
             {contacts.map((c) => (
-              <button
+              <Row
                 key={c.name}
-                onClick={() => onSelect({ kind: "contact", name: c.name })}
-                data-row
-                data-selected={
-                  (selection?.kind === "contact" && selection.name === c.name) || undefined
-                }
-                className={cn(
-                  "flex w-full items-baseline gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left hover:bg-accent/50",
-                  selection?.kind === "contact" &&
-                    selection.name === c.name &&
-                    "border-border bg-accent",
-                )}
+                target={{ kind: "contact", id: c.name }}
+                className="flex items-baseline gap-2.5"
               >
                 <span className="shrink-0 text-sm font-semibold">{c.name}</span>
                 <span className="truncate text-xs text-muted-foreground/70">
                   {(c.aliases ?? []).map((a) => a.value).join(" · ")}
                 </span>
-              </button>
+              </Row>
             ))}
             {contacts.length === 0 && !suggestions.length && !sugg.isLoading && (
-              <div className="py-12 text-center text-sm text-muted-foreground">No contacts yet</div>
+              <ListEmpty title="No contacts yet" />
             )}
             {suggestions.length > 0 && (
               <>
@@ -256,7 +211,7 @@ export function ContactsView({
                   <SuggestionRow
                     key={JSON.stringify([s.identity, s.sources])}
                     s={s}
-                    contacts={q.data ?? []}
+                    contacts={q.data}
                   />
                 ))}
               </>

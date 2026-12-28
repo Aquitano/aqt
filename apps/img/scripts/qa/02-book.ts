@@ -3,31 +3,19 @@ import {
   BASE,
   check,
   clickUntil,
-  createAlbum,
-  desktop,
   dragFromTo,
-  launch,
-  probe,
-  shot,
-  signIn,
+  enterEdit,
+  openAlbum,
   sheetAngles,
+  shot,
   summary,
   turnedIndex,
 } from "./lib";
 
-const browser = await launch();
-const ctx = await desktop(browser);
-const page = await ctx.newPage();
-const p = probe(page);
-
-await signIn(page, "qa_book");
-const id = await createAlbum(page, `Book ${Date.now().toString(36)}`);
+const { browser, page, p, id } = await openAlbum("qa_book", "Book");
 
 // Give the book four spreads so there is something to page through.
-await clickUntil(
-  page.getByRole("button", { name: /^edit$/i }),
-  page.locator('[data-editable-page="left"]'),
-);
+await enterEdit(page);
 for (let i = 0; i < 3; i++)
   await page.getByRole("button", { name: /insert spread after/i }).click();
 await page.locator('[role="status"][data-status="saved"]').waitFor({ timeout: 20_000 });
@@ -58,7 +46,6 @@ check(
 );
 await shot(page, "10-closed");
 
-// --- click the right page edge to open ---
 await page.keyboard.press("Home");
 await settle();
 const gc = await geo();
@@ -71,7 +58,6 @@ check(
 );
 await shot(page, "11-opened");
 
-// --- drag forward past halfway: must complete ---
 let g = await geo();
 let before = await turnedIndex(page);
 await dragFromTo(
@@ -88,7 +74,6 @@ check(
 );
 await shot(page, "12-dragged-forward");
 
-// --- partial drag then release below 0.5: must spring back ---
 g = await geo();
 before = await turnedIndex(page);
 await dragFromTo(
@@ -106,7 +91,6 @@ const angles = await page.evaluate(() => {
 });
 await shot(page, "13-spring-back");
 
-// --- flick: fast short drag must complete ---
 g = await geo();
 before = await turnedIndex(page);
 await dragFromTo(
@@ -122,7 +106,6 @@ check(
   `${before} -> ${await turnedIndex(page)}`,
 );
 
-// --- drag backward (grab the left stack) ---
 g = await geo();
 before = await turnedIndex(page);
 await dragFromTo(
@@ -139,7 +122,6 @@ check(
 );
 await shot(page, "14-dragged-back");
 
-// --- keyboard ---
 await page.keyboard.press("Home");
 await settle();
 check((await turnedIndex(page)) === 0, "Home closes the book", `turned=${await turnedIndex(page)}`);
@@ -169,7 +151,6 @@ await page.keyboard.press("ArrowLeft");
 await settle();
 check((await turnedIndex(page)) === past - 1, "ArrowLeft from the back cover comes back");
 
-// --- keyboard while an input is focused must not turn ---
 await page.keyboard.press("Home");
 await settle();
 await clickUntil(page.getByRole("button", { name: /^Book / }), page.getByLabel("Album title"));
@@ -184,7 +165,6 @@ check(
 );
 await page.keyboard.press("Escape");
 
-// --- reduced motion ---
 await page.emulateMedia({ reducedMotion: "reduce" });
 await page.reload();
 await page.locator("[data-sheet]").first().waitFor();
@@ -209,6 +189,15 @@ check(
 );
 await shot(page, "17-reduced-motion");
 await page.emulateMedia({ reducedMotion: null });
+
+const paper = () =>
+  page.evaluate(() => getComputedStyle(document.querySelector("[data-paper]")!).backgroundColor);
+const lightPaper = await paper();
+await page.getByRole("button", { name: /^theme$/i }).click();
+await page.getByRole("menuitemradio", { name: /^dark$/i }).click();
+await page.waitForTimeout(600);
+const darkPaper = await paper();
+check(darkPaper === lightPaper, "paper stays paper in dark mode", `${lightPaper} -> ${darkPaper}`);
 
 console.log(`album: ${BASE}/albums/${id}`);
 console.log(`spring-back transform: ${angles}`);

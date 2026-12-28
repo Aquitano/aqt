@@ -1,30 +1,45 @@
 import { isExcludedPath, type SourceRoot } from "@aqt/turnstash-core";
-import { Effect, FileSystem, Order, Path, Schema } from "effect";
+import { Effect, FileSystem, Order, Path } from "effect";
+
+interface WalkOptions {
+  readonly maxDepth?: number;
+  readonly within?: ReadonlyArray<string>;
+}
 
 export interface WalkedFile {
   readonly relativePath: string;
   readonly absolutePath: string;
 }
 
+/** The entries of a directory in a stable order, none when it does not exist. */
+const listEntries = Effect.fn("Sources.listEntries")(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const entries = yield* fs
+    .readDirectoryEntries(path)
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+  return entries.toSorted((a, b) => Order.String(a.name, b.name));
+});
+
+export const listDirectory = (path: string) =>
+  listEntries(path).pipe(Effect.map((entries) => entries.map(({ name }) => name)));
+
 const skippedDirectories = new Set(["node_modules", ".git"]);
 
 export const walkFiles = Effect.fn("Sources.walkFiles")(function* (
   root: SourceRoot,
   accept: (relativePath: string) => boolean,
-  options: { readonly maxDepth?: number; readonly within?: ReadonlyArray<string> } = {},
+  { maxDepth = 12, within = [""] }: WalkOptions = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const maxDepth = yield* Schema.decodeUnknownEffect(Schema.Natural)(options.maxDepth ?? 12);
   const files: Array<WalkedFile> = [];
-  const directories = (options.within ?? [""]).map((relativePath) => ({ relativePath, depth: 0 }));
+  const directories = within.map((relativePath) => ({ relativePath, depth: 0 }));
   while (directories.length > 0) {
     const directory = directories.pop();
     if (directory === undefined || directory.depth >= maxDepth) continue;
-    const entries = yield* fs
-      .readDirectoryEntries(path.join(root.path, directory.relativePath))
-      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
-    for (const { name, type: listed } of entries.toSorted((a, b) => Order.String(a.name, b.name))) {
+    for (const { name, type: listed } of yield* listEntries(
+      path.join(root.path, directory.relativePath),
+    )) {
       if (skippedDirectories.has(name) || isExcludedPath(name)) continue;
       const relativePath =
         directory.relativePath === "" ? name : `${directory.relativePath}/${name}`;

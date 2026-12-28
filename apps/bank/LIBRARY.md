@@ -66,13 +66,13 @@ Bank searches the most recent successful publication. Changes in Brain are visib
 
 ## Query and edit
 
-`bank show <ref>` shows any cited record: `msg:<16 hex>` for a message, a library ID such as `item:<32 hex>`, or `content:<16 to 64 hex>` for bytes. A bare value without its kind is rejected. It prints the record and where the same bytes are; `--json` adds the record's kind and title, the route that returns it in full, and the record itself under `record`. A message or library file lists the places on disks that hold its bytes; bytes list the messages and library files that hold them and the places on disks.
+`bank show <ref>` shows any [cited record](README.md#refs) and where the same bytes are: a message or library file lists the places on disks that hold its bytes, and bytes list the messages and library files that hold them too. `--json` adds the record's kind and title, the route that returns it in full, and the record itself under `record`.
 
 Message attachments, library files and files on disks share one `contents` row per BLAKE3 digest, so these links need no background pass and appear as soon as an import or a scan commits.
 
 `bank timeline 2019-03` lists what happened in a year, a month or a day, oldest first: messages by when they were sent, activity by when it happened, and files on disks by when they were last modified. `--group message`, `activity` or `file` narrows it. `--limit` caps each group on its own, so a day with thousands of files cannot push the messages out, and the output names the groups that reached it. Activity without a date and files that have gone missing are left out.
 
-`bank search` and the UI Search tab return one ranked list across correspondence, media, activity, collections, files and published pages; the README's [Search](README.md#search) section describes the grammar and the ranking. Files include the [catalogue of disks](DISKS.md), cited as `content:<hex>`: names and paths, archive members, document text, embedded tags and OCR. A file is one hit with every place that holds its bytes. Each hit carries its ref for `bank show`.
+`bank search` and the UI Search tab rank the library, correspondence, published pages and [files on disks](DISKS.md) in one list; the README's [Search](README.md#search) section describes the grammar and the ranking.
 
 ```sh
 bank search "arrival" --json
@@ -86,9 +86,7 @@ bank show activity:<32 hex> --json
 bank library snapshots collection:<32 hex>
 ```
 
-A library record's ID is its ref. `bank show` takes any of them and picks the record kind from it: `item:`, `activity:`, `collection:`, `file:` or `page:`.
-
-Correspondence-specific filters such as sender, recipient, mailbox, and contact restrict combined search to correspondence and the files attached to it. Account filters restrict it to the library because mail has a different account model. Every library list is ranked by BM25 in its own pg_search index with the same tokenizers and typo tolerance as messages, and the lists are merged by rank, since their scores are not comparable. Date filters apply to correspondence, dated activity, and message attachments. Items, collections, standalone files, and pages have no event date, so a date filter leaves them out and `coverage` says so. Undated activity is excluded when a date filter is present. Bank rejects combinations of correspondence filters with a library kind or account.
+Filters by sender, recipient, mailbox or contact keep correspondence and the files attached to it. `--account` keeps the library, because mail has a different account model, and Bank rejects the two together. Items, collections, standalone files and pages have no event date, so a date filter leaves them out and `coverage` says so, as it does for undated activity.
 
 Library list routes that take `q`, such as `bank library list`, rank their records the same way and page the ranked list; without `q` they keep their title or date order. An item matches by its metadata and by the notes and tags of its personal state. A library file matches by its filename or by the text read from it.
 
@@ -118,5 +116,3 @@ The version 1 JSON library import format uses `internal/library.ImportBatch` wit
 A new provider normally needs an importer and fixtures. A new media kind or queryable field needs a typed model change, a SQL migration, and the relevant UI fields. Keep provider-only detail in the stored raw input until a real feature needs it. There is no plugin registry or unrestricted custom-field store to maintain.
 
 For a machine move, preserve a consistent Postgres backup, the complete `BANK_DATA_DIR`, and the configuration that selects them. Restore with a compatible ParadeDB version, then run `bank verify`. It hashes every content that a message attachment, a library file or a raw input refers to, and reports missing bytes, digest mismatches and incorrect sizes. It repairs nothing. Existing deployment and backup procedures remain in [DEPLOY.md](DEPLOY.md). A Markdown publication is replaceable from Brain; personal state and collection revisions require the database backup.
-
-This implementation does not move existing Brain watch registers or import private exports automatically. Cut those over only after importing their source data, comparing counts and examples, and preserving the original files. Bank becomes the owner of a tracker when its edits move to Bank, not merely because an index contains a copy.

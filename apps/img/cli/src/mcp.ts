@@ -6,7 +6,7 @@ import { z } from "zod";
 import { bookInput } from "@/domain/api";
 import { PAGE_UNITS } from "@/domain/page";
 
-import { ApiError, type Client } from "./client";
+import { errorMessage, type Client } from "./client";
 import { bookDocument, coverFrom, importPhotos } from "./ops";
 
 /**
@@ -54,21 +54,6 @@ const text = (value: unknown) => ({
   ],
 });
 
-const failure = (cause: unknown) => ({
-  isError: true,
-  content: [
-    {
-      type: "text" as const,
-      text:
-        cause instanceof ApiError
-          ? `${cause.message} (${cause.status})`
-          : cause instanceof Error
-            ? cause.message
-            : String(cause),
-    },
-  ],
-});
-
 /** Runs a tool body and turns thrown errors into MCP error results. */
 const tool =
   <TArgs, TResult>(body: (args: TArgs) => Promise<TResult>) =>
@@ -76,7 +61,7 @@ const tool =
     try {
       return text(await body(args));
     } catch (error) {
-      return failure(error);
+      return { isError: true, ...text(errorMessage(error)) };
     }
   };
 

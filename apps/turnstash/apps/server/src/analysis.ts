@@ -1,10 +1,4 @@
-import {
-  Analysis,
-  type CacheBreak,
-  type CacheBreakReport,
-  type StatsFilter,
-  type TurnView,
-} from "@aqt/turnstash-api";
+import { Analysis, CacheBreakReport, type StatsFilter, type TurnView } from "@aqt/turnstash-api";
 import { and, asc, count, eq, gte, lt, or, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
@@ -17,7 +11,7 @@ import {
   valuations,
 } from "./db/schema.ts";
 import { jsonRows } from "./db/sql.ts";
-import { activeCost, activeValuation, dateWindow, number, requestConditions } from "./filters.ts";
+import { activeCost, activeValuation, dateWindow, requestConditions } from "./filters.ts";
 
 // Every request in the filter lands in exactly one bucket: its turn, or "unattributed" when it has no turn.
 const turnCosts = (filter: StatsFilter) => sql`
@@ -46,6 +40,8 @@ const allocation = (column: AllocationColumn) =>
   UNION
   (SELECT * FROM usage ORDER BY turns DESC, name LIMIT 1)
   ORDER BY "estimatedCostUsd" DESC, name`);
+
+const decodeCacheBreaks = Schema.decodeUnknownEffect(CacheBreakReport);
 
 // A rewrite this small is ordinary growth at the end of a conversation's cached prefix.
 const minimumRewriteTokens = 20_000;
@@ -78,13 +74,15 @@ const cacheBreakRows = (filter: StatsFilter) => {
       WHERE ${requestConditions(scanned) ?? sql`true`}
       WINDOW turn AS (PARTITION BY ${modelRequests.conversationId} ORDER BY ${modelRequests.requestedAt}, ${modelRequests.id})
     )
-    SELECT o.id, o.conversation_id, ${conversations.title} AS title, o.message_key, o.provider, o.model_id,
-      o.requested_at, o.cache_read_tokens, o.written,
-      extract(epoch FROM o.requested_at - o.previous_at) / 60 AS idle_minutes,
+    SELECT o.id AS "requestId", o.conversation_id AS "conversationId", ${conversations.title} AS "conversationTitle",
+      o.message_key AS "messageKey", o.provider, o.model_id AS "modelId",
+      to_char(o.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "requestedAt",
+      o.cache_read_tokens AS "cacheReadTokens", o.written AS "cacheWriteTokens",
+      extract(epoch FROM o.requested_at - o.previous_at) / 60 AS "idleMinutes",
       CASE WHEN o.requested_at - o.previous_at <= interval '5 minutes' THEN true
         WHEN o.requested_at - o.previous_at > interval '60 minutes' THEN false
-        ELSE extract(epoch FROM o.requested_at - o.previous_at) / 60 <= o.previous_lifetime END AS within_lifetime,
-      coalesce(${valuations.cacheWriteUsd}, 0) AS rewrite_cost
+        ELSE extract(epoch FROM o.requested_at - o.previous_at) / 60 <= o.previous_lifetime END AS "withinLifetime",
+      coalesce(${valuations.cacheWriteUsd}, 0) AS "rewriteCostUsd"
     FROM ordered AS o
     JOIN ${conversations} ON ${conversations.id} = o.conversation_id
     LEFT JOIN ${valuations} ON ${valuations.requestId} = o.id AND ${valuations.active}
@@ -95,64 +93,22 @@ const cacheBreakRows = (filter: StatsFilter) => {
       ${from === null ? sql`` : sql`AND o.requested_at >= ${from.toISOString()}::timestamptz`}`;
 };
 
-type CacheBreakRaw = {
-  readonly id: string;
-  readonly conversation_id: string;
-  readonly title: string | null;
-  readonly message_key: string | null;
-  readonly provider: CacheBreak["provider"];
-  readonly model_id: string;
-  readonly requested_at: Date | string;
-  readonly cache_read_tokens: number;
-  readonly written: number;
-  readonly idle_minutes: string | number;
-  readonly within_lifetime: boolean | null;
-  readonly rewrite_cost: string | number;
-};
-
 export const cacheBreaks = Effect.fn("Analysis.cacheBreaks")(function* (filter: StatsFilter) {
   const db = yield* Db;
-  const rows = yield* db.execute<
-    CacheBreakRaw & {
-      readonly breaks: number;
-      readonly alive: number;
-      readonly unknown_lifetime: number;
-      readonly total_cost: string;
-      readonly total_written: string;
-    }
-  >(
+  const [report] = yield* db.execute(
     sql`
     WITH matches AS (${cacheBreakRows(filter)})
-    SELECT *, count(*) OVER () AS breaks,
-      count(*) FILTER (WHERE within_lifetime) OVER () AS alive,
-      count(*) FILTER (WHERE within_lifetime IS NULL) OVER () AS unknown_lifetime,
-      sum(rewrite_cost) OVER () AS total_cost, sum(written) OVER () AS total_written
-    FROM matches ORDER BY rewrite_cost DESC, requested_at, id LIMIT ${cacheBreakRowLimit}`,
+    SELECT count(*)::int AS breaks,
+      (count(*) FILTER (WHERE "withinLifetime"))::int AS "withinLifetime",
+      (count(*) FILTER (WHERE "withinLifetime" IS NULL))::int AS "unknownLifetime",
+      coalesce(sum("rewriteCostUsd"), 0)::float8 AS "rewriteCostUsd",
+      coalesce(sum("cacheWriteTokens"), 0)::float8 AS "writtenTokens",
+      ${jsonRows(sql`
+        SELECT * FROM matches ORDER BY "rewriteCostUsd" DESC, "requestedAt", "requestId" LIMIT ${cacheBreakRowLimit}`)} AS rows
+    FROM matches`,
     "objects",
   );
-  const [totals] = rows;
-  const report: CacheBreakReport = {
-    breaks: number(totals?.breaks),
-    withinLifetime: number(totals?.alive),
-    unknownLifetime: number(totals?.unknown_lifetime),
-    rewriteCostUsd: number(totals?.total_cost),
-    writtenTokens: number(totals?.total_written),
-    rows: rows.map((row): CacheBreak => ({
-      requestId: row.id,
-      conversationId: row.conversation_id,
-      conversationTitle: row.title,
-      messageKey: row.message_key,
-      provider: row.provider,
-      modelId: row.model_id,
-      requestedAt: new Date(row.requested_at).toISOString(),
-      idleMinutes: number(row.idle_minutes),
-      withinLifetime: row.within_lifetime,
-      cacheWriteTokens: number(row.written),
-      cacheReadTokens: number(row.cache_read_tokens),
-      rewriteCostUsd: number(row.rewrite_cost),
-    })),
-  };
-  return report;
+  return yield* decodeCacheBreaks(report).pipe(Effect.orDie);
 });
 
 const byCategory = jsonRows(sql`
@@ -268,18 +224,10 @@ export const conversationTurnViews = Effect.fn("Analysis.turns")(function* (
     .where(eq(conversationTurns.conversationId, conversationId))
     .orderBy(asc(conversationTurns.turnIndex));
   return rows.map(({ turn, requests, costUsd, messageKey }): TurnView => ({
-    turnIndex: turn.turnIndex,
+    ...turn,
     messageKey,
     startedAt: turn.startedAt.toISOString(),
-    userExcerpt: turn.userExcerpt,
-    category: turn.category,
-    skill: turn.skill,
-    primaryModelId: turn.primaryModelId,
-    tools: turn.tools,
-    commands: turn.commands,
-    edits: turn.edits,
-    retries: turn.retries,
-    requests: number(requests),
-    costUsd: number(costUsd),
+    requests: requests ?? 0,
+    costUsd: costUsd ?? 0,
   }));
 });

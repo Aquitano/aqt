@@ -7,6 +7,8 @@ package fieldhash
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"slices"
+	"strconv"
 
 	"lukechampine.com/blake3"
 )
@@ -24,4 +26,17 @@ func Hex(fields ...string) string {
 		_, _ = h.Write([]byte(f))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Numbered is Hex for records that can repeat exactly. seen counts them within
+// one input, and every repeat hashes its count too, so repeats stay apart and
+// an unchanged input yields the same names again.
+func Numbered(seen map[string]int, fields ...string) string {
+	digest := Hex(fields...)
+	n := seen[digest]
+	seen[digest] = n + 1
+	if n == 0 {
+		return digest
+	}
+	return Hex(append(slices.Clone(fields), strconv.Itoa(n))...)
 }

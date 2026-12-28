@@ -28,10 +28,10 @@ export interface TurnFacts {
   readonly userExcerpt: string;
   readonly category: TaskCategory;
   readonly skill: string | null;
-  readonly tools: ReadonlyArray<string>;
-  readonly skills: ReadonlyArray<string>;
-  readonly mcpServers: ReadonlyArray<string>;
-  readonly commands: ReadonlyArray<string>;
+  readonly tools: Array<string>;
+  readonly skills: Array<string>;
+  readonly mcpServers: Array<string>;
+  readonly commands: Array<string>;
   readonly edits: number;
   readonly retries: number;
   readonly requestKeys: ReadonlyArray<string>;
@@ -75,7 +75,6 @@ interface Draft {
   userMessage: string;
   answered: boolean;
   readonly steps: Array<ToolStep>;
-  readonly messageKeys: Set<string>;
 }
 
 const unique = (values: ReadonlyArray<string>): Array<string> => [...new Set(values)];
@@ -95,7 +94,6 @@ const openDraft = (
     userMessage,
     answered: false,
     steps: [],
-    messageKeys: new Set(),
   };
   drafts.push(draft);
   return draft;
@@ -194,7 +192,6 @@ export const analyzeConversation = (conversation: NormalizedConversation): Conve
       draft = (parentTurn === undefined ? undefined : drafts[parentTurn]) ?? drafts.at(-1);
       if (draft === undefined) draft = openDraft(drafts, message, "");
     }
-    draft.messageKeys.add(message.messageKey);
     turnOfMessage.set(message.messageKey, draft.index);
     if (message.role === "assistant") {
       draft.answered = true;

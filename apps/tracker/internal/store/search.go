@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"html"
 	"regexp"
 	"strings"
@@ -16,8 +15,6 @@ type SearchOpts struct {
 	Extractor string
 	Limit     int
 }
-
-const MaxSearchLimit = 100
 
 type Hit struct {
 	ID           int64           `json:"id"`
@@ -32,12 +29,6 @@ type Hit struct {
 }
 
 func (s *Store) Search(ctx context.Context, o SearchOpts) ([]Hit, error) {
-	if o.Query == "" {
-		return nil, fmt.Errorf("empty query")
-	}
-	if o.Limit < 1 || o.Limit > MaxSearchLimit {
-		return nil, fmt.Errorf("limit must be 1-%d", MaxSearchLimit)
-	}
 	o.Query = strings.ReplaceAll(o.Query, "\x00", "")
 	q := s.db.NewSelect().TableExpr("records r").
 		ColumnExpr("r.id, r.extractor, coalesce(r.title, '') as title, r.canonical_url").

@@ -2,12 +2,10 @@ import sharp from "sharp";
 
 import { mediaKey } from "./paths";
 import type { ImageRows } from "./rows";
-import { fetchFollowingRedirects, readImageBodyCapped } from "./ssrf-fetch";
+import { fetchImage } from "./ssrf-fetch";
 import type { MediaStore } from "./store";
 
-/** Cap on the bytes buffered from an upstream cache-miss fetch. Mirrors the
- * upload/import ceiling so a single (possibly length-lying) source can't pin
- * unbounded memory or fill storage on the anonymous serve path. */
+/** The upload/import ceiling, on the anonymous serve path too. */
 const MAX_UPSTREAM_BYTES = 25 * 1024 * 1024;
 
 /**
@@ -38,62 +36,40 @@ const EXT_BY_TYPE: Record<string, string> = {
 
 /** Where an image comes from: a remote source URL (proxied + cached) or an
  * object already in the store (user-uploaded media asset). `isPublic` is false
- * only for an owner previewing their own unpublished artwork — those must never
- * land in a shared/CDN cache, so they get private, non-immutable headers. */
-type ImageSource =
-  | { kind: "remote"; url: string; isPublic: boolean }
-  | { kind: "local"; key: string; contentType: string; isPublic: boolean };
+ * only for an owner previewing their own unpublished work, which must never
+ * land in a shared/CDN cache. */
+type ImageSource = { isPublic: boolean } & (
+  | { kind: "remote"; url: string }
+  | { kind: "local"; key: string; contentType: string }
+);
 
-async function sourceFor(
+async function findSource(
   rows: ImageRows,
   entity: Entity,
   id: string,
   variant: Variant,
   resolveViewer?: () => Promise<string | undefined>,
 ): Promise<ImageSource | null> {
-  if (entity === "artwork") {
-    const row = await rows.artwork(id);
-    if (!row) return null;
-    // Published artworks are public. An owner may also view their own
-    // unpublished artwork — the private archive and studio grids serve
-    // thumbnails through this same proxy. The session lookup is lazy so the
-    // public exhibition hot path (published images) never pays for it.
-    if (!row.isPublished) {
-      const viewerId = await resolveViewer?.();
-      if (!viewerId || row.userId !== viewerId) return null;
-    }
-    const isPublic = row.isPublished;
-    const url = variant === "thumb" ? (row.thumbnailUrl ?? row.imageUrl) : row.imageUrl;
-    if (url) {
-      return { kind: "remote", url, isPublic };
-    }
-    if (!row.primaryAssetId) return null;
-    const asset = await rows.mediaAsset(row.primaryAssetId);
-    if (!asset) return null;
-    return variant === "thumb"
-      ? {
-          kind: "local",
-          key: mediaKey(asset.thumbnailPath),
-          contentType: "image/webp",
-          isPublic,
-        }
-      : {
-          kind: "local",
-          key: mediaKey(asset.storagePath),
-          contentType: asset.mimeType,
-          isPublic,
-        };
+  // The session lookup is lazy so published images never pay for it.
+  const mayView = async (isPublished: boolean, ownerId: string | null) =>
+    isPublished || (ownerId !== null && ownerId === (await resolveViewer?.()));
+
+  if (entity === "exhibition") {
+    const row = await rows.exhibitionCover(id);
+    if (!row?.coverImageUrl || !(await mayView(row.isPublished, row.createdBy))) return null;
+    return { kind: "remote", url: row.coverImageUrl, isPublic: row.isPublished };
   }
-  // Exhibition covers carry their own publish flag: an unpublished draft's
-  // cover must not leak to anonymous viewers, and only the owner may preview
-  // it (and never via a shared/immutable cache). Mirrors the artwork gate.
-  const row = await rows.exhibitionCover(id);
-  if (!row?.coverImageUrl) return null;
-  if (!row.isPublished) {
-    const viewerId = await resolveViewer?.();
-    if (!viewerId || row.createdBy !== viewerId) return null;
-  }
-  return { kind: "remote", url: row.coverImageUrl, isPublic: row.isPublished };
+
+  const row = await rows.artwork(id);
+  if (!row || !(await mayView(row.isPublished, row.userId))) return null;
+  const isPublic = row.isPublished;
+  const url = (variant === "thumb" ? row.thumbnailUrl : null) ?? row.imageUrl;
+  if (url) return { kind: "remote", url, isPublic };
+  const asset = row.primaryAssetId ? await rows.mediaAsset(row.primaryAssetId) : null;
+  if (!asset) return null;
+  return variant === "thumb"
+    ? { kind: "local", key: mediaKey(asset.thumbnailPath), contentType: "image/webp", isPublic }
+    : { kind: "local", key: mediaKey(asset.storagePath), contentType: asset.mimeType, isPublic };
 }
 
 /** Published imagery is content-stable per (entity, id, variant) and served
@@ -101,10 +77,6 @@ async function sourceFor(
  * revalidation. An owner's unpublished preview stays private and revalidates. */
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const PRIVATE_CACHE_CONTROL = "private, max-age=0, must-revalidate";
-
-function cacheControlFor(isPublic: boolean): string {
-  return isPublic ? IMMUTABLE_CACHE_CONTROL : PRIVATE_CACHE_CONTROL;
-}
 
 function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
   if (!ifNoneMatch) return false;
@@ -142,20 +114,16 @@ export async function serveStoredImage(options: {
   });
 }
 
-function serveCached(
-  store: MediaStore,
-  key: string,
-  contentType: string,
-  isPublic: boolean,
-  ifNoneMatch: string | undefined,
-): Promise<Response | null> {
-  return serveStoredImage({
-    store,
-    key,
-    contentType,
-    cacheControl: cacheControlFor(isPublic),
-    ifNoneMatch,
-  });
+/** The image an exhibition shows as its cover: a chosen member artwork, then a
+ * stored remote cover (seeded content), then the first hung artwork. */
+export function coverImage(
+  e: { id: string; coverArtworkId: string | null; coverImageUrl: string | null },
+  firstArtworkId: string | undefined,
+): { entity: Entity; id: string; variant: Variant } | null {
+  if (e.coverArtworkId) return { entity: "artwork", id: e.coverArtworkId, variant: "thumb" };
+  if (e.coverImageUrl) return { entity: "exhibition", id: e.id, variant: "cover" };
+  if (firstArtworkId) return { entity: "artwork", id: firstArtworkId, variant: "thumb" };
+  return null;
 }
 
 export function isEntity(value: string): value is Entity {
@@ -167,47 +135,36 @@ export function isVariant(value: string): value is Variant {
 }
 
 /** Bumped whenever the cached encoding changes so stale files are re-derived
- * instead of served. v1 (unversioned) cached verbatim source bytes; v2 caps
- * imagery to <=2048px webp so a single WebGL texture upload stays bounded. */
-const CACHE_VERSION = "v2";
+ * instead of served. v2 caps imagery to <=2048px webp so a single WebGL texture
+ * upload stays bounded. */
+const CACHE_VERSION = "-v2";
+/** v1 had no suffix. Nothing serves its files, but a delete still removes them. */
+const LEGACY_VERSION = "";
 
-/** The cache key for one entity image, sans extension:
- * `public-image-cache/<entity>-<safeId>-<variant>-<version>`. The id is
- * sanitised so a crafted id can never escape the cache prefix. This is the
- * single source of truth for the cache key — both the serve path below and the
- * cleanup-on-delete path derive from it, so they can never drift apart.
- * `version` defaults to the current scheme; the purge path passes older ones so
- * a re-encode leaves nothing behind. */
+/** The cache key for one entity image, sans extension. The id is sanitised so a
+ * crafted id can never escape the cache prefix. */
 function cacheBaseFor(
   entity: Entity,
   id: string,
   variant: Variant,
-  version: string = CACHE_VERSION,
+  version = CACHE_VERSION,
 ): string {
   const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const suffix = version ? `-${version}` : "";
-  return `public-image-cache/${entity}-${safeId}-${variant}${suffix}`;
+  return `public-image-cache/${entity}-${safeId}-${variant}${version}`;
 }
 
-/** Every cache key that could exist for an entity's image, across all variants,
- * content types, and cache-scheme versions (current + legacy). Used to purge
- * the cache when the entity is deleted, so removed images — including ones
- * written under an older scheme — don't linger in storage forever. */
+/** Every cache key that could exist for an entity's image. Used to purge the
+ * cache when the entity is deleted. */
 export function publicImageCacheTargets(entity: Entity, id: string): string[] {
-  const exts = Object.values(EXT_BY_TYPE);
-  const versions = [CACHE_VERSION, ""]; // current, then legacy unversioned
   return VARIANTS.flatMap((variant) =>
-    versions.flatMap((version) =>
-      exts.map((ext) => `${cacheBaseFor(entity, id, variant, version)}.${ext}`),
+    [CACHE_VERSION, LEGACY_VERSION].flatMap((version) =>
+      Object.values(EXT_BY_TYPE).map(
+        (ext) => `${cacheBaseFor(entity, id, variant, version)}.${ext}`,
+      ),
     ),
   );
 }
 
-/** Upstream fetches are deduped per source URL and limited to a small
- * concurrency — image hosts (e.g. Wikimedia) rate-limit hard bursts, but
- * a fully serial queue stalls a cold room load past the HTTP timeout.
- * Cache misses are a one-time cost per image; afterwards everything is
- * served from the store. */
 type UpstreamImage = { bytes: Buffer; contentType: string };
 
 const MAX_UPSTREAM_CONCURRENCY = 2;
@@ -215,13 +172,9 @@ let activeUpstream = 0;
 const upstreamWaiters: Array<() => void> = [];
 const inflightByUrl = new Map<string, Promise<UpstreamImage | null>>();
 
-const UPSTREAM_USER_AGENT = "aqt-gallery/1.0 (exhibition image cache)";
-
-/** Failed upstream fetches are negative-cached briefly. A dead or undecodable
- * source is never written to the cache, so without this every cold
- * request would re-run the full retry ladder (2s/8s backoffs) through the
- * shared 2-slot semaphore — burning upstream budget and stalling other
- * paintings' cache misses behind a URL that is known to be bad. */
+/** Failed upstream fetches are negative-cached briefly: a dead source is never
+ * written to the cache, so every cold request would otherwise burn the retry
+ * ladder and stall other paintings' cache misses behind it. */
 const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000;
 const failedUntilByUrl = new Map<string, number>();
 
@@ -233,13 +186,11 @@ function noteUpstreamFailure(url: string) {
   failedUntilByUrl.set(url, now + NEGATIVE_CACHE_TTL_MS);
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
+/** Image hosts (e.g. Wikimedia) rate-limit hard bursts, but a fully serial
+ * queue stalls a cold room load past the HTTP timeout. */
 async function withUpstreamSlot<T>(work: () => Promise<T>): Promise<T> {
-  // A woken waiter inherits the releaser's slot instead of re-counting after
-  // wakeup: resolving its promise only schedules a microtask, so re-doing
-  // `activeUpstream++` there would let the count transiently dip and admit an
-  // extra concurrent fetch past the cap.
+  // A woken waiter inherits the releaser's slot instead of re-counting, so the
+  // count can't transiently dip and admit an extra fetch.
   if (activeUpstream >= MAX_UPSTREAM_CONCURRENCY) {
     await new Promise<void>((resolve) => upstreamWaiters.push(resolve));
   } else {
@@ -249,69 +200,25 @@ async function withUpstreamSlot<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } finally {
     const next = upstreamWaiters.shift();
-    if (next) {
-      next();
-    } else {
-      activeUpstream--;
-    }
+    if (next) next();
+    else activeUpstream--;
   }
 }
 
+async function downloadUpstream(url: string): Promise<UpstreamImage | null> {
+  const image = await fetchImage(url, MAX_UPSTREAM_BYTES, withUpstreamSlot);
+  // A 200 with an HTML error page or an empty body would otherwise be cached as
+  // immutable and served forever with no self-heal path.
+  if (image.ok && EXT_BY_TYPE[image.contentType] && image.bytes.byteLength > 0) return image;
+  noteUpstreamFailure(url);
+  return null;
+}
+
+/** Deduped per source URL. */
 function fetchUpstream(url: string): Promise<UpstreamImage | null> {
-  const existing = inflightByUrl.get(url);
-  if (existing) return existing;
-  const failedUntil = failedUntilByUrl.get(url);
-  if (failedUntil !== undefined) {
-    if (failedUntil > Date.now()) return Promise.resolve(null);
-    failedUntilByUrl.delete(url);
-  }
-  const task = (async () => {
-    for (const delayMs of [0, 2000, 8000]) {
-      if (delayMs > 0) await sleep(delayMs);
-      try {
-        // Hold the concurrency slot only around the network call, not the
-        // backoff sleeps — otherwise one throttled URL blocks every other
-        // cold-room fetch for the whole retry sequence.
-        const res = await withUpstreamSlot(() =>
-          fetchFollowingRedirects(url, { userAgent: UPSTREAM_USER_AGENT }),
-        );
-        if (res.ok) {
-          const contentType =
-            res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
-          // Only persist a confirmed, supported, non-empty image. A 200 with
-          // an HTML error page, empty body, or unknown type would otherwise be
-          // cached as immutable and served forever with no self-heal path.
-          if (!EXT_BY_TYPE[contentType]) {
-            await res.body?.cancel();
-            return null;
-          }
-          const bytes = await readImageBodyCapped(res, MAX_UPSTREAM_BYTES);
-          if (!bytes || bytes.byteLength === 0) return null;
-          return { bytes, contentType };
-        }
-        if (res.status === 429) {
-          const retryAfter = Number(res.headers.get("retry-after"));
-          await res.body?.cancel();
-          if (Number.isFinite(retryAfter) && retryAfter > 0) {
-            await sleep(Math.min(retryAfter, 15) * 1000);
-          }
-          continue;
-        }
-        await res.body?.cancel();
-        if (res.status < 500) return null;
-      } catch {
-        // transient network failure or SSRF rejection — retry/abort
-      }
-    }
-    return null;
-  })()
-    .then((result) => {
-      if (result === null) noteUpstreamFailure(url);
-      return result;
-    })
-    .finally(() => {
-      inflightByUrl.delete(url);
-    });
+  if ((failedUntilByUrl.get(url) ?? 0) > Date.now()) return Promise.resolve(null);
+  const task =
+    inflightByUrl.get(url) ?? downloadUpstream(url).finally(() => inflightByUrl.delete(url));
   inflightByUrl.set(url, task);
   return task;
 }
@@ -351,7 +258,16 @@ async function encodeCapped(input: Buffer, maxDimension: number): Promise<Buffer
   }
 }
 
-type CachedImage = { key: string; contentType: string };
+type StoredImage = { key: string; contentType: string };
+type UpstreamBudget = () => { ok: boolean; retryAfterMs: number };
+
+type ImageRequest = {
+  store: MediaStore;
+  rows: ImageRows;
+  entity: Entity;
+  id: string;
+  variant: Variant;
+};
 
 async function readStored(store: MediaStore, key: string): Promise<Buffer | null> {
   const object = await store.get(key);
@@ -359,99 +275,80 @@ async function readStored(store: MediaStore, key: string): Promise<Buffer | null
   return Buffer.from(await new Response(object.stream).arrayBuffer());
 }
 
-/** The capped webp of a stored original for `variant`, derived on first use.
- * A stored original is variant-independent (full and cover resolve to the same
- * object), so their copies share the "full" key; every variant that caps
- * to a different size gets its own. Null when sharp can't decode the source. */
-async function ensureLocalCapped(
-  store: MediaStore,
-  entity: Entity,
-  id: string,
-  variant: Variant,
-  source: Extract<ImageSource, { kind: "local" }>,
-): Promise<CachedImage | null> {
-  const cacheVariant = variant === "cover" ? "full" : variant;
-  const key = `${cacheBaseFor(entity, id, cacheVariant)}.webp`;
-  const cached: CachedImage = { key, contentType: "image/webp" };
+/** The capped webp of a stored original, derived on first use. Thumbnails (already
+ * a small webp), animated GIFs and anything sharp can't decode are served as they
+ * are. The original is the archival copy and never touched. */
+async function ensureLocal(
+  { store, entity, id, variant }: ImageRequest,
+  source: StoredImage,
+): Promise<StoredImage> {
+  if (variant === "thumb" || source.contentType === "image/gif") return source;
+  // full and cover cap the same original to the same size.
+  const key = `${cacheBaseFor(entity, id, variant === "cover" ? "full" : variant)}.webp`;
+  const cached = { key, contentType: "image/webp" };
   if (await store.head(key)) return cached;
   const original = await readStored(store, source.key);
-  if (!original) return null;
-  const capped = await encodeCapped(original, MAX_DIMENSION_BY_VARIANT[variant]);
-  if (!capped) return null;
-  await store.put(key, capped, "image/webp");
+  const capped = original && (await encodeCapped(original, MAX_DIMENSION_BY_VARIANT[variant]));
+  if (!capped) return source;
+  await store.put(key, capped, cached.contentType);
   return cached;
 }
 
-/** The cached copy of a remote source, if any (the extension records the
- * content type). */
-async function findRemoteCached(store: MediaStore, cacheBase: string): Promise<CachedImage | null> {
+/** The capped copy of a remote source, fetched on first use; the extension
+ * records the content type. Animated GIFs and anything sharp can't decode are
+ * cached verbatim. A response means it could not be fetched. */
+async function ensureRemote(
+  { store, entity, id, variant }: ImageRequest,
+  url: string,
+  checkBudget?: UpstreamBudget,
+): Promise<StoredImage | Response> {
+  const cacheBase = cacheBaseFor(entity, id, variant);
   for (const [contentType, ext] of Object.entries(EXT_BY_TYPE)) {
     const key = `${cacheBase}.${ext}`;
     if (await store.head(key)) return { key, contentType };
   }
-  return null;
-}
-
-/** Fetch a remote source, cap it to the variant's size and cache it. Animated
- * GIFs and anything sharp can't decode are cached as the verbatim upstream
- * bytes. Null when upstream is unavailable. */
-async function ensureRemoteCached(
-  store: MediaStore,
-  cacheBase: string,
-  source: Extract<ImageSource, { kind: "remote" }>,
-  variant: Variant,
-): Promise<CachedImage | null> {
-  const cached = await findRemoteCached(store, cacheBase);
-  if (cached) return cached;
-  const upstream = await fetchUpstream(source.url);
-  if (!upstream) return null;
-
-  let body: Uint8Array | Buffer = upstream.bytes;
-  let contentType = upstream.contentType;
-  if (contentType !== "image/gif") {
-    const capped = await encodeCapped(upstream.bytes, MAX_DIMENSION_BY_VARIANT[variant]);
-    if (capped) {
-      body = capped;
-      contentType = "image/webp";
-    }
+  const budget = checkBudget?.();
+  if (budget && !budget.ok) {
+    return new Response("Too many image requests", {
+      status: 429,
+      headers: { "Retry-After": String(Math.ceil(budget.retryAfterMs / 1000)) },
+    });
   }
-  // Only cache under an extension that faithfully records the content type:
-  // a later hit re-derives the type from the extension. fetchUpstream only
-  // admits types in EXT_BY_TYPE, so this always resolves.
-  const ext = EXT_BY_TYPE[contentType];
-  if (!ext) return null;
-  const key = `${cacheBase}.${ext}`;
-  await store.put(key, body, contentType);
+  const upstream = await fetchUpstream(url);
+  if (!upstream) return new Response("Upstream image unavailable", { status: 502 });
+  const capped =
+    upstream.contentType === "image/gif"
+      ? null
+      : await encodeCapped(upstream.bytes, MAX_DIMENSION_BY_VARIANT[variant]);
+  const contentType = capped ? "image/webp" : upstream.contentType;
+  const key = `${cacheBase}.${EXT_BY_TYPE[contentType]}`;
+  await store.put(key, capped ?? upstream.bytes, contentType);
   return { key, contentType };
 }
 
 /** Derive an artwork's streaming variants ahead of its first visitor, so a
  * cold exhibition load never pays a resize (or an upstream fetch) per painting.
- * Best-effort: failures are logged and the next request re-derives. Runs the
- * artworks one after another so a batch import doesn't fan out into dozens of
- * concurrent encodes. */
+ * Best-effort: failures are logged and the next request re-derives. One after
+ * another, so a batch import doesn't fan out into dozens of encodes. */
 export async function warmArtworkImages(opts: {
   store: MediaStore;
   rows: ImageRows;
   ownerId: string;
   artworkIds: readonly string[];
 }): Promise<void> {
-  const viewer = async () => opts.ownerId;
   for (const id of opts.artworkIds) {
     for (const variant of ["mid", "full"] as const) {
+      const request = { ...opts, entity: "artwork", id, variant } as const;
       try {
-        const source = await sourceFor(opts.rows, "artwork", id, variant, viewer);
-        if (!source) continue;
-        if (source.kind === "local") {
-          await ensureLocalCapped(opts.store, "artwork", id, variant, source);
-        } else {
-          await ensureRemoteCached(
-            opts.store,
-            cacheBaseFor("artwork", id, variant),
-            source,
-            variant,
-          );
-        }
+        const source = await findSource(
+          opts.rows,
+          "artwork",
+          id,
+          variant,
+          async () => opts.ownerId,
+        );
+        if (source?.kind === "local") await ensureLocal(request, source);
+        else if (source) await ensureRemote(request, source.url);
       } catch (error) {
         console.warn(`image warm-up failed for ${id}/${variant}`, error);
       }
@@ -459,120 +356,32 @@ export async function warmArtworkImages(opts: {
   }
 }
 
-// User uploads are already in the store. Thumbnails (already a small webp) and
-// animated GIFs stream straight through; the full-res original is capped once
-// into the shared cache and served from there afterwards. The stored original
-// is never touched — it's the archival copy.
-async function serveLocalImage(options: {
-  store: MediaStore;
-  entity: Entity;
-  id: string;
-  variant: Variant;
-  source: Extract<ImageSource, { kind: "local" }>;
-  ifNoneMatch?: string;
-}): Promise<Response> {
-  const { store, entity, id, variant, source, ifNoneMatch } = options;
-
-  if (variant === "thumb" || source.contentType === "image/gif") {
-    const response = await serveCached(
-      store,
-      source.key,
-      source.contentType,
-      source.isPublic,
-      ifNoneMatch,
-    );
-    return response ?? new Response("Not found", { status: 404 });
-  }
-
-  // The access check already ran in sourceFor, so an unpublished owner
-  // preview stays gated even though the capped copy lives under the shared
-  // cache prefix.
-  const capped = await ensureLocalCapped(store, entity, id, variant, source);
-  if (capped) {
-    const response = await serveCached(
-      store,
-      capped.key,
-      capped.contentType,
-      source.isPublic,
-      ifNoneMatch,
-    );
-    if (response) return response;
-  }
-  // sharp couldn't decode it — serve the untouched original, not a 404.
-  const fallback = await serveCached(
+export async function servePublicImage(
+  options: ImageRequest & {
+    /** The request's `If-None-Match`, for conditional 304 responses. */
+    ifNoneMatch?: string;
+    resolveViewer?: () => Promise<string | undefined>;
+    /** Consulted only when the request would fetch from a third party, so cache
+     * hits and local files are never rate-limited. */
+    checkUpstreamBudget?: UpstreamBudget;
+  },
+): Promise<Response> {
+  const { store, rows, entity, id, variant } = options;
+  // The source carries the publish/owner check, so an unpublished artwork is
+  // never served, not even from the cache.
+  const source = await findSource(rows, entity, id, variant, options.resolveViewer);
+  if (!source) return new Response("Not found", { status: 404 });
+  const image =
+    source.kind === "local"
+      ? await ensureLocal(options, source)
+      : await ensureRemote(options, source.url, options.checkUpstreamBudget);
+  if (image instanceof Response) return image;
+  const response = await serveStoredImage({
     store,
-    source.key,
-    source.contentType,
-    source.isPublic,
-    ifNoneMatch,
-  );
-  return fallback ?? new Response("Not found", { status: 404 });
-}
-
-export async function servePublicImage(options: {
-  store: MediaStore;
-  rows: ImageRows;
-  entity: Entity;
-  id: string;
-  variant: Variant;
-  /** The request's `If-None-Match`, for conditional 304 responses. */
-  ifNoneMatch?: string;
-  resolveViewer?: () => Promise<string | undefined>;
-  /** Consulted only when the request would fetch a fresh image from upstream
-   * (cache miss on a remote source). Returning `ok: false` answers 429 instead
-   * of hitting the third-party host, so cache hits and local files are never
-   * rate-limited. */
-  checkUpstreamBudget?: () => { ok: boolean; retryAfterMs: number };
-}): Promise<Response> {
-  const { store, rows, entity, id, variant, ifNoneMatch, resolveViewer, checkUpstreamBudget } =
-    options;
-  const cacheBase = cacheBaseFor(entity, id, variant);
-
-  // Resolve the source first — it carries the publish/owner check, so an
-  // unpublished artwork is never served, not even from the cache.
-  const source = await sourceFor(rows, entity, id, variant, resolveViewer);
-  if (!source) {
-    return new Response("Not found", { status: 404 });
-  }
-
-  if (source.kind === "local") {
-    return serveLocalImage({
-      store,
-      entity,
-      id,
-      variant,
-      source,
-      ifNoneMatch,
-    });
-  }
-
-  // Serve from the cache when present; a cache miss on a remote source is the
-  // only path that hits a third party, so gate just that (cache hits and
-  // stored files never pay the budget).
-  let cached = await findRemoteCached(store, cacheBase);
-  if (!cached) {
-    if (checkUpstreamBudget) {
-      const budget = checkUpstreamBudget();
-      if (!budget.ok) {
-        return new Response("Too many image requests", {
-          status: 429,
-          headers: {
-            "Retry-After": String(Math.ceil(budget.retryAfterMs / 1000)),
-          },
-        });
-      }
-    }
-    cached = await ensureRemoteCached(store, cacheBase, source, variant);
-    if (!cached) {
-      return new Response("Upstream image unavailable", { status: 502 });
-    }
-  }
-  const response = await serveCached(
-    store,
-    cached.key,
-    cached.contentType,
-    source.isPublic,
-    ifNoneMatch,
-  );
+    key: image.key,
+    contentType: image.contentType,
+    cacheControl: source.isPublic ? IMMUTABLE_CACHE_CONTROL : PRIVATE_CACHE_CONTROL,
+    ifNoneMatch: options.ifNoneMatch,
+  });
   return response ?? new Response("Not found", { status: 404 });
 }

@@ -1,14 +1,6 @@
 import type { BookmarkView } from "@aqt/turnstash-api";
 import { Badge } from "@aqt/ui/components/badge";
 import { Button } from "@aqt/ui/components/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@aqt/ui/components/empty";
 import { Spinner } from "@aqt/ui/components/spinner";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -27,6 +19,7 @@ import { api } from "../api";
 import { Async, RequestFailure } from "../components/Async";
 import { BookmarkNoteForm } from "../components/BookmarkNoteForm";
 import { ConfirmAction } from "../components/ConfirmAction";
+import { EmptyState } from "../components/EmptyState";
 import { LoadMore } from "../components/ListControls";
 import { MarkdownExportButton } from "../components/MarkdownExportButton";
 import { Page, PageHead } from "../components/Page";
@@ -176,28 +169,20 @@ export const BookmarksPage = () => {
       <Async query={pages}>
         {() =>
           items.length === 0 ? (
-            <Empty className="border border-dashed">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <BookmarkIcon />
-                </EmptyMedia>
-                <EmptyTitle>No bookmarks yet</EmptyTitle>
-                <EmptyDescription>
-                  Open a conversation and choose Bookmark on the whole conversation, a turn or a
-                  single message. You can add a note to remember why.
-                </EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  nativeButton={false}
-                  render={<Link to="/conversations" />}
-                >
-                  Browse conversations
-                </Button>
-              </EmptyContent>
-            </Empty>
+            <EmptyState
+              Icon={BookmarkIcon}
+              title="No bookmarks yet"
+              description="Open a conversation and choose Bookmark on the whole conversation, a turn or a single message. You can add a note to remember why."
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                nativeButton={false}
+                render={<Link to="/conversations" />}
+              >
+                Browse conversations
+              </Button>
+            </EmptyState>
           ) : (
             <Section
               title="Saved"

@@ -232,15 +232,15 @@ func normalize(s string, maxChars int) (string, bool) {
 	}
 	out := strings.TrimSpace(sb.String())
 	if len(out) > maxChars {
-		out = strings.TrimSpace(truncateRunes(out, maxChars))
+		out = strings.TrimSpace(TruncateRunes(out, maxChars))
 		cut = true
 	}
 	return out, cut
 }
 
-// truncateRunes cuts on a rune boundary, so the stored text never ends in half
+// TruncateRunes cuts on a rune boundary, so the stored text never ends in half
 // a multi-byte character.
-func truncateRunes(s string, max int) string {
+func TruncateRunes(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}

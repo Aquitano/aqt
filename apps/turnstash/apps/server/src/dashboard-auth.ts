@@ -1,16 +1,17 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { hkdfSync, randomBytes } from "node:crypto";
 
 import { dashboardCookie, Unauthorized } from "@aqt/turnstash-api";
 import { sha256Hex } from "@aqt/turnstash-core";
 import { and, eq, gt, lte } from "drizzle-orm";
 import { Clock, Duration, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { EncryptJWT, jwtDecrypt } from "jose";
 
 import { type OidcAuth, ServerConfig } from "./config.ts";
 import { Db } from "./db/client.ts";
 import { dashboardSessions } from "./db/schema.ts";
 import { databaseFailure } from "./http-errors.ts";
-import { callbackPath, LoginFailure, OpenId } from "./openid.ts";
+import { callbackPath, LoginFailure, type LoginState, OpenId } from "./openid.ts";
 
 const loginCookie = "__Host-turnstash-login";
 const loginTtl = Duration.minutes(10);
@@ -23,49 +24,38 @@ const newToken = () => randomBytes(32).toString("hex");
 const isToken = (value: string) => /^[a-f0-9]{64}$/.test(value);
 const expiry = (now: number, ttl: Duration.Duration) => new Date(now + Duration.toMillis(ttl));
 
-const PendingLogin = Schema.Struct({
+const LoginClaims = Schema.Struct({
   state: Schema.String,
   verifier: Schema.String,
   nonce: Schema.String,
-  expiresAt: Schema.Number,
 });
-type PendingLogin = typeof PendingLogin.Type;
-const decodePendingLogin = Schema.decodeUnknownEffect(Schema.fromJsonString(PendingLogin));
+const decodeLogin = Schema.decodeUnknownEffect(LoginClaims);
 
 // The login's state, nonce and PKCE verifier travel in an encrypted cookie instead of a table row, so an
 // unauthenticated /auth/login writes nothing. Replaying the cookie gains nothing: the provider's
 // authorization code is single-use and bound to the PKCE challenge.
 const loginKey = (auth: OidcAuth) =>
-  Buffer.from(
+  new Uint8Array(
     hkdfSync("sha256", Redacted.value(auth.clientSecret), "turnstash", "dashboard-login", 32),
   );
-const ivBytes = 12;
-const tagBytes = 16;
 
-export const sealLogin = (auth: OidcAuth, login: PendingLogin): string => {
-  const iv = randomBytes(ivBytes);
-  const cipher = createCipheriv("aes-256-gcm", loginKey(auth), iv);
-  const sealed = Buffer.concat([cipher.update(JSON.stringify(login), "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64url");
-};
+export const sealLogin = (auth: OidcAuth, login: LoginState, expiresAt: Date) =>
+  new EncryptJWT({ state: login.state, verifier: login.verifier, nonce: login.nonce })
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .setExpirationTime(expiresAt)
+    .encrypt(loginKey(auth));
 
-const openLogin = Effect.fn("Dashboard.openLogin")(function* (auth: OidcAuth, value: string) {
-  const json = yield* Effect.try({
-    try: () => {
-      const bytes = Buffer.from(value, "base64url");
-      const decipher = createDecipheriv("aes-256-gcm", loginKey(auth), bytes.subarray(0, ivBytes));
-      decipher.setAuthTag(bytes.subarray(ivBytes, ivBytes + tagBytes));
-      return Buffer.concat([
-        decipher.update(bytes.subarray(ivBytes + tagBytes)),
-        decipher.final(),
-      ]).toString("utf8");
-    },
-    catch: () => new LoginFailure({ step: "login" }),
-  });
-  return yield* decodePendingLogin(json).pipe(
+const openLogin = (auth: OidcAuth, value: string) =>
+  Effect.tryPromise(() =>
+    jwtDecrypt(value, loginKey(auth), {
+      keyManagementAlgorithms: ["dir"],
+      contentEncryptionAlgorithms: ["A256GCM"],
+      requiredClaims: ["exp"],
+    }),
+  ).pipe(
+    Effect.flatMap(({ payload }) => decodeLogin(payload)),
     Effect.mapError(() => new LoginFailure({ step: "login" })),
   );
-});
 
 export const sameOrigin = (request: HttpServerRequest.HttpServerRequest, origin: string): boolean =>
   request.headers.origin === origin && request.headers["sec-fetch-site"] !== "cross-site";
@@ -121,12 +111,7 @@ const startLogin = Effect.gen(function* () {
   const openId = yield* OpenId;
   const login = yield* openId.start();
   const now = yield* Clock.currentTimeMillis;
-  const sealed = sealLogin(auth, {
-    state: login.state,
-    verifier: login.verifier,
-    nonce: login.nonce,
-    expiresAt: expiry(now, loginTtl).getTime(),
-  });
+  const sealed = yield* Effect.promise(() => sealLogin(auth, login, expiry(now, loginTtl)));
   return HttpServerResponse.redirect(login.url, { headers: privateHeaders }).pipe(
     HttpServerResponse.setCookieUnsafe(loginCookie, sealed, { ...cookieOptions, maxAge: loginTtl }),
   );
@@ -138,7 +123,6 @@ const finishLogin = Effect.gen(function* () {
   if (auth.mode !== "oidc") return HttpServerResponse.empty({ status: 404 });
   const login = yield* openLogin(auth, request.cookies[loginCookie] ?? "");
   const now = yield* Clock.currentTimeMillis;
-  if (login.expiresAt <= now) return yield* new LoginFailure({ step: "login" });
   const openId = yield* OpenId;
   const identity = yield* openId.finish(callbackUrl(request, auth.origin), login);
   const db = yield* Db;

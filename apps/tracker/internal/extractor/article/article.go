@@ -3,8 +3,6 @@
 package article
 
 import (
-	"bytes"
-	"context"
 	"net/url"
 	"regexp"
 	"strings"
@@ -14,12 +12,11 @@ import (
 	readability "codeberg.org/readeck/go-readability/v2"
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor/dom"
 )
-
-const Name = "article"
 
 // A page whose readable text is shorter than this is a nav bar, a cookie
 // banner or a login wall, not something that was read.
@@ -36,23 +33,19 @@ type Data struct {
 	WordCount int    `json:"word_count"`
 }
 
-type Extractor struct{}
+// The rule dwells far longer than a site extractor's: thirty seconds on a page
+// is the signal that it was read rather than bounced off.
+var Extractor = extractor.Extractor{Extract: extract, Rule: extractor.Rule{
+	Extractor: "article",
+	Version:   2,
+	Hosts:     []string{"*"},
+	DwellMS:   30000,
+}}
 
-func init() { extractor.Register(Extractor{}) }
-
-// Rule dwells far longer than a site extractor: thirty seconds on a page is
-// the signal that it was read rather than bounced off.
-func (Extractor) Rule() extractor.Rule {
-	return extractor.Rule{
-		Extractor: Name,
-		Version:   2,
-		Hosts:     []string{"*"},
-		DwellMS:   30000,
-	}
-}
-
-func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extractor.Record, error) {
-	art, err := readability.FromReader(bytes.NewReader(raw), pageURL)
+func extract(doc *html.Node, pageURL *url.URL) (extractor.Record, error) {
+	canonical := canonicalURL(doc, pageURL)
+	normalizeText(doc)
+	art, err := readability.FromDocument(doc, pageURL)
 	if err != nil {
 		return extractor.Record{}, err
 	}
@@ -67,10 +60,6 @@ func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extra
 	if utf8.RuneCountInString(text) < minTextLength {
 		return extractor.Record{}, extractor.ErrNoMatch
 	}
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return extractor.Record{}, err
-	}
 
 	data := Data{
 		Title:     strings.TrimSpace(art.Title()),
@@ -82,16 +71,27 @@ func (Extractor) Extract(_ context.Context, raw []byte, pageURL *url.URL) (extra
 		Text:      text,
 		WordCount: len(strings.Fields(text)),
 	}
-	if data.Title == "" {
-		data.Title = documentTitle(doc)
-	}
 	return extractor.Record{
-		CanonicalURL: canonicalURL(doc, pageURL),
+		CanonicalURL: canonical,
 		Title:        data.Title,
 		SearchText: strings.TrimSpace(strings.Join(
 			[]string{data.Title, data.Byline, data.SiteName, data.Text}, "\n")),
 		Data: data,
 	}, nil
+}
+
+// normalizeText drops soft hyphens and composes accents, so that a search for
+// a word finds it however the page encodes it.
+func normalizeText(doc *html.Node) {
+	clean := func(s string) string { return norm.NFC.String(strings.ReplaceAll(s, "\u00ad", "")) }
+	for n := range doc.Descendants() {
+		if n.Type == html.TextNode {
+			n.Data = clean(n.Data)
+		}
+		for i := range n.Attr {
+			n.Attr[i].Val = clean(n.Attr[i].Val)
+		}
+	}
 }
 
 func publishedDate(art readability.Article) string {
@@ -116,10 +116,7 @@ func normalizeWhitespace(s string) string {
 	return strings.TrimSpace(s)
 }
 
-var (
-	canonicalLink = cascadia.MustCompile("link[rel=canonical i]")
-	titleTag      = cascadia.MustCompile("title")
-)
+var canonicalLink = cascadia.MustCompile("link[rel=canonical i]")
 
 // canonicalURL trusts <link rel=canonical> only when it names an article on
 // the page's own site. Records are keyed on it, and some sites point every
@@ -136,12 +133,4 @@ func canonicalURL(doc *html.Node, pageURL *url.URL) string {
 
 func siteHost(u *url.URL) string {
 	return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-}
-
-func documentTitle(doc *html.Node) string {
-	title := titleTag.MatchFirst(doc)
-	if title == nil || title.FirstChild == nil {
-		return ""
-	}
-	return strings.TrimSpace(title.FirstChild.Data)
 }

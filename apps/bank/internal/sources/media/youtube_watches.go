@@ -1,6 +1,7 @@
 package media
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aquitano/aqt/apps/bank/internal/fieldhash"
 )
 
 // watch is one watch event, normalized out of whichever export format carried
@@ -22,7 +25,6 @@ type watch struct {
 	Title     string
 	URL       string
 	Channel   string
-	ChannelID string
 	WatchedAt time.Time
 }
 
@@ -34,7 +36,6 @@ type entry struct {
 	TitleURL  string `json:"titleUrl"`
 	Subtitles []struct {
 		Name string `json:"name"`
-		URL  string `json:"url"`
 	} `json:"subtitles"`
 	Time    string `json:"time"`
 	Details []struct {
@@ -52,21 +53,21 @@ const adDetail = "From Google Ads"
 // a slightly noisier subject, never a wrong one.
 const watchedPrefix = "Watched "
 
-// parseJSON reads watch-history.json, written when the Takeout is configured
-// for JSON ("Multiple formats"): one JSON array of activity records. Records
-// are decoded one at a time — the raw bytes are held either way, but a heavy
-// account's history runs to hundreds of megabytes and there is no reason to
-// materialize a decoded []entry beside the []watch it reduces to.
+// watchDigest names a watch by its video, or by its title where the export no
+// longer names the video, and the second it was watched. Whole seconds, because
+// Takeout has changed the precision it writes. The wall clock and not the
+// instant, because the HTML export's zone abbreviation resolves against the
+// importing machine's zone and the same file must yield the same ids anywhere.
+func watchDigest(w watch, seen map[string]int) string {
+	return fieldhash.Numbered(seen, cmp.Or(w.VideoID, w.Title), w.WatchedAt.Format("2006-01-02T15:04:05"))
+}
+
+// parseJSON reads watch-history.json, one array of activity records. Ads are
+// counted apart from records that carried nothing usable, so a deliberate drop
+// never looks like a parse failure.
 //
-// Ads are counted apart from records that carried nothing usable, so a
-// deliberate drop never looks like a parse failure.
-//
-// A field written in an unexpected shape costs that field, never the export:
-// Takeout's own schema reference disagrees with what the exports write —
-// details and subtitles are documented as strings and emitted as lists of
-// objects — so a shape this importer did not predict is a live possibility
-// across export eras, and one such record must not be able to discard the
-// other seventeen thousand.
+// A field in an unexpected shape costs that field, never the export: Takeout
+// documents details and subtitles as strings and writes lists of objects.
 func parseJSON(r io.Reader) (watches []watch, ads, skipped int, err error) {
 	dec := json.NewDecoder(r)
 	tok, err := dec.Token()
@@ -79,14 +80,9 @@ func parseJSON(r io.Reader) (watches []watch, ads, skipped int, err error) {
 	for dec.More() {
 		var e entry
 		if err := dec.Decode(&e); err != nil {
-			// A type error is one odd field, not a broken file: the decoder
-			// has consumed the whole record and filled everything it could
-			// read, so the array still advances and the record keeps whatever
-			// survived. If what it lost was the title or the timestamp, watch()
-			// drops it below and counts it as skipped, like any other record
-			// with nothing to store. A syntax error is unrecoverable — the
-			// decoder cannot know where the next record begins — and still
-			// ends the import.
+			// The decoder has consumed the whole record and filled what it could,
+			// so a type error costs one field. After a syntax error it cannot
+			// know where the next record begins.
 			var typeErr *json.UnmarshalTypeError
 			if !errors.As(err, &typeErr) {
 				return nil, 0, 0, err
@@ -132,7 +128,6 @@ func (e entry) watch() (watch, bool) {
 	}
 	if len(e.Subtitles) > 0 {
 		w.Channel = strings.TrimSpace(e.Subtitles[0].Name)
-		w.ChannelID = channelID(e.Subtitles[0].URL)
 	}
 	return w, true
 }
@@ -142,20 +137,13 @@ func (e entry) watch() (watch, bool) {
 // enough to predate /embed/.
 var videoRoutes = []string{"shorts", "live", "embed", "v"}
 
-// videoID reads the video id out of a watch URL. www.youtube.com and
-// music.youtube.com spell it ?v=, but Takeout has also written youtu.be/<id>,
-// /shorts/<id> and /live/<id> for the same kind of event, and the id is what
-// the digest keys on — so a form that is not read here is a watch event that
-// falls back to hashing its title, and splits into a second row as soon as an
-// export spells it the other way.
+// videoID reads the video id out of any form of watch URL Takeout has written.
+// The digest keys on it, so a form missed here falls back to the title and
+// becomes a second row once an export spells it the other way.
 //
-// Route segments are matched positionally, never by substring: /@handle/shorts
-// is a channel tab with no id at all, and /playlist and /post carry segments
-// that look like ids and are not. The id itself is returned as written, with
-// no shape check — the ?v= form has always done that, and rejecting an id here
-// would send an already-imported record back to the title fallback and re-key
-// it. Callers that put the id somewhere it must be well-formed, such as a URL
-// they request, validate it themselves.
+// Route segments match by position: /@handle/shorts is a channel tab, and
+// /playlist and /post carry segments that only look like ids. The id is not
+// checked for shape, because rejecting one would re-key a stored record.
 func videoID(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -185,28 +173,6 @@ func videoID(rawURL string) string {
 	return ""
 }
 
-// channelID reads the id out of a channel URL
-// (https://www.youtube.com/channel/UC...). A handle URL (/@name) carries no
-// id, so that channel is identified by its name alone.
-func channelID(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	id, ok := strings.CutPrefix(u.Path, "/channel/")
-	if !ok {
-		return ""
-	}
-	return strings.Trim(id, "/")
-}
-
-// watch-history.html — the format a default-configured Takeout writes, JSON
-// being the opt-in — is one "outer-cell" div per activity record, each holding
-// a "body-1" content cell with the watched link, the channel link, and a
-// locale-formatted timestamp, plus "caption" cells for the record's metadata
-// (products, ad details). The markup is machine-generated by a single producer
-// and uniform, so it is read with targeted patterns rather than a full HTML
-// parser.
 // htmlRecordStart opens one activity record; everything up to the next one is
 // that record.
 const htmlRecordStart = `<div class="outer-cell`
@@ -219,12 +185,10 @@ var (
 	htmlTag         = regexp.MustCompile(`(?s)<[^>]*>`)
 )
 
-// parseHTML reads watch-history.html. Its timestamps are the account's wall
-// clock with a zone abbreviation ("CEST") rather than an offset, so they are
-// resolved against loc — the machine's own zone in production, the same
-// treatment WhatsApp exports get and the reason the binary embeds tzdata. An
-// abbreviation loc does not know resolves to UTC, which keeps the wall clock
-// and loses only the offset.
+// parseHTML reads watch-history.html, which a default Takeout writes. One
+// program generates the page, so patterns are enough to read it. Its timestamps
+// carry a zone abbreviation, which is resolved against loc; one that loc does
+// not know reads as UTC.
 func parseHTML(r io.Reader, loc *time.Location) (watches []watch, ads, skipped int, err error) {
 	doc, err := io.ReadAll(r)
 	if err != nil {
@@ -272,9 +236,7 @@ func parseHTMLRecord(cell string, loc *time.Location) (watch, bool) {
 		href, text := html.UnescapeString(a[1]), htmlText(a[2])
 		switch {
 		case isChannelURL(href):
-			if w.Channel == "" {
-				w.Channel, w.ChannelID = text, channelID(href)
-			}
+			w.Channel = cmp.Or(w.Channel, text)
 		case w.URL == "":
 			w.URL, w.VideoID, w.Title = href, videoID(href), text
 		}
@@ -288,30 +250,21 @@ func parseHTMLRecord(cell string, loc *time.Location) (watch, bool) {
 	if w.Title == "" {
 		w.Title = strings.TrimSpace(strings.TrimPrefix(lines[0], watchedPrefix))
 	}
-	at, err := parseHTMLTime(lines[len(lines)-1], loc)
-	if w.Title == "" || err != nil {
-		return w, false
+	for _, layout := range htmlTimeLayouts {
+		if at, err := time.ParseInLocation(layout, lines[len(lines)-1], loc); err == nil {
+			w.WatchedAt = at
+			return w, w.Title != ""
+		}
 	}
-	w.WatchedAt = at
-	return w, true
+	return w, false
 }
 
-// htmlTimeLayouts are the formats Takeout writes its activity timestamps in.
-// The English export leads with the month; a localized one may not, in which
-// case the record is skipped rather than guessed at.
+// htmlTimeLayouts are the formats of the English export. A localized one is
+// skipped rather than guessed at.
 var htmlTimeLayouts = []string{
 	"Jan 2, 2006, 3:04:05 PM MST",
 	"Jan 2, 2006, 15:04:05 MST",
 	time.RFC3339,
-}
-
-func parseHTMLTime(s string, loc *time.Location) (time.Time, error) {
-	for _, layout := range htmlTimeLayouts {
-		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("unreadable timestamp %q", s)
 }
 
 // htmlLines reduces one content cell to its non-empty text lines, <br> being
@@ -334,14 +287,8 @@ func htmlText(s string) string {
 	return strings.TrimSpace(nbsp.Replace(html.UnescapeString(htmlTag.ReplaceAllString(s, ""))))
 }
 
-// isChannelURL reports whether href points at a channel rather than at the
-// video that was watched. Takeout has written channel links as /channel/UC...,
-// /user/name, /c/name and /@handle across its generations, and the video link
-// is never any of those.
-//
-// A link that names a video is settled by that and never reaches the prefix
-// check, because /@handle/shorts/<id> shares its prefix with the channel it
-// belongs to and is still the video.
+// isChannelURL reports whether href points at a channel. A link that names a
+// video does not, even where it starts like one: /@handle/shorts/<id>.
 func isChannelURL(href string) bool {
 	if videoID(href) != "" {
 		return false

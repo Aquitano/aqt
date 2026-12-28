@@ -78,12 +78,7 @@ type libraryListCmd struct {
 	Query []string `arg:"" optional:""`
 }
 
-func (c *libraryListCmd) Run(ctx context.Context, kctx *kong.Context, lib *libraryCmd) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *libraryListCmd) Run(ctx context.Context, api *client.Client, kctx *kong.Context, lib *libraryCmd) error {
 	filters := lib.filters(strings.Join(c.Query, " "))
 	switch kctx.Selected().Name {
 	case "activity":
@@ -101,12 +96,7 @@ type librarySnapshotsCmd struct {
 	ID string `arg:"" help:"The collection's ID, collection:<32 hex>."`
 }
 
-func (c *librarySnapshotsCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (c *librarySnapshotsCmd) Run(ctx context.Context, api *client.Client) error {
 	return printLibrary(client.Call(ctx, api, server.ListLibraryCollectionSnapshots, server.SnapshotsInput{ID: c.ID, Projection: "full"}))
 }
 
@@ -114,16 +104,11 @@ type libraryCreateCmd struct {
 	Input string `arg:"" help:"JSON file, or - for stdin."`
 }
 
-func (c *libraryCreateCmd) Run(ctx context.Context) error {
+func (c *libraryCreateCmd) Run(ctx context.Context, api *client.Client) error {
 	var in server.CreateLibraryItemInput
 	if err := readJSON(c.Input, &in.Body); err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return printLibrary(client.Call(ctx, api, server.CreateLibraryItem, in))
 }
 
@@ -131,16 +116,11 @@ type libraryCollectionCreateCmd struct {
 	Input string `arg:"" help:"JSON file, or - for stdin."`
 }
 
-func (c *libraryCollectionCreateCmd) Run(ctx context.Context) error {
+func (c *libraryCollectionCreateCmd) Run(ctx context.Context, api *client.Client) error {
 	var in server.CreateLibraryCollectionInput
 	if err := readJSON(c.Input, &in.Body); err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return printLibrary(client.Call(ctx, api, server.CreateLibraryCollection, in))
 }
 
@@ -149,16 +129,11 @@ type libraryStateCmd struct {
 	Input string `arg:"" help:"JSON file, or - for stdin."`
 }
 
-func (c *libraryStateCmd) Run(ctx context.Context) error {
+func (c *libraryStateCmd) Run(ctx context.Context, api *client.Client) error {
 	in := server.LibraryStateInput{ID: c.ID}
 	if err := readJSON(c.Input, &in.Body); err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return printLibrary(client.Call(ctx, api, server.SetLibraryItemState, in))
 }
 
@@ -167,16 +142,11 @@ type libraryCollectionEditCmd struct {
 	Input string `arg:"" help:"JSON file, or - for stdin."`
 }
 
-func (c *libraryCollectionEditCmd) Run(ctx context.Context) error {
+func (c *libraryCollectionEditCmd) Run(ctx context.Context, api *client.Client) error {
 	in := server.CollectionEditInput{ID: c.ID}
 	if err := readJSON(c.Input, &in.Body); err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return printLibrary(client.Call(ctx, api, server.EditLibraryCollection, in))
 }
 
@@ -184,7 +154,7 @@ type libraryUploadCmd struct {
 	Paths []string `arg:"" name:"file"`
 }
 
-func (c *libraryUploadCmd) Run(ctx context.Context, lib *libraryCmd) error {
+func (c *libraryUploadCmd) Run(ctx context.Context, api *client.Client, lib *libraryCmd) error {
 	for _, path := range c.Paths {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -194,11 +164,6 @@ func (c *libraryUploadCmd) Run(ctx context.Context, lib *libraryCmd) error {
 			return fmt.Errorf("not a regular file: %s", path)
 		}
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	in := server.UploadLibraryFilesInput{Source: lib.Source, Account: lib.Account, ItemID: lib.ItemID}
 	return printLibrary(client.Upload(ctx, api, server.UploadLibraryFiles, in, client.Files(c.Paths)))
 }
@@ -207,7 +172,7 @@ type libraryIndexCmd struct {
 	Dir string `arg:"" name:"directory"`
 }
 
-func (c *libraryIndexCmd) Run(ctx context.Context, lib *libraryCmd) error {
+func (c *libraryIndexCmd) Run(ctx context.Context, api *client.Client, lib *libraryCmd) error {
 	opts := media.PublicationOptions{Source: cmp.Or(lib.Source, "brain"), Account: lib.Account, MaxSensitivity: lib.MaxSensitivity, AllowConfidential: lib.AllowConfidential}
 	publication, err := media.BuildPublication(c.Dir, opts)
 	if err != nil {
@@ -217,11 +182,6 @@ func (c *libraryIndexCmd) Run(ctx context.Context, lib *libraryCmd) error {
 	if err != nil {
 		return err
 	}
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
 	return importReader(ctx, api, "markdown", "publication.json", bytes.NewReader(encoded), nil)
 }
 

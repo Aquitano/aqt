@@ -130,8 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Tap
-
     private func startTap() {
         guard tap == nil else { return }
         let tap = EventTap(
@@ -199,8 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.terminate()
         }
     }
-
-    // MARK: - Onboarding
 
     private func showOnboarding() {
         onboardingWindow = showWindow(

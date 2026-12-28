@@ -6,9 +6,7 @@ package discord
 
 import (
 	"context"
-	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -164,39 +162,19 @@ func readChannel(fsys fs.FS, dir string) ([]message, error) {
 }
 
 func parseCSV(r io.Reader) ([]message, error) {
-	cr := csv.NewReader(r)
-	cr.LazyQuotes = true
-	cr.FieldsPerRecord = -1
-	header, err := cr.Read()
+	columns, rows, err := ingest.ReadTable(ingest.LenientCSV(r))
 	if err != nil {
 		return nil, err
 	}
-	// A UTF-8 BOM sticks to the first header cell and is not whitespace: left
-	// alone it renames the ID column and silently empties every id.
-	header[0] = strings.TrimPrefix(header[0], "\ufeff")
-	col := map[string]int{}
-	for i, h := range header {
-		col[strings.ToLower(strings.TrimSpace(h))] = i
-	}
-	get := func(rec []string, name string) string {
-		i, ok := col[name]
-		if !ok || i >= len(rec) {
-			return ""
-		}
-		return rec[i]
-	}
 	var out []message
-	for {
-		rec, err := cr.Read()
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
+	for row, err := range rows {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, buildMessage(get(rec, "id"), get(rec, "timestamp"),
-			get(rec, "contents"), get(rec, "attachments")))
+		out = append(out, buildMessage(columns.Get(row, "id"), columns.Get(row, "timestamp"),
+			columns.Get(row, "contents"), columns.Get(row, "attachments")))
 	}
+	return out, nil
 }
 
 func parseJSON(raw []byte) ([]message, error) {
@@ -224,22 +202,5 @@ func buildMessage(id, timestamp, contents, attachments string) message {
 		}
 		body += "[attachment] " + a
 	}
-	return message{ID: id, SentAt: parseTime(timestamp), Body: body}
-}
-
-var timeLayouts = []string{
-	"2006-01-02 15:04:05.999999999-07:00",
-	"2006-01-02 15:04:05",
-	time.RFC3339Nano,
-	time.RFC3339,
-}
-
-func parseTime(s string) time.Time {
-	s = strings.TrimSpace(s)
-	for _, layout := range timeLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
+	return message{ID: id, SentAt: ingest.ParseTime(timestamp, time.RFC3339, "2006-01-02 15:04:05-07:00", "2006-01-02 15:04:05"), Body: body}
 }

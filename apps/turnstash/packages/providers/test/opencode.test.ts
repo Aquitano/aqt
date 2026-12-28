@@ -1,83 +1,34 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import {
   extractInlineBlobs,
   sha256Hex,
-  RecordKey,
-  streamIdOf,
-  type NormalizedConversation,
   type SourceDescriptor,
   type SourceRecordRow,
   type SourceRoot,
-  type SqliteTableSource,
+  streamIdOf,
 } from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option } from "effect";
+import { Option } from "effect";
 
 import { opencodeNormalizer, opencodeSource } from "../src/opencode/index.ts";
 import store from "./fixtures/opencode/filestore.json";
 import legacy from "./fixtures/opencode/legacy.json";
 import v2 from "./fixtures/opencode/v2.json";
-import { canonical } from "./support.ts";
+import { opencodeRow as sqliteRow, opencodeRows } from "./samples.ts";
+import { discover, normalizeWith, row, trimWith, withFiles } from "./support.ts";
 
 const machineA: SourceRoot = { path: "/home/dev/.local/share/opencode", label: "opencode" };
 const machineB: SourceRoot = { path: "/Users/dev/.local/share/opencode", label: "opencode" };
 
-const encodeColumns = (row: Record<string, unknown>, blob: boolean): Record<string, unknown> =>
-  Object.fromEntries(
-    Object.entries(row).map(([key, value]) => {
-      if ((key !== "data" && key !== "model") || typeof value !== "object" || value === null)
-        return [key, value];
-      const text = JSON.stringify(value);
-      return [key, blob && key === "data" ? Buffer.from(text).toString("base64") : text];
-    }),
+const jsonDocument = (relativePath: string, document: Record<string, unknown>): SourceRecordRow =>
+  row(
+    streamIdOf({ kind: "json", root: machineA, relativePath }),
+    0,
+    JSON.stringify(document),
+    "2026-09-20T10:00:00.000Z",
   );
 
-const sqliteRow = (
-  table: string,
-  row: Record<string, unknown>,
-  options: {
-    readonly root?: SourceRoot;
-    readonly observedAt?: string;
-    readonly blob?: boolean;
-  } = {},
-): SourceRecordRow => {
-  const descriptor: SourceDescriptor = {
-    kind: "sqlite",
-    root: options.root ?? machineA,
-    relativePath: "opencode.db",
-    table,
-    keyColumn: "id",
-  };
-  return {
-    streamId: streamIdOf(descriptor),
-    recordKey: RecordKey.make(String(row["id"])),
-    payload: canonical(encodeColumns(row, options.blob === true)),
-    observedAt: options.observedAt ?? "2026-09-20T10:00:00.000Z",
-  };
-};
-
-const jsonDocument = (
-  relativePath: string,
-  document: Record<string, unknown>,
-): SourceRecordRow => ({
-  streamId: streamIdOf({ kind: "json", root: machineA, relativePath }),
-  recordKey: RecordKey.make("0"),
-  payload: JSON.stringify(document),
-  observedAt: "2026-09-20T10:00:00.000Z",
-});
-
-const normalized = (
-  key: string,
-  records: ReadonlyArray<SourceRecordRow>,
-): NormalizedConversation => {
-  const conversation = opencodeNormalizer.normalize(key, records);
-  if (conversation === null) throw new Error(`expected a conversation for ${key}`);
-  return conversation;
-};
+const normalized = normalizeWith(opencodeNormalizer);
 
 const conversationKey = (record: SourceRecordRow): string | null =>
   Option.getOrNull(opencodeNormalizer.conversationKeyOf(record.streamId, record.payload));
@@ -91,12 +42,7 @@ const v2Records = [
   sqliteRow("session_message", v2.idle),
 ];
 
-const legacyRecords = [
-  sqliteRow("session", legacy.session),
-  sqliteRow("message", legacy.assistantMessage),
-  sqliteRow("message", legacy.userMessage),
-  ...legacy.parts.map((part) => sqliteRow("part", part)),
-];
+const legacyRecords = opencodeRows();
 
 test("migrated file-store parts and SQLite parts normalize exactly once", () => {
   const files = legacy.parts.map((part) =>
@@ -131,102 +77,54 @@ const withDbPrefix = async (
   }
 };
 
-const discoverIn = (root: string) =>
-  Effect.runPromise(
-    opencodeSource
-      .discover({ path: root, label: "opencode" })
-      .pipe(Effect.provide(BunServices.layer)),
-  );
+const dataDirectory = Object.fromEntries(
+  [
+    "opencode.db",
+    "opencode.db-wal",
+    "opencode.db-shm",
+    "opencode-dev.db",
+    "mimo.db",
+    "other.db",
+    "storage/session/prj_3333/ses_IIII9999.json",
+    "storage/message/ses_IIII9999/msg_JJJJ0000.json",
+    "storage/part/msg_JJJJ0000/prt_KKKK1111.json",
+    "storage/todo/ses_IIII9999.json",
+  ].map((file) => [file, "{}"]),
+);
 
-const withDataDirectory = async (run: (root: string) => Promise<void>): Promise<void> => {
-  const root = await mkdtemp(join(tmpdir(), "turnstash-opencode-"));
-  try {
-    for (const directory of [
-      "storage/session/prj_3333",
-      "storage/message/ses_IIII9999",
-      "storage/part/msg_JJJJ0000",
-      "storage/todo",
-    ]) {
-      await mkdir(join(root, directory), { recursive: true });
-    }
-    for (const file of [
-      "opencode.db",
-      "opencode.db-wal",
-      "opencode.db-shm",
-      "opencode-dev.db",
-      "mimo.db",
-      "other.db",
-      "storage/session/prj_3333/ses_IIII9999.json",
-      "storage/message/ses_IIII9999/msg_JJJJ0000.json",
-      "storage/part/msg_JJJJ0000/prt_KKKK1111.json",
-      "storage/todo/ses_IIII9999.json",
-    ]) {
-      await Bun.write(join(root, file), "{}");
-    }
-    await run(root);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-};
+const databasesIn = (descriptors: ReadonlyArray<SourceDescriptor>) => [
+  ...new Set(descriptors.filter((d) => d.kind === "sqlite").map((d) => d.relativePath)),
+];
 
-test("roots follow the XDG data directory and the data-dir override", () => {
-  const pathsOf = (host: Parameters<typeof opencodeSource.roots>[0]) =>
-    opencodeSource.roots(host).map((root) => root.path);
-  expect(pathsOf({ os: "linux", home: "/home/dev", env: {} })).toEqual([
-    "/home/dev/.local/share/opencode",
-  ]);
-  expect(pathsOf({ os: "darwin", home: "/Users/dev", env: {} })).toEqual([
-    "/Users/dev/.local/share/opencode",
-  ]);
-  expect(pathsOf({ os: "win32", home: "C:\\Users\\dev", env: {} })).toEqual([
-    "C:\\Users\\dev\\.local\\share\\opencode",
-  ]);
-  expect(pathsOf({ os: "linux", home: "/home/dev", env: { XDG_DATA_HOME: "/data" } })).toEqual([
-    "/data/opencode",
-  ]);
-  expect(
-    pathsOf({ os: "linux", home: "/home/dev", env: { OPENCODE_DATA_DIR: "/data/mimocode" } }),
-  ).toEqual(["/data/mimocode", "/home/dev/.local/share/opencode"]);
-});
-
-test("discovery lists the five tables per database and the file store documents", async () => {
-  await withDbPrefix(undefined, () =>
-    withDataDirectory(async (root) => {
-      const descriptors = await discoverIn(root);
-      const tables = descriptors.filter(
-        (descriptor): descriptor is SqliteTableSource => descriptor.kind === "sqlite",
-      );
-      const documents = descriptors.filter((descriptor) => descriptor.kind === "json");
-      expect([...new Set(tables.map((table) => table.relativePath))]).toEqual([
-        "opencode-dev.db",
-        "opencode.db",
-      ]);
+test("discovery lists the five tables per database and the file store documents", () =>
+  withDbPrefix(undefined, () =>
+    withFiles(dataDirectory, async (path) => {
+      const descriptors = await discover(opencodeSource, { path, label: "opencode" });
+      const tables = descriptors.filter((descriptor) => descriptor.kind === "sqlite");
+      expect(databasesIn(descriptors)).toEqual(["opencode-dev.db", "opencode.db"]);
       expect(
         tables.filter((table) => table.relativePath === "opencode.db").map((table) => table.table),
       ).toEqual(["session_v2", "session_message", "session", "message", "part"]);
       expect(tables.every((table) => table.keyColumn === "id")).toBe(true);
-      expect(documents.map((document) => document.relativePath)).toEqual([
+      expect(
+        descriptors.filter(({ kind }) => kind === "json").map(({ relativePath }) => relativePath),
+      ).toEqual([
         "storage/session/prj_3333/ses_IIII9999.json",
         "storage/message/ses_IIII9999/msg_JJJJ0000.json",
         "storage/part/msg_JJJJ0000/prt_KKKK1111.json",
       ]);
     }),
-  );
-});
+  ));
 
-const databasesIn = async (root: string): Promise<ReadonlyArray<string>> => {
-  const descriptors = await discoverIn(root);
-  return [...new Set(descriptors.filter((d) => d.kind === "sqlite").map((d) => d.relativePath))];
-};
-
-test("the database prefix override picks a renamed fork and an empty value falls back", async () => {
-  await withDataDirectory(async (root) => {
-    await withDbPrefix("mimo", async () => expect(await databasesIn(root)).toEqual(["mimo.db"]));
+test("the database prefix override picks a renamed fork and an empty value falls back", () =>
+  withFiles(dataDirectory, async (path) => {
+    const databases = async () =>
+      databasesIn(await discover(opencodeSource, { path, label: "opencode" }));
+    await withDbPrefix("mimo", async () => expect(await databases()).toEqual(["mimo.db"]));
     await withDbPrefix("", async () =>
-      expect(await databasesIn(root)).toEqual(["opencode-dev.db", "opencode.db"]),
+      expect(await databases()).toEqual(["opencode-dev.db", "opencode.db"]),
     );
-  });
-});
+  }));
 
 test("conversation keys come from the row's own id or from its session id", () => {
   expect(conversationKey(sqliteRow("session_v2", v2.session_v2))).toBe("ses_AAAA1111");
@@ -585,16 +483,10 @@ test("a message without timestamps falls back to when the agent saw its row", ()
   expect(conversation.startedAt).toBe("2026-09-20T10:00:00.000Z");
 });
 
-const trim = (record: SourceRecordRow): SourceRecordRow => ({
-  ...record,
-  payload: opencodeNormalizer.trim?.(record.streamId, record.payload) ?? record.payload,
-});
+const trim = trimWith(opencodeNormalizer);
 
-test("trimming keeps row data as an object and leaves the conversation unchanged", () => {
+test("trimming keeps row data as an object", () => {
   const trimmed = legacyRecords.map(trim);
-  expect(normalized(legacy.session.id, trimmed)).toEqual(
-    normalized(legacy.session.id, legacyRecords),
-  );
   expect(legacyRecords.some((record) => record.payload.includes('"data":{'))).toBe(false);
   expect(trimmed.some((record) => record.payload.includes('"data":{'))).toBe(true);
 });

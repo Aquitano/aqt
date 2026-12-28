@@ -2,7 +2,8 @@ package library
 
 import (
 	"errors"
-	"fmt"
+	"iter"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,8 +14,7 @@ import (
 )
 
 var ErrConflict = errors.New("library revision conflict")
-var ErrReadOnly = errors.New("imported collections cannot be edited; create a personal collection")
-var ErrInvalid = errors.New("invalid library input")
+var ErrReadOnly = fail.Invalidf("imported collections cannot be edited; create a personal collection")
 
 type Identity struct {
 	Source     string `json:"source"`
@@ -117,11 +117,11 @@ type ItemSummaryRequest struct {
 
 func (r ItemSummaryRequest) Validate() error {
 	if len(r.IDs) > 50 {
-		return fmt.Errorf("at most 50 item IDs are allowed")
+		return fail.Invalidf("at most 50 item IDs are allowed")
 	}
 	for _, id := range r.IDs {
 		if id == "" || len(id) > 4096 || strings.ContainsRune(id, 0) {
-			return fmt.Errorf("invalid item ID")
+			return fail.Invalidf("invalid item ID")
 		}
 	}
 	return nil
@@ -226,15 +226,6 @@ type ListOptions struct {
 	Until   string
 }
 
-type SearchResult struct {
-	Items       []Item              `json:"items"`
-	Activity    []Activity          `json:"activity"`
-	Collections []CollectionSummary `json:"collections"`
-	Files       []File              `json:"files"`
-	Pages       []Page              `json:"pages"`
-	Coverage    []string            `json:"coverage"`
-}
-
 // StableID derives a record's id from its identity. For the record kinds the id
 // is also the record's ref, such as item:<32 hex>.
 func StableID(kind string, identity Identity) string {
@@ -245,27 +236,27 @@ func (d Date) Validate() error {
 	switch d.Precision {
 	case "", "unknown":
 		if d.Value != "" {
-			return fmt.Errorf("unknown date must have an empty value")
+			return fail.Invalidf("unknown date must have an empty value")
 		}
 	case "day":
 		if _, err := time.Parse("2006-01-02", d.Value); err != nil {
-			return fmt.Errorf("invalid day: %w", err)
+			return fail.Invalidf("invalid day: %v", err)
 		}
 	case "instant":
 		if _, err := time.Parse(time.RFC3339Nano, d.Value); err != nil {
-			return fmt.Errorf("invalid instant: %w", err)
+			return fail.Invalidf("invalid instant: %v", err)
 		}
 	default:
-		return fmt.Errorf("date precision must be unknown, day or instant")
+		return fail.Invalidf("date precision must be unknown, day or instant")
 	}
 	return nil
 }
 
 func (o ListOptions) Validate() error {
-	if !in(o.Match, "", "best", "all", "any") {
+	if !slices.Contains([]string{"", "best", "all", "any"}, o.Match) {
 		return fail.Invalidf("match must be best, all or any")
 	}
-	if !in(o.Kind, "", "message", "item", "activity", "collection", "file", "page", "video", "movie", "series", "episode", "track", "album", "podcast", "book", "article", "other", "watch", "listen", "read", "play", "view", "purchase", "playlist", "library", "watchlist", "list") {
+	if !slices.Contains([]string{"", "message", "item", "activity", "collection", "file", "page", "video", "movie", "series", "episode", "track", "album", "podcast", "book", "article", "other", "watch", "listen", "read", "play", "view", "purchase", "playlist", "library", "watchlist", "list"}, o.Kind) {
 		return fail.Invalidf("unsupported kind %q", o.Kind)
 	}
 	if err := page.Check(page.Limit(o.Limit), o.Offset); err != nil {
@@ -288,33 +279,24 @@ func (o ListOptions) Validate() error {
 
 func validIdentity(v Identity) error {
 	if strings.TrimSpace(v.Source) == "" || strings.TrimSpace(v.ExternalID) == "" {
-		return fmt.Errorf("source and external_id are required")
+		return fail.Invalidf("source and external_id are required")
 	}
 	for _, s := range []string{v.Source, v.Account, v.ExternalID} {
 		if len(s) > 4096 || strings.ContainsRune(s, 0) {
-			return fmt.Errorf("invalid identity")
+			return fail.Invalidf("invalid identity")
 		}
 	}
 	return nil
 }
 
-func in(v string, choices ...string) bool {
-	for _, choice := range choices {
-		if v == choice {
-			return true
-		}
-	}
-	return false
-}
-
 func validateEntries(entries []Entry) error {
 	positions := map[int]bool{}
 	if len(entries) > 100000 {
-		return fmt.Errorf("too many collection entries")
+		return fail.Invalidf("too many collection entries")
 	}
 	for _, entry := range entries {
 		if entry.ItemID == "" || entry.Position < 0 || positions[entry.Position] {
-			return fmt.Errorf("collection entries require item_id and unique nonnegative positions")
+			return fail.Invalidf("collection entries require item_id and unique nonnegative positions")
 		}
 		positions[entry.Position] = true
 		if err := entry.Added.Validate(); err != nil {
@@ -325,103 +307,89 @@ func validateEntries(entries []Entry) error {
 }
 
 func (e StateEdit) Validate() error {
-	if e.ExpectedRevision < 0 || !in(e.Status, "", "planned", "in_progress", "completed", "dropped", "seen", "paused") {
-		return fmt.Errorf("invalid state revision or status")
+	if e.ExpectedRevision < 0 || !slices.Contains([]string{"", "planned", "in_progress", "completed", "dropped", "seen", "paused"}, e.Status) {
+		return fail.Invalidf("invalid state revision or status")
 	}
-	if e.Progress < 0 || !in(e.ProgressUnit, "", "episodes", "pages", "seconds", "percent") || (e.Progress > 0 && e.ProgressUnit == "") || (e.ProgressUnit == "percent" && e.Progress > 100) {
-		return fmt.Errorf("invalid progress or progress_unit")
+	if e.Progress < 0 || !slices.Contains([]string{"", "episodes", "pages", "seconds", "percent"}, e.ProgressUnit) || (e.Progress > 0 && e.ProgressUnit == "") || (e.ProgressUnit == "percent" && e.Progress > 100) {
+		return fail.Invalidf("invalid progress or progress_unit")
 	}
 	if e.Rating != nil && (*e.Rating < 1 || *e.Rating > 5) {
-		return fmt.Errorf("rating must be 1-5")
+		return fail.Invalidf("rating must be 1-5")
 	}
 	if len(e.Notes) > 1<<20 || len(e.Tags) > 1000 {
-		return fmt.Errorf("state exceeds size bounds")
+		return fail.Invalidf("state exceeds size bounds")
 	}
 	return nil
 }
 
 func (e CollectionEdit) Validate() error {
 	if e.ExpectedRevision < 0 || strings.TrimSpace(e.Title) == "" {
-		return fmt.Errorf("title and nonnegative expected_revision required")
+		return fail.Invalidf("title and nonnegative expected_revision required")
 	}
 	return validateEntries(e.Entries)
 }
 
 func (b ImportBatch) Validate() error {
 	if b.Version != 1 {
-		return fmt.Errorf("library bundle version must be 1")
+		return fail.Invalidf("library bundle version must be 1")
 	}
 	if len(b.Items)+len(b.Activity)+len(b.Collections)+len(b.Files)+len(b.Pages) > 100000 {
-		return fmt.Errorf("library batch exceeds 100000 records")
+		return fail.Invalidf("library batch exceeds 100000 records")
+	}
+	for p := range b.Provenances() {
+		if p.RawInput < 0 || len(p.Locator) > 4096 || strings.ContainsRune(p.Locator, 0) {
+			return fail.Invalidf("provenance needs a raw input id and a locator under 4096 bytes")
+		}
 	}
 	for _, v := range b.Items {
-		if err := v.Provenance.Validate(); err != nil {
-			return err
-		}
-		for _, evidence := range v.Evidence {
-			if err := evidence.Validate(); err != nil {
-				return err
-			}
-		}
 		if v.State.Revision != 0 || v.State.Status != "" || v.State.Favorite || v.State.Rating != nil || v.State.Notes != "" || len(v.State.Tags) > 0 || v.State.Progress != 0 || v.State.ProgressUnit != "" {
-			return fmt.Errorf("personal state must be changed through an explicit revision-checked state edit")
+			return fail.Invalidf("personal state must be changed through an explicit revision-checked state edit")
 		}
 		if err := validIdentity(v.Identity); err != nil {
 			return err
 		}
-		if !in(v.Kind, "video", "movie", "series", "episode", "track", "album", "podcast", "book", "article", "other") || strings.TrimSpace(v.Title) == "" {
-			return fmt.Errorf("item requires supported kind and title")
+		if !slices.Contains([]string{"video", "movie", "series", "episode", "track", "album", "podcast", "book", "article", "other"}, v.Kind) || strings.TrimSpace(v.Title) == "" {
+			return fail.Invalidf("item requires supported kind and title")
 		}
 		if (v.Provider == "") != (v.ProviderID == "") {
-			return fmt.Errorf("provider and provider_id must be supplied together")
+			return fail.Invalidf("provider and provider_id must be supplied together")
 		}
 		if v.Year != nil && (*v.Year < 1 || *v.Year > 9999) {
-			return fmt.Errorf("year must be 1-9999")
+			return fail.Invalidf("year must be 1-9999")
 		}
 		for _, n := range []*int{v.Season, v.Episode, v.DurationSeconds} {
 			if n != nil && *n < 0 {
-				return fmt.Errorf("item numbers cannot be negative")
+				return fail.Invalidf("item numbers cannot be negative")
 			}
 		}
 	}
 	for _, v := range b.Activity {
-		if err := v.Provenance.Validate(); err != nil {
-			return err
-		}
-		for _, evidence := range v.Evidence {
-			if err := evidence.Validate(); err != nil {
-				return err
-			}
-		}
 		if err := validIdentity(v.Identity); err != nil {
 			return err
 		}
-		if v.ItemID == "" || !in(v.Kind, "watch", "listen", "read", "play", "view", "purchase", "other") {
-			return fmt.Errorf("activity requires item_id and supported kind")
+		if v.ItemID == "" || !slices.Contains([]string{"watch", "listen", "read", "play", "view", "purchase", "other"}, v.Kind) {
+			return fail.Invalidf("activity requires item_id and supported kind")
 		}
 		if err := v.Occurred.Validate(); err != nil {
 			return err
 		}
 		if v.DurationSeconds != nil && *v.DurationSeconds < 0 {
-			return fmt.Errorf("duration cannot be negative")
+			return fail.Invalidf("duration cannot be negative")
 		}
 	}
 	for _, v := range b.Collections {
 		if err := validIdentity(v.Identity); err != nil {
 			return err
 		}
-		if strings.TrimSpace(v.Title) == "" || !in(v.Kind, "playlist", "library", "watchlist", "list") {
-			return fmt.Errorf("collection requires title and supported kind")
+		if strings.TrimSpace(v.Title) == "" || !slices.Contains([]string{"playlist", "library", "watchlist", "list"}, v.Kind) {
+			return fail.Invalidf("collection requires title and supported kind")
 		}
 		if v.Personal {
-			return fmt.Errorf("import cannot write personal collections")
+			return fail.Invalidf("import cannot write personal collections")
 		}
 		if v.Snapshot != nil {
-			if err := v.Snapshot.Provenance.Validate(); err != nil {
-				return err
-			}
-			if v.Snapshot.ExternalID == "" || !in(v.Snapshot.Completeness, "complete", "partial", "unknown") {
-				return fmt.Errorf("snapshot requires external_id and completeness")
+			if v.Snapshot.ExternalID == "" || !slices.Contains([]string{"complete", "partial", "unknown"}, v.Snapshot.Completeness) {
+				return fail.Invalidf("snapshot requires external_id and completeness")
 			}
 			if err := v.Snapshot.Captured.Validate(); err != nil {
 				return err
@@ -432,33 +400,60 @@ func (b ImportBatch) Validate() error {
 		}
 	}
 	for _, v := range b.Files {
-		if err := v.Provenance.Validate(); err != nil {
-			return err
-		}
 		if err := validIdentity(v.Identity); err != nil {
 			return err
 		}
 		if v.BLAKE3.IsZero() || v.SizeBytes < 0 || v.Filename == "" {
-			return fmt.Errorf("file requires BLAKE3, filename and nonnegative size")
+			return fail.Invalidf("file requires BLAKE3, filename and nonnegative size")
 		}
 	}
 	for _, v := range b.Pages {
-		if err := v.Provenance.Validate(); err != nil {
-			return err
-		}
 		if err := validIdentity(v.Identity); err != nil {
 			return err
 		}
 		if v.Path == "" || v.Title == "" || len(v.Body) > 8<<20 {
-			return fmt.Errorf("page requires path, title and body under 8 MiB")
+			return fail.Invalidf("page requires path, title and body under 8 MiB")
 		}
 	}
 	return nil
 }
 
-func (p Provenance) Validate() error {
-	if p.RawInput < 0 || len(p.Locator) > 4096 || strings.ContainsRune(p.Locator, 0) {
-		return fmt.Errorf("provenance needs a raw input id and a locator under 4096 bytes")
+// Provenances yields every provenance in the batch, for the caller to check or
+// fill in.
+func (b ImportBatch) Provenances() iter.Seq[*Provenance] {
+	return func(yield func(*Provenance) bool) {
+		record := func(p *Provenance, evidence []Provenance) bool {
+			for i := range evidence {
+				if !yield(&evidence[i]) {
+					return false
+				}
+			}
+			return yield(p)
+		}
+		for i := range b.Items {
+			if !record(&b.Items[i].Provenance, b.Items[i].Evidence) {
+				return
+			}
+		}
+		for i := range b.Activity {
+			if !record(&b.Activity[i].Provenance, b.Activity[i].Evidence) {
+				return
+			}
+		}
+		for i := range b.Collections {
+			if s := b.Collections[i].Snapshot; s != nil && !yield(&s.Provenance) {
+				return
+			}
+		}
+		for i := range b.Files {
+			if !yield(&b.Files[i].Provenance) {
+				return
+			}
+		}
+		for i := range b.Pages {
+			if !yield(&b.Pages[i].Provenance) {
+				return
+			}
+		}
 	}
-	return nil
 }

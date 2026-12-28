@@ -2,18 +2,16 @@
 import {
   BASE,
   check,
-  clickUntil,
-  createAlbum,
-  desktop,
   dragFromTo,
-  launch,
-  makeJpeg,
+  enterEdit,
+  openAlbum,
   pageGeom,
   probe,
   shot,
   signIn,
   summary,
   turnedIndex,
+  uploadPhotos,
 } from "./lib";
 
 /** The page records its own long tasks while the drag runs. */
@@ -23,32 +21,12 @@ declare global {
   }
 }
 
-const browser = await launch();
-const ctx = await desktop(browser);
-const page = await ctx.newPage();
-const p = probe(page);
+const { browser, ctx, page, p, id } = await openAlbum("qa_perf", "Perf");
+const left = await enterEdit(page);
 
-await signIn(page, "qa_perf");
-const id = await createAlbum(page, `Perf ${Date.now().toString(36)}`);
-const left = page.locator('[data-editable-page="left"]');
-await clickUntil(page.getByRole("button", { name: /^edit$/i }), left);
-
-// --- 12 photos on one spread ---
-await page.getByRole("button", { name: /add photo/i }).click();
-const input = page.getByTestId("photo-input");
-await input.waitFor({ state: "attached" });
-const files = await Promise.all(
-  Array.from({ length: 12 }, async (_, i) => ({
-    name: `p${i}.jpg`,
-    mimeType: "image/jpeg",
-    buffer: await makeJpeg(page, 2000, 1500, i * 30),
-  })),
-);
-await input.setInputFiles(files);
-await page.waitForFunction(
-  () => document.querySelectorAll('[data-testid="library-photo"]').length >= 12,
-  undefined,
-  { timeout: 180_000 },
+await uploadPhotos(
+  page,
+  ...Array.from({ length: 12 }, (_, i): [number, number, number] => [2000, 1500, i * 30]),
 );
 for (let i = 0; i < 12; i++) {
   await page.getByTestId("library-photo").nth(i).click();
@@ -61,7 +39,6 @@ check(placed === 12, "twelve photos placed on one spread", `${placed}`);
 await page.waitForTimeout(3000);
 await shot(page, "50-twelve");
 
-// --- drag smoothness: long-task time while dragging one of them ---
 const el = left.locator("[data-element]").first();
 const eb = (await el.boundingBox())!;
 const cdp = await ctx.newCDPSession(page);
@@ -99,7 +76,6 @@ check(
   `${longTasks.length} long tasks, ${blocked.toFixed(0)}ms blocked over a ${dragMs}ms drag; script +${((m1.script - m0.script) * 1000).toFixed(0)}ms layout +${((m1.layout - m0.layout) * 1000).toFixed(0)}ms`,
 );
 
-// --- cold-ish load time ---
 await page.waitForTimeout(3000);
 const fresh = await ctx.newPage();
 const t1 = Date.now();
@@ -110,7 +86,6 @@ check(loadMs < 2000, "the album loads in under 2s locally", `${loadMs}ms`);
 await shot(fresh, "51-loaded");
 await fresh.close();
 
-// --- share link for the phone tests ---
 await page
   .getByRole("button", { name: /^done$/i })
   .first()
@@ -121,7 +96,6 @@ await page.getByRole("switch").click();
 await page.getByTestId("share-url").waitFor({ timeout: 15_000 });
 const url = await page.getByTestId("share-url").inputValue();
 
-// --- phone: share view ---
 const phone = await browser.newContext({
   viewport: { width: 390, height: 844 },
   isMobile: true,
@@ -157,7 +131,6 @@ check(
 );
 await shot(small, "53-phone-turned");
 
-// --- phone: own album hides editing ---
 await signIn(small, "qa_perf");
 await small.goto(`${BASE}/albums/${id}`);
 await small.waitForTimeout(1500);

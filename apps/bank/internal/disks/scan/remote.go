@@ -19,21 +19,19 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/disks/metadata"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/session"
 	"github.com/aquitano/aqt/apps/bank/internal/disks/unpack"
+	"github.com/aquitano/aqt/apps/bank/internal/httpapi"
 	"github.com/aquitano/aqt/apps/bank/internal/server"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
 )
 
 // A remote scan sends its writes in batches of about batchBytes or batchOps
-// operations, and at least every batchEvery while it has any. It fetches work
-// in pages of up to workPage items and serves the driver's smaller pages
-// from them.
+// operations, and at least every batchEvery while it has any.
 const (
 	batchBytes   = 4 << 20
 	batchOps     = 5000
 	batchEvery   = 5 * time.Second
 	listingPart  = 10000
 	archiveChunk = 5000
-	workPage     = 2000
 	// requestTimeout bounds one request, so a connection that stalls is
 	// retried instead of holding the scan forever.
 	requestTimeout = 5 * time.Minute
@@ -85,7 +83,7 @@ func (r remote) ResolveVolume(ctx context.Context, mounted disk.Volume, forceID 
 	return client.Call(ctx, r.c, server.ResolveDiskVolume, server.VolumeInput{Body: session.VolumeRequest{Mounted: session.MountedVolume(mounted), VolumeID: forceID, NewVolume: forceNew}})
 }
 
-func (r remote) StartScan(ctx context.Context, v store.Volume, root string) (Session, error) {
+func (r remote) StartScan(ctx context.Context, v store.Volume, root string) (*remoteScan, error) {
 	// Postgres refuses such a root, so a scan in process stops here too.
 	if !utf8.ValidString(root) {
 		return nil, fmt.Errorf("%q is not valid Unicode, so the catalogue cannot record it as a scan root", root)
@@ -94,20 +92,19 @@ func (r remote) StartScan(ctx context.Context, v store.Volume, root string) (Ses
 	if err != nil {
 		return nil, err
 	}
-	s := &remoteScan{c: r.c, id: started.ScanID, stableIDs: v.StableIDs, lastFlush: time.Now(),
+	alive, stop := context.WithCancel(context.WithoutCancel(ctx))
+	s := &remoteScan{c: r.c, id: started.ScanID, lastFlush: time.Now(),
 		idle: time.Duration(started.IdleSeconds) * time.Second, waiting: r.waiting, clock: r.clock,
-		reusable: map[int64]bool{}, linked: map[int64][]linkStamp{}, listed: map[int64]bool{},
-		stop: make(chan struct{}), stopped: make(chan struct{})}
+		reusable: map[int64]bool{}, linked: map[linkStamp]bool{}, listed: map[int64]bool{}, stop: stop}
 	s.answered()
-	go s.keepAlive(max(time.Duration(started.KeepAliveSeconds)*time.Second, time.Second))
+	go s.keepAlive(alive, max(time.Duration(started.KeepAliveSeconds)*time.Second, time.Second))
 	return s, nil
 }
 
 type remoteScan struct {
-	c         *client.Client
-	id        int64
-	stableIDs bool
-	holds     func(string, int64) bool
+	c     *client.Client
+	id    int64
+	holds func(string, int64) bool
 
 	// idle is how long the server keeps the session open without a request;
 	// lastAnswer is when one last got an answer, in the clock's nanoseconds.
@@ -129,22 +126,18 @@ type remoteScan struct {
 	lastFlush time.Time
 	folders   int64
 
-	hashes   pages[store.Pending]
-	archives pages[store.PendingArchive]
-	texts    pages[store.PendingText]
-	metadata pages[store.ContentFile]
-
 	// reusable are pending files whose page said a link holds their digest.
-	// linked are the stamps of links this scan gave a digest, by file id.
+	// linked are the stamps of links this scan gave a digest.
 	reusable map[int64]bool
-	linked   map[int64][]linkStamp
+	linked   map[linkStamp]bool
 	// listed are the contents this scan sent a finished listing for.
 	listed map[int64]bool
 
-	stop, stopped chan struct{}
+	// stop ends the keepalives.
+	stop context.CancelFunc
 }
 
-type linkStamp struct{ size, modified, changed int64 }
+type linkStamp struct{ fileID, size, modified, changed int64 }
 
 func (s *remoteScan) ID() int64 { return s.id }
 
@@ -157,17 +150,16 @@ func (s *remoteScan) Counts() store.ScanCounts {
 
 func (s *remoteScan) answered() { s.lastAnswer.Store(s.clock.Now().UnixNano()) }
 
-func (s *remoteScan) keepAlive(every time.Duration) {
-	defer close(s.stopped)
+func (s *remoteScan) keepAlive(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		select {
-		case <-s.stop:
+		case <-ctx.Done():
 			return
 		case <-tick.C:
-			ctx, cancel := context.WithTimeout(context.Background(), every)
-			if _, err := client.Call(ctx, s.c, server.KeepDiskScanAlive, server.ScanIDInput{ID: s.id}); err == nil {
+			attempt, cancel := context.WithTimeout(ctx, every)
+			if _, err := client.Call(attempt, s.c, server.KeepDiskScanAlive, server.ScanIDInput{ID: s.id}); err == nil {
 				s.answered()
 			}
 			cancel()
@@ -175,21 +167,20 @@ func (s *remoteScan) keepAlive(every time.Duration) {
 	}
 }
 
-// add appends an operation of about size bytes to the batch being built.
-func (s *remoteScan) add(op session.Op, size int) {
-	s.ops = append(s.ops, op)
-	s.size += size
-}
-
-// queue is add, sending the batch first when the operation would take it
-// past batchBytes.
-func (s *remoteScan) queue(ctx context.Context, op session.Op, size int) error {
-	if len(s.ops) > 0 && s.size+size > batchBytes {
+// queue appends an operation to the batch being built, which is sent first
+// when the operation would take it past batchBytes.
+func (s *remoteScan) queue(ctx context.Context, op session.Op) error {
+	encoded, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	if len(s.ops) > 0 && s.size+len(encoded) > batchBytes {
 		if err := s.flush(ctx); err != nil {
 			return err
 		}
 	}
-	s.add(op, size)
+	s.ops = append(s.ops, op)
+	s.size += len(encoded)
 	return nil
 }
 
@@ -276,6 +267,7 @@ func retry[T any](ctx context.Context, s *remoteScan, call func(context.Context)
 	}
 }
 
+// Finish ends the scan and says how many files below its root still wait for a hash.
 func (s *remoteScan) Finish(ctx context.Context, status string, phases store.PhaseTimes, failure error) (int64, error) {
 	stopped := ctx.Err() != nil
 	ctx = context.WithoutCancel(ctx)
@@ -284,8 +276,7 @@ func (s *remoteScan) Finish(ctx context.Context, status string, phases store.Pha
 		ctx, cancel = context.WithTimeout(ctx, finishAfterCancel)
 		defer cancel()
 	}
-	close(s.stop)
-	<-s.stopped
+	s.stop()
 	finish := &session.FinishRequest{Status: status, Phases: phases}
 	if failure != nil {
 		finish.Error = store.CleanText(failure.Error())
@@ -304,13 +295,14 @@ func (s *remoteScan) Finish(ctx context.Context, status string, phases store.Pha
 }
 
 func (s *remoteScan) Skip(entryPath, reason, rule, detail string) {
-	s.add(session.Op{Skip: &session.ScanSkip{Path: store.CleanText(entryPath), Reason: reason, Rule: rule,
-		Detail: store.CleanText(detail)}}, len(entryPath)+len(detail)+64)
+	s.ops = append(s.ops, session.Op{Skip: &session.ScanSkip{Path: store.CleanText(entryPath), Reason: reason, Rule: rule,
+		Detail: store.CleanText(detail)}})
+	s.size += len(entryPath) + len(detail) + 64
 	s.skipped++
 }
 
 func (s *remoteScan) SetStatus(ctx context.Context, status string) error {
-	return s.queue(ctx, session.Op{Status: status}, 32)
+	return s.queue(ctx, session.Op{Status: status})
 }
 
 // ApplyListing queues the listing and answers with the folders it names,
@@ -344,19 +336,11 @@ func (s *remoteScan) ApplyListing(ctx context.Context, parent *store.Dir, listed
 	for len(l.Entries) > listingPart {
 		part := session.FolderListing{Folder: l.Folder, Entries: l.Entries[:listingPart], More: true}
 		l.Entries = l.Entries[listingPart:]
-		if err := s.queue(ctx, session.Op{Listing: &part}, listingSize(part.Entries)); err != nil {
+		if err := s.queue(ctx, session.Op{Listing: &part}); err != nil {
 			return nil, err
 		}
 	}
-	return dirs, s.queue(ctx, session.Op{Listing: &l}, listingSize(l.Entries)+64*len(l.Keep))
-}
-
-func listingSize(entries []session.ListedEntry) int {
-	n := 0
-	for _, e := range entries {
-		n += len(e.Name)*4/3 + 256
-	}
-	return n
+	return dirs, s.queue(ctx, session.Op{Listing: &l})
 }
 
 // SetGitRemote rides on the folder's listing, which the driver queued just
@@ -373,111 +357,85 @@ func (s *remoteScan) SetGitRemote(_ context.Context, dir store.Dir, remote strin
 }
 
 func (s *remoteScan) QueueHardLinkHashes(ctx context.Context) error {
-	return s.queue(ctx, session.Op{HardLinks: true}, 32)
+	return s.queue(ctx, session.Op{HardLinks: true})
 }
 
-// pages serves the driver's pages out of larger ones, each fetched after
-// the writes before it are sent.
-type pages[T any] struct{ items []T }
+// ask reads from the catalogue, after sending the writes the answer depends
+// on.
+func ask[I, O any](ctx context.Context, s *remoteScan, op httpapi.Op[I, O], in I) (O, error) {
+	if err := s.flush(ctx); err != nil {
+		var zero O
+		return zero, err
+	}
+	return retry(ctx, s, func(ctx context.Context) (O, error) { return client.Call(ctx, s.c, op, in) })
+}
 
-func (p *pages[T]) next(ctx context.Context, s *remoteScan, start bool, limit int, fetch func(context.Context) ([]T, error)) ([]T, error) {
-	if start {
-		p.items = nil
-	}
-	if len(p.items) == 0 {
-		if err := s.flush(ctx); err != nil {
-			return nil, err
-		}
-		items, err := retry(ctx, s, fetch)
-		if err != nil {
-			return nil, err
-		}
-		p.items = items
-	}
-	n := min(limit, len(p.items))
-	page := p.items[:n:n]
-	p.items = p.items[n:]
-	return page, nil
+func work[T any](ctx context.Context, s *remoteScan, op httpapi.Op[server.WorkInput, session.Work[T]], r session.WorkRequest) (session.Work[T], error) {
+	return ask(ctx, s, op, server.WorkInput{ID: s.id, Body: r})
 }
 
 func (s *remoteScan) PendingTotals(ctx context.Context) (int64, int64, error) {
-	if err := s.flush(ctx); err != nil {
-		return 0, 0, err
-	}
-	w, err := retry(ctx, s, func(ctx context.Context) (session.Work[session.HashWork], error) {
-		return client.Call(ctx, s.c, server.ListDiskScanHashWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{Count: true}})
-	})
+	w, err := work(ctx, s, server.ListDiskScanHashWork, session.WorkRequest{Count: true})
 	return w.Total, w.Bytes, err
 }
 
 func (s *remoteScan) NextPending(ctx context.Context, after store.Pending, limit int) ([]store.Pending, error) {
-	return s.hashes.next(ctx, s, after.ID == 0, limit, func(ctx context.Context) ([]store.Pending, error) {
-		w, err := client.Call(ctx, s.c, server.ListDiskScanHashWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: workPage}})
-		page := make([]store.Pending, len(w.Items))
-		for i, h := range w.Items {
-			page[i] = h.Pending
-			if h.Reusable {
-				s.reusable[h.ID] = true
-			}
+	w, err := work(ctx, s, server.ListDiskScanHashWork, session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: limit})
+	page := make([]store.Pending, len(w.Items))
+	for i, h := range w.Items {
+		page[i] = h.Pending
+		if h.Reusable {
+			s.reusable[h.ID] = true
 		}
-		return page, err
-	})
+	}
+	return page, err
 }
 
 func (s *remoteScan) SetContent(ctx context.Context, p store.Pending, digest [32]byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if stamp, ok := stampOf(p); ok && p.Linked && !slices.Contains(s.linked[*p.PhysicalFileID], stamp) {
-		s.linked[*p.PhysicalFileID] = append(s.linked[*p.PhysicalFileID], stamp)
+	if stamp, ok := stampOf(p); ok && p.Linked {
+		s.linked[stamp] = true
 	}
-	return s.queue(ctx, session.Op{Hash: &session.HashResult{File: p, Digest: digest}}, len(p.Path)+256)
+	return s.queue(ctx, session.Op{Hash: &session.HashResult{File: p, Digest: digest}})
 }
 
 func stampOf(p store.Pending) (linkStamp, bool) {
 	if p.PhysicalFileID == nil || p.Modified == nil || p.Changed == nil {
 		return linkStamp{}, false
 	}
-	return linkStamp{size: p.Size, modified: p.Modified.UnixMicro(), changed: p.Changed.UnixMicro()}, true
+	return linkStamp{fileID: *p.PhysicalFileID, size: p.Size, modified: p.Modified.UnixMicro(), changed: p.Changed.UnixMicro()}, true
 }
 
 // ReuseContent takes a link's digest when ReuseContent in process would: the
 // page said a trusted link holds it, or this scan gave one a digest under the
 // same stamp before. Either holds until the server applies it unless
-// something outside the scan writes the entries meanwhile.
-func (s *remoteScan) ReuseContent(ctx context.Context, p store.Pending, observed disk.Entry) (bool, error) {
+// something outside the scan writes the entries meanwhile. The driver has
+// matched p to the file it holds.
+func (s *remoteScan) ReuseContent(ctx context.Context, p store.Pending, _ disk.Entry) (bool, error) {
 	reusable := s.reusable[p.ID]
 	delete(s.reusable, p.ID)
-	if !s.stableIDs || p.PhysicalFileID == nil || int64(observed.FileID) != *p.PhysicalFileID ||
-		observed.Dir || observed.Link || observed.Remote || observed.Size != p.Size ||
-		observed.Modified.IsZero() || observed.Changed.IsZero() {
-		return false, nil
-	}
 	stamp, ok := stampOf(p)
-	if !ok || !reusable && !slices.Contains(s.linked[*p.PhysicalFileID], stamp) {
+	if !ok || !reusable && !s.linked[stamp] {
 		return false, nil
 	}
-	if !slices.Contains(s.linked[*p.PhysicalFileID], stamp) {
-		s.linked[*p.PhysicalFileID] = append(s.linked[*p.PhysicalFileID], stamp)
-	}
-	reuse := &session.LinkReuse{File: p, Modified: observed.Modified.UTC().Truncate(time.Microsecond),
-		Changed: observed.Changed.UTC().Truncate(time.Microsecond)}
-	return true, s.queue(ctx, session.Op{Reuse: reuse}, len(p.Path)+256)
+	s.linked[stamp] = true
+	return true, s.queue(ctx, session.Op{Reuse: &session.LinkReuse{File: p, Modified: *p.Modified, Changed: *p.Changed}})
 }
 
 func (s *remoteScan) HashFailed(ctx context.Context, p store.Pending, failure error) error {
 	s.skipped++
-	return s.queue(ctx, session.Op{HashFailed: &session.HashFailure{File: p, Error: store.CleanText(failure.Error())}}, len(p.Path)+512)
+	return s.queue(ctx, session.Op{HashFailed: &session.HashFailure{File: p, Error: store.CleanText(failure.Error())}})
 }
 
 func (s *remoteScan) SkipHash(ctx context.Context, p store.Pending, reason, rule, detail string) error {
 	s.skipped++
-	return s.queue(ctx, session.Op{SkipHash: &session.HashSkip{File: p, Reason: reason, Rule: rule, Detail: store.CleanText(detail)}},
-		len(p.Path)+256)
+	return s.queue(ctx, session.Op{SkipHash: &session.HashSkip{File: p, Reason: reason, Rule: rule, Detail: store.CleanText(detail)}})
 }
 
 func (s *remoteScan) RebuildContent(ctx context.Context) error {
-	return s.queue(ctx, session.Op{Rebuild: true}, 32)
+	return s.queue(ctx, session.Op{Rebuild: true})
 }
 
 func archiveWork(ranges []config.ArchiveRange, unpackMaxBytes int64) session.WorkRequest {
@@ -489,38 +447,26 @@ func archiveWork(ranges []config.ArchiveRange, unpackMaxBytes int64) session.Wor
 }
 
 func (s *remoteScan) ArchiveTotals(ctx context.Context, ranges []config.ArchiveRange, unpackMaxBytes int64) (int64, error) {
-	if err := s.flush(ctx); err != nil {
-		return 0, err
-	}
 	r := archiveWork(ranges, unpackMaxBytes)
 	r.Count = true
-	w, err := retry(ctx, s, func(ctx context.Context) (session.Work[store.PendingArchive], error) {
-		return client.Call(ctx, s.c, server.ListDiskScanArchiveWork, server.WorkInput{ID: s.id, Body: r})
-	})
+	w, err := work(ctx, s, server.ListDiskScanArchiveWork, r)
 	return w.Total, err
 }
 
 func (s *remoteScan) NextArchives(ctx context.Context, after store.PendingArchive, limit int, ranges []config.ArchiveRange,
 	unpackMaxBytes int64) ([]store.PendingArchive, error) {
-	return s.archives.next(ctx, s, after.ID == 0, limit, func(ctx context.Context) ([]store.PendingArchive, error) {
-		r := archiveWork(ranges, unpackMaxBytes)
-		r.AfterPath, r.AfterID, r.Limit = after.Path, after.ID, workPage
-		w, err := client.Call(ctx, s.c, server.ListDiskScanArchiveWork, server.WorkInput{ID: s.id, Body: r})
-		return w.Items, err
-	})
+	r := archiveWork(ranges, unpackMaxBytes)
+	r.AfterPath, r.AfterID, r.Limit = after.Path, after.ID, limit
+	w, err := work(ctx, s, server.ListDiskScanArchiveWork, r)
+	return w.Items, err
 }
 
 // StartListing trusts the page the archive came from, which said its content
 // needs a listing, unless this scan listed that content since; then it asks.
-func (s *remoteScan) StartListing(ctx context.Context, contentID int64, depth int, unpackMaxBytes int64) (Listing, error) {
+func (s *remoteScan) StartListing(ctx context.Context, contentID int64, depth int, unpackMaxBytes int64) (*remoteListing, error) {
 	if s.listed[contentID] {
-		if err := s.flush(ctx); err != nil {
-			return nil, err
-		}
 		check := session.ListingCheck{ContentID: contentID, Depth: depth, UnpackMaxBytes: unpackMaxBytes}
-		n, err := retry(ctx, s, func(ctx context.Context) (session.ListingNeeded, error) {
-			return client.Call(ctx, s.c, server.CheckDiskScanListing, server.ListingInput{ID: s.id, Body: check})
-		})
+		n, err := ask(ctx, s, server.CheckDiskScanListing, server.ListingInput{ID: s.id, Body: check})
 		if err != nil || !n.Needed {
 			return nil, err
 		}
@@ -533,35 +479,32 @@ func (s *remoteScan) StartListing(ctx context.Context, contentID int64, depth in
 type remoteListing struct {
 	s       *remoteScan
 	chunk   session.ArchiveChunk
-	size    int
 	members int64
 	sent    bool
 }
 
 func (l *remoteListing) Add(ctx context.Context, m unpack.Member) error {
-	modified := m.Modified
+	m.Path, m.Name = store.CleanText(m.Path), store.CleanText(m.Name)
 	// A tar header can claim any year; JSON and Postgres stop at 9999.
-	if y := modified.Year(); y < 1 || y > 9999 {
-		modified = time.Time{}
+	if y := m.Modified.Year(); y < 1 || y > 9999 {
+		m.Modified = time.Time{}
 	}
-	l.chunk.Members = append(l.chunk.Members, session.ArchiveMember{Path: store.CleanText(m.Path), Name: store.CleanText(m.Name),
-		Kind: m.Kind, Size: m.Size, Modified: modified, CRC32: m.CRC32, Encrypted: m.Encrypted})
-	l.size += len(m.Path) + len(m.Name) + 128
+	l.chunk.Members = append(l.chunk.Members, session.ArchiveMember(m))
 	l.members++
 	l.s.members++
 	if len(l.chunk.Members) < archiveChunk {
 		return nil
 	}
-	chunk, size := l.chunk, l.size
-	l.chunk.Members, l.size, l.sent = nil, 0, true
-	return l.s.queue(ctx, session.Op{Archive: &chunk}, size)
+	chunk := l.chunk
+	l.chunk.Members, l.sent = nil, true
+	return l.s.queue(ctx, session.Op{Archive: &chunk})
 }
 
 func (l *remoteListing) Finish(ctx context.Context, res unpack.Result) error {
+	res.Detail = store.CleanText(res.Detail)
 	chunk := l.chunk
-	chunk.Outcome = &session.ArchiveOutcome{Format: res.Format, Status: res.Status, Detail: store.CleanText(res.Detail),
-		Incomplete: res.Incomplete, CacheableFailure: res.CacheableFailure}
-	if err := l.s.queue(ctx, session.Op{Archive: &chunk}, l.size+len(res.Detail)+128); err != nil {
+	chunk.Outcome = (*session.ArchiveOutcome)(&res)
+	if err := l.s.queue(ctx, session.Op{Archive: &chunk}); err != nil {
 		return err
 	}
 	l.s.finalMembers += l.members
@@ -572,17 +515,12 @@ func (l *remoteListing) Finish(ctx context.Context, res unpack.Result) error {
 func (l *remoteListing) Abort(context.Context) {
 	l.s.members -= l.members
 	if l.sent {
-		l.s.add(session.Op{Archive: &session.ArchiveChunk{ContentID: l.chunk.ContentID, Abort: true}}, 64)
+		l.s.ops = append(l.s.ops, session.Op{Archive: &session.ArchiveChunk{ContentID: l.chunk.ContentID, Abort: true}})
 	}
 }
 
 func (s *remoteScan) ArchivePart(ctx context.Context, path string) (store.Stamp, error) {
-	if err := s.flush(ctx); err != nil {
-		return store.Stamp{}, err
-	}
-	stamp, err := retry(ctx, s, func(ctx context.Context) (store.Stamp, error) {
-		return client.Call(ctx, s.c, server.GetDiskScanArchivePart, server.PartInput{ID: s.id, Body: session.ArchivePartRequest{Path: path}})
-	})
+	stamp, err := ask(ctx, s, server.GetDiskScanArchivePart, server.PartInput{ID: s.id, Body: session.ArchivePartRequest{Path: path}})
 	if e, ok := errors.AsType[*client.Error](err); ok && e.Tag == "NotFound" {
 		return stamp, notFound{e}
 	}
@@ -596,53 +534,35 @@ func (e notFound) Error() string      { return e.cause.Error() }
 func (notFound) Is(target error) bool { return target == store.ErrNotFound }
 
 func (s *remoteScan) TextTotals(ctx context.Context, exts []string) (int64, error) {
-	if err := s.flush(ctx); err != nil {
-		return 0, err
-	}
-	w, err := retry(ctx, s, func(ctx context.Context) (session.Work[store.PendingText], error) {
-		return client.Call(ctx, s.c, server.ListDiskScanTextWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{Count: true, Extensions: exts}})
-	})
+	w, err := work(ctx, s, server.ListDiskScanTextWork, session.WorkRequest{Count: true, Extensions: exts})
 	return w.Total, err
 }
 
 func (s *remoteScan) NextTexts(ctx context.Context, after store.PendingText, exts []string, limit int) ([]store.PendingText, error) {
-	return s.texts.next(ctx, s, after.ID == 0, limit, func(ctx context.Context) ([]store.PendingText, error) {
-		w, err := client.Call(ctx, s.c, server.ListDiskScanTextWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: workPage, Extensions: exts}})
-		return w.Items, err
-	})
+	w, err := work(ctx, s, server.ListDiskScanTextWork, session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: limit, Extensions: exts})
+	return w.Items, err
 }
 
 func (s *remoteScan) SetText(ctx context.Context, contentID int64, t store.DocumentText) error {
 	t.Detail, t.Text = store.CleanText(t.Detail), store.CleanText(t.Text)
-	return s.queue(ctx, session.Op{Text: &session.DocumentResult{ContentID: contentID, Text: t}}, len(t.Text)+len(t.Detail)+256)
+	return s.queue(ctx, session.Op{Text: &session.DocumentResult{ContentID: contentID, Text: t}})
 }
 
 func (s *remoteScan) MetadataTotals(ctx context.Context) (int64, error) {
-	if err := s.flush(ctx); err != nil {
-		return 0, err
-	}
-	w, err := retry(ctx, s, func(ctx context.Context) (session.Work[session.MetadataWork], error) {
-		return client.Call(ctx, s.c, server.ListDiskScanMetadataWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{Count: true}})
-	})
+	w, err := work(ctx, s, server.ListDiskScanMetadataWork, session.WorkRequest{Count: true})
 	return w.Total, err
 }
 
 func (s *remoteScan) NextMetadata(ctx context.Context, after store.ContentFile, limit int) ([]store.ContentFile, error) {
-	return s.metadata.next(ctx, s, after.ID == 0, limit, func(ctx context.Context) ([]store.ContentFile, error) {
-		w, err := client.Call(ctx, s.c, server.ListDiskScanMetadataWork, server.WorkInput{ID: s.id, Body: session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: workPage}})
-		page := make([]store.ContentFile, len(w.Items))
-		for i, m := range w.Items {
-			page[i] = store.ContentFile{ID: m.ID, Path: m.Path, ContentID: m.ContentID, Size: m.Size, Stamp: m.Stamp}
-		}
-		return page, err
-	})
+	w, err := work(ctx, s, server.ListDiskScanMetadataWork, session.WorkRequest{AfterPath: after.Path, AfterID: after.ID, Limit: limit})
+	page := make([]store.ContentFile, len(w.Items))
+	for i, m := range w.Items {
+		page[i] = store.ContentFile{ID: m.ID, Path: m.Path, ContentID: m.ContentID, Size: m.Size, Stamp: m.Stamp}
+	}
+	return page, err
 }
 
 func (s *remoteScan) SetMetadata(ctx context.Context, contentID int64, result metadata.Result) error {
 	result.Detail = store.CleanText(result.Detail)
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	return s.queue(ctx, session.Op{Metadata: &session.MetadataResult{ContentID: contentID, Result: session.ExifResult(result)}}, len(encoded)+128)
+	return s.queue(ctx, session.Op{Metadata: &session.MetadataResult{ContentID: contentID, Result: session.ExifResult(result)}})
 }

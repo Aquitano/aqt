@@ -1,15 +1,12 @@
 package hackernews
 
 import (
-	"context"
-	"errors"
-	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/tracker/internal/extractor"
+	"github.com/aquitano/aqt/apps/tracker/internal/extractor/extractortest"
 )
 
 // The fixtures are logged-out pages rendered by headless Chromium 151 on
@@ -18,34 +15,13 @@ import (
 // item?id=41444855 (show-hn.html) and the comment item?id=41468730
 // (comment.html).
 
-func extract(t *testing.T, fixture, pageURL string) (extractor.Record, error) {
+func read(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/" + fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Extractor{}.Extract(context.Background(), raw, u)
-}
-
-func extractData(t *testing.T, fixture, pageURL string) (extractor.Record, Data) {
-	t.Helper()
-	rec, err := extract(t, fixture, pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ok := rec.Data.(Data)
-	if !ok {
-		t.Fatalf("record data is %T, want hackernews.Data", rec.Data)
-	}
-	return rec, data
+	return extractortest.Read[Data](t, Extractor, extractortest.Fixture(t, fixture), pageURL)
 }
 
 func TestExtractAskHN(t *testing.T) {
-	rec, data := extractData(t, "ask-hn.html", "https://news.ycombinator.com/item?id=33734259&utm_source=x")
+	rec, data := read(t, "ask-hn.html", "https://news.ycombinator.com/item?id=33734259&utm_source=x")
 
 	want := Data{
 		ID:        33734259,
@@ -72,7 +48,7 @@ func TestExtractAskHN(t *testing.T) {
 }
 
 func TestExtractLinkStory(t *testing.T) {
-	_, data := extractData(t, "show-hn.html", "https://news.ycombinator.com/item?id=41444855")
+	_, data := read(t, "show-hn.html", "https://news.ycombinator.com/item?id=41444855")
 
 	if data.URL != "https://github.com/nuno-faria/tetris-sql" {
 		t.Errorf("url = %q", data.URL)
@@ -86,7 +62,7 @@ func TestExtractLinkStory(t *testing.T) {
 }
 
 func TestExtractCommentsWithTheirDepth(t *testing.T) {
-	rec, data := extractData(t, "show-hn.html", "https://news.ycombinator.com/item?id=41444855")
+	rec, data := read(t, "show-hn.html", "https://news.ycombinator.com/item?id=41444855")
 
 	if len(data.Comments) != 19 {
 		t.Fatalf("%d comments, want the 19 the page shows", len(data.Comments))
@@ -114,23 +90,13 @@ func TestExtractCommentsWithTheirDepth(t *testing.T) {
 	}
 }
 
-func TestCommentPageHasNoMatch(t *testing.T) {
-	_, err := extract(t, "comment.html", "https://news.ycombinator.com/item?id=41468730")
-	if !errors.Is(err, extractor.ErrNoMatch) {
-		t.Fatalf("err = %v, want ErrNoMatch", err)
-	}
-}
-
-func TestExtractStaleWhenThePageIsAnotherItem(t *testing.T) {
-	_, err := extract(t, "ask-hn.html", "https://news.ycombinator.com/item?id=41444855")
-	if !errors.Is(err, extractor.ErrStale) {
-		t.Fatalf("err = %v, want ErrStale", err)
-	}
+func TestUnreadablePages(t *testing.T) {
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "comment.html"), "https://news.ycombinator.com/item?id=41468730", extractor.ErrNoMatch)
+	extractortest.Fails(t, Extractor, extractortest.Fixture(t, "ask-hn.html"), "https://news.ycombinator.com/item?id=41444855", extractor.ErrStale)
 }
 
 func TestMatchRule(t *testing.T) {
-	rules := []extractor.Rule{Extractor{}.Rule().WithDefaults()}
-	cases := map[string]bool{
+	extractortest.Matches(t, Extractor.Rule, map[string]bool{
 		"https://news.ycombinator.com/item?id=33734259": true,
 		"https://news.ycombinator.com/":                 false,
 		"https://news.ycombinator.com/news?p=2":         false,
@@ -138,14 +104,5 @@ func TestMatchRule(t *testing.T) {
 		"https://news.ycombinator.com/threads?id=pg":    false,
 		"https://news.ycombinator.com/reply?id=1":       false,
 		"https://ycombinator.com/item?id=33734259":      false,
-	}
-	for raw, want := range cases {
-		u, err := url.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := extractor.MatchRule(rules, u); ok != want {
-			t.Errorf("MatchRule(%s) = %v, want %v", raw, ok, want)
-		}
-	}
+	})
 }

@@ -14,12 +14,12 @@ import type { ArtworkData } from "./types";
 export function InspectPanel({ artworkById }: { artworkById: Map<string, ArtworkData> }) {
   const inspectId = useMuseumStore((s) => s.inspectId);
   const phase = useMuseumStore((s) => s.inspectPhase);
-  const closeInspect = useMuseumStore((s) => s.closeInspect);
+  const controller = useMuseumStore((s) => s.controller);
   const isTouch = useMuseumStore((s) => s.isTouch);
   const trpc = useTRPC();
 
   const resumeWalk = () => {
-    closeInspect(true);
+    controller?.closeInspect(true);
     // Focus the canvas inside the click gesture so the rig's pointer-lock
     // re-grab lands on an active element.
     if (!isTouch) document.getElementById(CANVAS_ID)?.focus();
@@ -46,12 +46,12 @@ export function InspectPanel({ artworkById }: { artworkById: Map<string, Artwork
       if (e.key === "Escape" && useMuseumStore.getState().inspectPhase === "open") {
         // Esc can't re-grab pointer lock (the browser reserves it), so
         // leave the visitor paused rather than resuming the walk.
-        closeInspect(false);
+        controller?.closeInspect(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mounted, closeInspect]);
+  }, [mounted, controller]);
 
   const shareLink = async () => {
     if (!inspectId) return;

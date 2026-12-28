@@ -1,31 +1,8 @@
 import Foundation
 
-/// App preferences persisted as one versioned JSON document. Login-item state
-/// belongs to macOS; KeyboardShortcuts stores its key binding in UserDefaults.
-/// Groups carry their defaults in their initializers. `PreferencesStore` merges
-/// saved values over those defaults so older and newer documents still decode.
+/// `PreferencesStore` merges saved values over the defaults here, so older and newer documents still decode.
 package struct Preferences: Codable, Equatable {
     package init() {}
-
-    package init(
-        general: General,
-        notch: Notch,
-        display: Display,
-        hud: HUD,
-        media: Media,
-        tray: Tray,
-        widgets: Widgets,
-        agents: Agents
-    ) {
-        self.general = general
-        self.notch = notch
-        self.display = display
-        self.hud = hud
-        self.media = media
-        self.tray = tray
-        self.widgets = widgets
-        self.agents = agents
-    }
 
     package static let currentVersion = 1
 
@@ -48,13 +25,11 @@ package struct Preferences: Codable, Equatable {
 
     package struct Notch: Codable, Equatable {
         package init() {}
-        /// Ordered home-tab widgets. Membership means enabled; order is the render
-        /// order within each grid row (rows are carved out by `WidgetKind.row`).
+        /// Membership means enabled; order is the render order within each grid row.
         package var widgetLayout = WidgetKind.defaultLayout
-        /// Ordered visible tabs. Home is always a member — it is the reset target.
+        /// Home is always a member; it is the reset target.
         package var tabLayout = NotchTab.allCases
-        /// The tab the panel opens on. Read through `Settings.resolvedDefaultTab`,
-        /// which falls back to home when this tab is hidden or its feature is off.
+        /// Read through `Settings.resolvedDefaultTab`, which falls back to home when this tab is hidden.
         package var defaultTab = NotchTab.home
         package var tabBarStyle = TabBarStyle.floating
     }
@@ -78,15 +53,11 @@ package struct Preferences: Codable, Equatable {
         package init() {}
         package var systemWideAdapter = true
         package var compactNowPlaying = true
-        /// Capturing real system-audio levels requires an explicit privacy grant.
-        /// Opt-in so an update never surprises the user with a prompt.
-        package var audioVisualizer = false
     }
 
     package struct Tray: Codable, Equatable {
         package init() {}
         package var ttlDays = 7
-        package var moveEnabled = false
         package var offerScreenshots = false
         package var lastCollectionID = TrayCollection.shelfID.uuidString
         package var shareMethod = ShareMethod.airdrop
@@ -95,7 +66,7 @@ package struct Preferences: Codable, Equatable {
     package struct Widgets: Codable, Equatable {
         package init() {}
         package var temperatureUnit = WeatherSnapshot.TemperatureUnit.celsius
-        /// Battery percentage that fires the low-battery alert; re-arms 5 above it.
+        /// Re-arms 5 points above it.
         package var lowBatteryThreshold = 20
         package var pomodoroFocusMinutes = PomodoroPolicy.defaultMinutes(for: .focus)
         package var pomodoroBreakMinutes = PomodoroPolicy.defaultMinutes(for: .rest)
@@ -112,40 +83,31 @@ package struct Preferences: Codable, Equatable {
         package var openCodeEnabled = false
         package var ohMyPiEnabled = false
         package var t3Enabled = false
-        /// Paired t3 servers (label + base URL); each pairing's bearer token lives
-        /// in the Keychain under the environment's `tokenAccount`.
+        /// The bearer tokens live in the Keychain.
         package var t3Environments: [T3Environment] = []
         package var notifyStarted = false
         package var notifyAttention = true
         package var notifyFinished = true
         package var autoExpandOnAttention = false
         package var systemNotifications = false
-        /// Skip the peek, sound and banner while the session's own terminal is the
-        /// frontmost window — you are already looking at what they would announce.
+        /// Skips notices while the session's own terminal is frontmost.
         package var quietWhenFocused = true
         package var soundEnabled = false
         package var soundStarted = AgentSound.boot.rawValue
         package var soundAttention = AgentSound.alert.rawValue
         package var soundFinished = AgentSound.complete.rawValue
         package var usageLimits = false
-        package var permissionApproval = false
     }
 }
 
-extension Preferences {
-    /// Decodes a document over the defaults: keys missing on disk keep their
-    /// default, unknown keys are ignored, and a `version` older than the current
-    /// one runs the migrations in order first.
-    package static func decode(_ data: Data) throws -> Preferences {
-        guard var stored = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+package extension Preferences {
+    /// Keys missing on disk keep their default and unknown keys are ignored.
+    static func decode(_ data: Data) throws -> Preferences {
+        guard let stored = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DecodingError.dataCorrupted(.init(
                 codingPath: [],
                 debugDescription: "preferences root is not an object"
             ))
-        }
-        let version = stored["version"] as? Int ?? 0
-        if version < currentVersion {
-            stored = migrate(stored, from: version)
         }
         let defaults = try JSONSerialization
             .jsonObject(with: JSONEncoder().encode(Preferences())) as? [String: Any] ?? [:]
@@ -153,12 +115,6 @@ extension Preferences {
         var preferences = try JSONDecoder().decode(Preferences.self, from: merged)
         preferences.version = currentVersion
         return preferences.normalized
-    }
-
-    private static func migrate(_ document: [String: Any], from _: Int) -> [String: Any] {
-        // Version 1 is the first document format; future migrations rewrite the
-        // dictionary here, one `if version < N` block per step.
-        document
     }
 
     private static func deepMerge(base: [String: Any], overlay: [String: Any]) -> [String: Any] {
@@ -173,9 +129,7 @@ extension Preferences {
         return result
     }
 
-    /// Repairs values that decode fine but are out of range or structurally
-    /// invalid, so the rest of the app never has to defend against them.
-    package var normalized: Preferences {
+    var normalized: Preferences {
         var copy = self
         if !copy.notch.tabLayout.contains(.home) {
             copy.notch.tabLayout.insert(.home, at: 0)
@@ -190,9 +144,7 @@ extension Preferences {
 }
 
 extension Preferences {
-    /// One-time import of the pre-document preferences, which lived as individual
-    /// UserDefaults keys. Runs only when no `preferences.json` exists yet; the old
-    /// keys are left in place so an older build still starts.
+    /// Runs only when no `preferences.json` exists. The old keys stay, so an older build still starts.
     package static func importingLegacyDefaults(_ defaults: UserDefaults) -> Preferences {
         var p = Preferences()
         let legacy = LegacyDefaults(defaults: defaults)
@@ -226,10 +178,8 @@ extension Preferences {
 
         legacy.bool("enableMediaAdapter", &p.media.systemWideAdapter)
         legacy.bool("showCompactNowPlaying", &p.media.compactNowPlaying)
-        legacy.bool("showAudioVisualizer", &p.media.audioVisualizer)
 
         legacy.int("trayTTLDays", &p.tray.ttlDays)
-        legacy.bool("trayMoveEnabled", &p.tray.moveEnabled)
         legacy.bool("offerScreenshots", &p.tray.offerScreenshots)
         legacy.string("trayLastCollectionID", &p.tray.lastCollectionID)
         legacy.raw("shareMethod", &p.tray.shareMethod)
@@ -266,7 +216,6 @@ extension Preferences {
         legacy.string("agentSoundAttention", &agents.soundAttention)
         legacy.string("agentSoundFinished", &agents.soundFinished)
         legacy.bool("agentUsageLimits", &agents.usageLimits)
-        legacy.bool("agentPermissionApproval", &agents.permissionApproval)
     }
 
     /// The pre-layout per-widget booleans, mapped to the ordered layout.
@@ -329,8 +278,7 @@ private struct LegacyDefaults {
     }
 }
 
-/// The toggle-notch chord, a Carbon key code and modifier mask, that preference
-/// documents from before KeyboardShortcuts store under `general`.
+/// The Carbon key code and modifiers that documents from before KeyboardShortcuts store.
 package struct LegacyHotkey {
     package let keyCode: Int
     package let modifiers: Int
@@ -358,8 +306,6 @@ package struct LegacyHotkey {
     }
 }
 
-/// Reads and writes the preferences document. Kept apart from `Settings` so the
-/// document format is testable without the observable object.
 package struct PreferencesStore {
     package static let fileName = "preferences.json"
 
@@ -373,8 +319,7 @@ package struct PreferencesStore {
         self.diagnostics = diagnostics
     }
 
-    /// The stored document, the legacy import when there is none yet, or the
-    /// defaults when the document is unreadable (the broken file is kept aside).
+    /// An unreadable document is kept aside and the defaults are used.
     package func load() -> Preferences {
         let data: Data?
         do {

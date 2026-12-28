@@ -31,9 +31,7 @@ const (
 	server       = "http://127.0.0.1:8490"
 )
 
-func init() {
-	extractor.Register(fake.Extractor{Version: 1, MaxBytes: fakeMaxBytes})
-}
+func init() { extractor.Register(fake.New(fakeMaxBytes)) }
 
 type fakeStore struct {
 	events   store.Events
@@ -53,9 +51,9 @@ func (f *fakeStore) ApplyEvents(_ context.Context, _ uuid.UUID, ev store.Events)
 	return res, nil
 }
 
-func (f *fakeStore) InsertCapture(_ context.Context, in store.CaptureInput) (store.CaptureResult, error) {
+func (f *fakeStore) InsertCapture(_ context.Context, in store.CaptureInput) (bool, error) {
 	f.captures = append(f.captures, in)
-	return store.CaptureResult{CaptureID: in.Capture.ID, RawHash: in.Blob.Hash, Deduplicated: f.dedup}, nil
+	return f.dedup, nil
 }
 
 func (f *fakeStore) Search(context.Context, store.SearchOpts) ([]store.Hit, error) {
@@ -90,11 +88,11 @@ func (f *fakeStore) Stats(context.Context) (store.Stats, error) {
 func newServer(t *testing.T) (*Server, *fakeStore) {
 	t.Helper()
 	fs := &fakeStore{}
-	return New(fs, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, auth.Off(), ""), fs
+	return New(fs, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, &auth.Authenticator{}, ""), fs
 }
 
 func TestAPinnedExtensionIDLetsInThatExtensionAlone(t *testing.T) {
-	h := New(&fakeStore{}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, auth.Off(), "abcdefghijklmnop").Handler()
+	h := New(&fakeStore{}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), func() {}, &auth.Authenticator{}, "abcdefghijklmnop").Handler()
 	for origin, want := range map[string]int{
 		"chrome-extension://abcdefghijklmnop": http.StatusOK,
 		"chrome-extension://ponmlkjihgfedcba": http.StatusForbidden,

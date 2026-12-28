@@ -22,7 +22,7 @@ type recorder struct {
 	meanwhile func()
 }
 
-func (r *recorder) RecordDedupeMove(_ context.Context, m store.DedupeMove) error {
+func (r *recorder) record(_ context.Context, m store.DedupeMove) error {
 	if r.meanwhile != nil {
 		r.meanwhile()
 	}
@@ -87,7 +87,7 @@ func TestApplyMovesOnlyVerifiedExtraCopies(t *testing.T) {
 			g := group(content, store.Hit{ID: 1, VolumeID: "kept", Path: "/Files/server.zip"},
 				store.Hit{ID: 2, VolumeID: "extra", Path: "/Backup/server.zip"})
 			rec := &recorder{fail: tc.failRecording}
-			res, err := Apply(t.Context(), rec, []store.DedupeGroup{g}, map[string]disk.Volume{"kept": mount(t, keptRoot), "extra": mount(t, extraRoot)}, "run")
+			res, err := Apply(t.Context(), rec.record, []store.DedupeGroup{g}, map[string]disk.Volume{"kept": mount(t, keptRoot), "extra": mount(t, extraRoot)}, "run")
 
 			original := filepath.Join(extraRoot, "Backup", "server.zip")
 			quarantined := filepath.Join(extraRoot, Quarantine, "run", "Backup", "server.zip")
@@ -136,7 +136,7 @@ func TestApplyLeavesTheCopyInQuarantineWhenItsPathWasTaken(t *testing.T) {
 	g := group(content, store.Hit{ID: 1, VolumeID: "data", Path: "/Files/server.zip"},
 		store.Hit{ID: 2, VolumeID: "data", Path: "/Backup/server.zip"})
 
-	if _, err := Apply(t.Context(), rec, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run"); err == nil {
+	if _, err := Apply(t.Context(), rec.record, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run"); err == nil {
 		t.Fatal("an unrecorded move succeeded")
 	}
 	if got, _ := os.ReadFile(original); !bytes.Equal(got, saved) {
@@ -157,7 +157,7 @@ func TestApplyLeavesADiskThatTwoVolumesClaim(t *testing.T) {
 		store.Hit{ID: 2, VolumeID: "clone", Path: "/Files/server.zip"})
 
 	m := mount(t, root)
-	res, err := Apply(t.Context(), &recorder{}, []store.DedupeGroup{g}, map[string]disk.Volume{"original": m, "clone": m}, "run")
+	res, err := Apply(t.Context(), (&recorder{}).record, []store.DedupeGroup{g}, map[string]disk.Volume{"original": m, "clone": m}, "run")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestApplyStopsMovingWhenTheKeptCopyChanges(t *testing.T) {
 	g.Extra = append(g.Extra, store.Hit{ID: 3, VolumeID: "data", Path: "/Backup/b.zip", Size: int64(len(content))})
 	rec := &recorder{meanwhile: func() { write(t, root, "Files/server.zip", []byte("edited during the run")) }}
 
-	res, err := Apply(t.Context(), rec, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run")
+	res, err := Apply(t.Context(), rec.record, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestApplyReportsCancellationInTheLastGroup(t *testing.T) {
 	g := group(content, store.Hit{ID: 1, VolumeID: "data", Path: "/Files/server.zip"},
 		store.Hit{ID: 2, VolumeID: "data", Path: "/Backup/server.zip"})
 
-	if _, err := Apply(ctx, &recorder{meanwhile: cancel}, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run"); !errors.Is(err, context.Canceled) {
+	if _, err := Apply(ctx, (&recorder{meanwhile: cancel}).record, []store.DedupeGroup{g}, map[string]disk.Volume{"data": mount(t, root)}, "run"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the cancellation", err)
 	}
 }
@@ -207,7 +207,7 @@ func TestStillHashedAcceptsOnlyTheHashedBytes(t *testing.T) {
 	content := []byte("the 2017 server code")
 	root := t.TempDir()
 	write(t, root, "server.zip", content)
-	digest, hashed, err := disk.HashOrdinaryInfo(t.Context(), root, "server.zip")
+	digest, _, hashed, err := disk.HashOrdinary(t.Context(), root, "server.zip")
 	if err != nil {
 		t.Fatal(err)
 	}

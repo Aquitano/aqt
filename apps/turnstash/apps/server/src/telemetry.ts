@@ -1,11 +1,12 @@
 import { providerIds } from "@aqt/turnstash-core";
 import { sql } from "drizzle-orm";
-import { Cause, Config, type Duration, Effect, Layer, Metric, Schedule } from "effect";
+import { Config, Effect, Layer, Metric } from "effect";
 import { Otlp, OtlpSerialization } from "effect/observability";
 
+import { repeatInBackground } from "./background.ts";
 import { serverVersion } from "./config.ts";
 import { Db } from "./db/client.ts";
-import { failureSummary } from "./db/errors.ts";
+import { quotaSampler } from "./quota-telemetry.ts";
 
 // Off unless the deployment sets OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_{TRACES,LOGS,METRICS}_EXPORTER=otlp.
 // Logs still go to the console as well, so `docker logs` keeps working.
@@ -55,14 +56,9 @@ const costUsd = Metric.gauge("turnstash.cost.usd", {
   description: "API-equivalent cost so far in the current UTC day or month, by provider and period",
 });
 
-interface Queue extends Record<string, unknown> {
-  readonly due: string;
-  readonly backoff: string;
-}
-
 const sampleQueue = Effect.fn("Telemetry.sampleQueue")(function* () {
   const db = yield* Db;
-  const [queue] = yield* db.execute<Queue>(
+  const [queue] = yield* db.execute<{ due: string; backoff: string }>(
     sql`select
       count(*) filter (where marked_at <= now()) as due,
       count(*) filter (where marked_at > now() and attempts > 0) as backoff
@@ -84,18 +80,12 @@ const sampleQueue = Effect.fn("Telemetry.sampleQueue")(function* () {
       );
 });
 
-interface Totals extends Record<string, unknown> {
-  readonly unpriced: string;
-  readonly conversations: string;
-  readonly messages: string;
-  readonly requests: string;
-  readonly valuations: string;
-}
-
 // Normalization updates these counts in the same transaction as the messages and requests.
 export const sampleArchive = Effect.fn("Telemetry.sampleArchive")(function* () {
   const db = yield* Db;
-  const [totals] = yield* db.execute<Totals>(
+  const [totals] = yield* db.execute<
+    Record<"unpriced" | "conversations" | "messages" | "requests" | "valuations", string>
+  >(
     sql`select
       (select count(*) from model_requests r where not exists (
         select 1 from valuations v where v.request_id = r.id and v.active)) as unpriced,
@@ -111,9 +101,9 @@ export const sampleArchive = Effect.fn("Telemetry.sampleArchive")(function* () {
     for (const table of ["conversations", "messages", "requests", "valuations"] as const)
       yield* Metric.update(Metric.withAttributes(archiveRows, { table }), Number(totals[table]));
   }
-  const costs = yield* db.execute<{ provider: string; today: string; month: string }>(
+  const costs = yield* db.execute<{ provider: string; day: string; month: string }>(
     sql`select r.provider,
-        coalesce(sum(v.cost_usd) filter (where r.requested_at >= date_trunc('day', now() at time zone 'UTC') at time zone 'UTC'), 0) as today,
+        coalesce(sum(v.cost_usd) filter (where r.requested_at >= date_trunc('day', now() at time zone 'UTC') at time zone 'UTC'), 0) as day,
         coalesce(sum(v.cost_usd), 0) as month
       from model_requests r
       left join valuations v on v.request_id = r.id and v.active
@@ -124,26 +114,13 @@ export const sampleArchive = Effect.fn("Telemetry.sampleArchive")(function* () {
   const costsByProvider = new Map(costs.map((cost) => [cost.provider, cost]));
   for (const provider of providerIds) {
     const cost = costsByProvider.get(provider);
-    yield* Metric.update(
-      Metric.withAttributes(costUsd, { provider, period: "day" }),
-      Number(cost?.today ?? 0),
-    );
-    yield* Metric.update(
-      Metric.withAttributes(costUsd, { provider, period: "month" }),
-      Number(cost?.month ?? 0),
-    );
+    for (const period of ["day", "month"] as const)
+      yield* Metric.update(
+        Metric.withAttributes(costUsd, { provider, period }),
+        Number(cost?.[period] ?? 0),
+      );
   }
 });
-
-const repeatSample = <E, R>(sample: Effect.Effect<void, E, R>, every: Duration.Input) =>
-  sample.pipe(
-    Effect.catchCauseIf(
-      (cause) => !Cause.hasInterrupts(cause),
-      (cause) => Effect.logWarning("metric sampling failed", failureSummary(cause)),
-    ),
-    Effect.repeat(Schedule.spaced(every)),
-    Effect.forkScoped,
-  );
 
 // The gauges are sampled only when metrics are exported at all. The archive gauges read every request and
 // valuation, which on a host short of memory comes from disk, so they run far less often than the queue.
@@ -151,7 +128,9 @@ export const GaugeSamplerLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const exporters = yield* Config.String("OTEL_METRICS_EXPORTER").pipe(Config.withDefault(""));
     if (!exporters.toLowerCase().includes("otlp")) return;
-    yield* repeatSample(sampleQueue(), "1 minute");
-    yield* repeatSample(sampleArchive(), "15 minutes");
+    const failure = ["metric sampling failed", Effect.logWarning] as const;
+    yield* repeatInBackground(sampleQueue(), "1 minute", ...failure);
+    yield* repeatInBackground((yield* quotaSampler)(), "1 minute", ...failure);
+    yield* repeatInBackground(sampleArchive(), "15 minutes", ...failure);
   }),
 );

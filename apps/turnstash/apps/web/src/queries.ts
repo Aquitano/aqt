@@ -241,12 +241,6 @@ export const projectKeysQuery = (range: DayRange | null) =>
     queryFn: () => Effect.runPromise(api.read.projectKeys({ query: rangeFilter(range) })),
   });
 
-export const projectsQuery = (range: DayRange | null) =>
-  queryOptions({
-    queryKey: [...queryKeys.projects, range],
-    queryFn: () => Effect.runPromise(api.read.listProjects({ query: rangeFilter(range) })),
-  });
-
 export const machineQuery = (id: string, range: DayRange | null, timeZone: string) =>
   queryOptions({
     queryKey: [...queryKeys.machine, id, range, timeZone],

@@ -19,13 +19,13 @@ func TestHashOrdinaryRefusesLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "dir"), filepath.Join(root, "link")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, _, err := HashOrdinary(t.Context(), root, filepath.Join("link", "file")); !errors.Is(err, ErrNotOrdinary) {
+	if _, _, _, err := HashOrdinary(t.Context(), root, filepath.Join("link", "file")); !errors.Is(err, ErrNotOrdinary) {
 		t.Fatalf("followed ancestor link: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(root, "dir", "file"), filepath.Join(root, "file-link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := HashOrdinary(t.Context(), root, "file-link"); !errors.Is(err, ErrNotOrdinary) {
+	if _, _, _, err := HashOrdinary(t.Context(), root, "file-link"); !errors.Is(err, ErrNotOrdinary) {
 		t.Fatalf("followed file link: %v", err)
 	}
 }
@@ -33,7 +33,7 @@ func TestHashOrdinaryRefusesLinks(t *testing.T) {
 func TestHashOrdinaryCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, n, err := HashOrdinary(ctx, t.TempDir(), "absent"); !errors.Is(err, context.Canceled) || n != 0 {
+	if _, n, _, err := HashOrdinary(ctx, t.TempDir(), "absent"); !errors.Is(err, context.Canceled) || n != 0 {
 		t.Fatalf("%d, %v", n, err)
 	}
 }

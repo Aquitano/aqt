@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/ingest"
 )
 
@@ -48,74 +50,27 @@ type MailProvenance struct {
 	Native     bool     `json:"native" doc:"The thread id came from the provider (Gmail), not from reply headers."`
 }
 
-func (s *Store) loadMailProvenance(ctx context.Context, messages []MessageDetail) error {
-	ids := make([]int64, len(messages))
-	positions := make(map[int64]int, len(messages))
-	for index, message := range messages {
-		ids[index], positions[message.ID] = message.ID, index
-	}
-	rows, err := s.pool.Query(ctx, `select message_id, header_id, in_reply_to, reference_ids, native
-		from mail_details where message_id = any($1)`, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var provenance MailProvenance
-		if err := rows.Scan(&id, &provenance.MessageID, &provenance.InReplyTo, &provenance.References, &provenance.Native); err != nil {
-			return err
-		}
-		messages[positions[id]].Mail = &provenance
-	}
-	return rows.Err()
-}
-
-func (s *Store) ResolveMailMessage(ctx context.Context, source, messageID, externalID string) (int64, error) {
-	id, err := s.FindByEmailMessageID(ctx, source, messageID)
-	if err != nil || id != 0 {
-		return id, err
-	}
-	return s.FindMessageID(ctx, source, externalID)
-}
-
 func (s *Store) ListMailboxes(ctx context.Context, source string) ([]Mailbox, error) {
 	if err := ingest.ValidSource(source); err != nil {
-		return nil, err
+		return nil, fail.Invalidf("%v", err)
 	}
-	rows, err := s.pool.Query(ctx, `select b.id,b.source,b.kind,b.path,count(m.message_id)
+	return collect[Mailbox](ctx, s.pool, `select b.id,b.source,b.kind,b.path,count(m.message_id)
 		from mailboxes b left join mailbox_messages m on m.mailbox_id=b.id
 		where b.source=$1 group by b.id order by b.kind,b.path,b.id`, source)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	mailboxes := []Mailbox{}
-	for rows.Next() {
-		var mailbox Mailbox
-		if err := rows.Scan(&mailbox.ID, &mailbox.Source, &mailbox.Kind, &mailbox.Path, &mailbox.Count); err != nil {
-			return nil, err
-		}
-		mailboxes = append(mailboxes, mailbox)
-	}
-	return mailboxes, rows.Err()
 }
 
 func (s *Store) validateMailbox(ctx context.Context, source string, id int64) error {
 	if id == 0 {
 		return nil
 	}
-	var valid bool
-	if err := s.pool.QueryRow(ctx, `select exists(select 1 from mailboxes where id=$1 and source=$2)`, id, source).Scan(&valid); err != nil {
-		return err
-	}
-	if !valid {
+	valid, err := value[bool](ctx, s.pool, `select exists(select 1 from mailboxes where id=$1 and source=$2)`, id, source)
+	if err == nil && !valid {
 		return ErrMailboxSource
 	}
-	return nil
+	return err
 }
 
-var ErrMailboxSource = fmt.Errorf("mailbox does not belong to the selected source")
+var ErrMailboxSource = fail.Invalidf("mailbox does not belong to the selected source")
 
 func mailPredicates(m string, mailboxID int64, subject string, hasAttachment *bool, next func(any) string) string {
 	query := ""
@@ -131,38 +86,11 @@ func mailPredicates(m string, mailboxID int64, subject string, hasAttachment *bo
 	return query
 }
 
-func (s *Store) loadMailboxes(ctx context.Context, messages []MessageDetail) error {
-	if len(messages) == 0 {
-		return nil
-	}
-	ids := make([]int64, len(messages))
-	positions := make(map[int64]int, len(messages))
-	for index, message := range messages {
-		ids[index], positions[message.ID] = message.ID, index
-	}
-	rows, err := s.pool.Query(ctx, `select membership.message_id,b.id,b.source,b.kind,b.path
-		from mailbox_messages membership join mailboxes b on b.id=membership.mailbox_id
-		where membership.message_id=any($1) order by b.kind,b.path,b.id`, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var messageID int64
-		var mailbox Mailbox
-		if err := rows.Scan(&messageID, &mailbox.ID, &mailbox.Source, &mailbox.Kind, &mailbox.Path); err != nil {
-			return err
-		}
-		messages[positions[messageID]].Mailboxes = append(messages[positions[messageID]].Mailboxes, mailbox)
-	}
-	return rows.Err()
-}
-
 func persistMailboxObservation(ctx context.Context, tx pgx.Tx, message Message, observation *MailboxObservation) error {
 	if observation == nil {
 		return nil
 	}
-	paths := append([]string{}, observation.Paths...)
+	paths := slices.Clone(observation.Paths)
 	for i, path := range paths {
 		if observation.Kind == "imap" && strings.EqualFold(path, "INBOX") {
 			paths[i] = "INBOX"

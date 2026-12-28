@@ -1,5 +1,6 @@
 import { fakeBrowser } from "@webext-core/fake-browser";
-import { indexedDB } from "fake-indexeddb";
+import "fake-indexeddb/auto";
+import { openDB } from "idb";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 
 import type { CapturePayload, PageViewEvent, TrackerEvent } from "./events.ts";
@@ -7,7 +8,7 @@ import { forgets } from "./privacy.ts";
 import type { Rule } from "./rules.ts";
 import { defaultSettings } from "./settings.ts";
 
-Object.assign(globalThis, { chrome: fakeBrowser, browser: fakeBrowser, indexedDB });
+Object.assign(globalThis, { chrome: fakeBrowser, browser: fakeBrowser });
 const {
   dueEvents,
   enqueueCapture,
@@ -72,21 +73,9 @@ beforeEach(async () => {
   await rulesStore.set({ fetchedAt: timestamp, rules: [article] });
   await tabStore(1).set({ tabSessionId: "tab", pageView: { event: pageView, titled: false } });
   await pendingCounts();
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open("tracker-outbox");
-    request.addEventListener("success", () => {
-      const db = request.result;
-      const transaction = db.transaction(["events", "captures"], "readwrite");
-      transaction.objectStore("events").clear();
-      transaction.objectStore("captures").clear();
-      transaction.addEventListener("complete", () => {
-        db.close();
-        resolve();
-      });
-      transaction.addEventListener("error", () => reject(transaction.error));
-    });
-    request.addEventListener("error", () => reject(request.error));
-  });
+  const outbox = await openDB("tracker-outbox");
+  await Promise.all([outbox.clear("events"), outbox.clear("captures")]);
+  outbox.close();
 });
 
 afterEach(() => vi.useRealTimers());

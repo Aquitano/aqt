@@ -76,13 +76,9 @@ func joinThread(ctx context.Context, tx pgx.Tx, m Message, mail Mail) (string, e
 	if mail.HeaderID != "" {
 		ids = append(ids, mail.HeaderID)
 	}
-	rows, err := tx.Query(ctx, `select distinct m.thread_id from mail_details d join messages m on m.id = d.message_id
+	threads, err := values[string](ctx, tx, `select distinct m.thread_id from mail_details d join messages m on m.id = d.message_id
 		where d.source = $1 and not d.native and (d.header_id = any($2) or d.reply_ids && $2::text[])
 		order by 1`, m.Source, ids)
-	if err != nil {
-		return "", err
-	}
-	threads, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return "", err
 	}

@@ -2,9 +2,6 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// The timer tab: a Focus/Break selector, a scrubbable tick dial, and the
-/// running countdown. Phase decisions live in `PomodoroPolicy`; the view only
-/// renders `TimerManager`'s published state.
 struct TimerPanelView: View {
     @Environment(TimerManager.self) private var timer
     @Environment(Settings.self) private var settings
@@ -38,8 +35,6 @@ struct TimerPanelView: View {
         .animation(NotchAnimation.morph(reduceMotion: reduceMotion), value: timer.runState)
     }
 
-    // MARK: - Derived
-
     private static func tint(for phase: PomodoroPhase) -> Color {
         switch phase {
         case .focus: .orange
@@ -51,8 +46,6 @@ struct TimerPanelView: View {
         Self.tint(for: timer.activePhase ?? timer.selectedPhase)
     }
 
-    /// The dial edits the phase's saved duration directly, so the last choice
-    /// per phase survives relaunches.
     private var minutesBinding: Binding<Int> {
         let settings = Bindable(settings)
         switch timer.selectedPhase {
@@ -60,8 +53,6 @@ struct TimerPanelView: View {
         case .rest: return settings.widgets.pomodoroBreakMinutes
         }
     }
-
-    // MARK: - Idle
 
     private var phasePicker: some View {
         ZStack {
@@ -94,8 +85,6 @@ struct TimerPanelView: View {
                 .padding(.horizontal, 14)
                 .frame(height: 28)
                 .background {
-                    // One shared highlight that glides between the chips as the
-                    // phase changes, mirroring the tab strip's selection pill.
                     if selected {
                         Capsule(style: .continuous)
                             .fill(chipTint.opacity(0.22))
@@ -127,9 +116,7 @@ struct TimerPanelView: View {
 
             Spacer()
 
-            // Rolls only inside animated transactions (the phase-switch glide);
-            // scrub and scroll updates carry no animation so fast changes stay
-            // a crisp direct readout instead of mushing digit transitions.
+            // Scrub and scroll updates carry no animation, so only the phase switch rolls.
             Text(String(format: "%d:00", minutesBinding.wrappedValue))
                 .font(.system(size: 34, weight: .bold, design: .rounded))
                 .monospacedDigit()
@@ -138,8 +125,6 @@ struct TimerPanelView: View {
         }
         .padding(.horizontal, Theme.Spacing.tiny)
     }
-
-    // MARK: - Running
 
     private var runningHeader: some View {
         ZStack {
@@ -175,7 +160,6 @@ struct TimerPanelView: View {
                 .font(.system(size: 40, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(tint.opacity(paused ? 0.5 : 1))
-                // Digits roll downward each second instead of hard-cutting.
                 .contentTransition(.numericText(countsDown: true))
                 .animation(
                     reduceMotion ? nil : .smooth(duration: 0.35),
@@ -218,8 +202,6 @@ struct TimerPanelView: View {
         }
     }
 
-    /// One dot per completed focus session, capped so a long day stays a hint,
-    /// not a scoreboard.
     private var sessionDots: some View {
         HStack(spacing: 4) {
             ForEach(0 ..< min(timer.completedFocusSessions, 6), id: \.self) { _ in
@@ -247,13 +229,6 @@ enum TimerDialScroll {
     static let precise = "precise"
 }
 
-/// Horizontal tape-measure dial: one tick per minute, labels every five, the
-/// selected minute centered over a fixed indicator. Dragging scrubs the value,
-/// the scroll wheel nudges it while the timer tab is open, and each snapped
-/// minute taps the haptic engine. Dragging tracks the finger 1:1; scroll and
-/// accessibility steps glide the tape to the new minute (the animatable
-/// offset retargets smoothly under rapid wheel events), and the phase switch
-/// glides via the chip's animated transaction.
 private struct TimerDial: View {
     @Binding var minutes: Int
     let range: ClosedRange<Int>
@@ -321,10 +296,7 @@ private struct TimerDial: View {
     }
 }
 
-/// The drawn tape. `offsetMinutes` is the animatable position of the scale, so
-/// SwiftUI interpolates it frame by frame; emphasis (tick height, label color)
-/// derives from continuous distance to the centerline and rolls across the
-/// tape as it moves.
+/// SwiftUI interpolates `offsetMinutes` frame by frame.
 private struct DialScale: View, @MainActor Animatable {
     var offsetMinutes: CGFloat
     let range: ClosedRange<Int>
@@ -353,8 +325,7 @@ private struct DialScale: View, @MainActor Animatable {
             let x = centerX + (CGFloat(value) - offsetMinutes) * tickSpacing
             guard x > -tickSpacing, x < size.width + tickSpacing else { continue }
 
-            // Continuous emphasis: 1 at the centerline, 0 one tick away — the
-            // white highlight hands over smoothly while the tape glides.
+            // 1 at the centerline, 0 one tick away.
             let distance = abs(x - centerX)
             let emphasis = max(0, 1 - distance / tickSpacing)
             let nearCenter = distance < tickSpacing * 2.5

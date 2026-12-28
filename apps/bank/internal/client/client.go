@@ -206,12 +206,11 @@ func (c *Client) do(ctx context.Context, method string, r request) (*http.Respon
 // a caller tests it the way it would test the store's. Body is the tagged
 // JSON as the server sent it, fields of the failure's kind included.
 type Error struct {
-	Status   int
-	Tag      string
-	Message  string
-	Recovery *httpapi.Recovery
-	Body     json.RawMessage
-	cause    error
+	Status  int
+	Tag     string
+	Message string
+	Body    json.RawMessage
+	cause   error
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -255,9 +254,8 @@ func decodeFailure(resp *http.Response) *Error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	e := &Error{Status: resp.StatusCode, Message: resp.Status}
 	var tagged struct {
-		Tag      string            `json:"_tag"`
-		Message  string            `json:"message"`
-		Recovery *httpapi.Recovery `json:"recovery"`
+		Tag     string `json:"_tag"`
+		Message string `json:"message"`
 	}
 	if json.Unmarshal(body, &tagged) != nil || tagged.Tag == "" {
 		// Something between the client and bank serve answered, such as a proxy.
@@ -266,7 +264,7 @@ func decodeFailure(resp *http.Response) *Error {
 		}
 		return e
 	}
-	e.Tag, e.Message, e.Recovery, e.Body = tagged.Tag, tagged.Message, tagged.Recovery, bytes.TrimSpace(body)
+	e.Tag, e.Message, e.Body = tagged.Tag, tagged.Message, bytes.TrimSpace(body)
 	return e
 }
 

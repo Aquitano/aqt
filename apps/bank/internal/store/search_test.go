@@ -1,9 +1,13 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 )
 
 func TestSnippet(t *testing.T) {
@@ -81,4 +85,24 @@ func TestSnippet(t *testing.T) {
 			t.Errorf("got %q, want the head of the body", got)
 		}
 	})
+}
+
+// A day is the server's day on every route, so the same --since selects the
+// same messages in a search and in a listing.
+func TestParseBoundaryReadsADayInTheServersZone(t *testing.T) {
+	previous := time.Local
+	time.Local = time.FixedZone("test", 2*60*60)
+	t.Cleanup(func() { time.Local = previous })
+	for in, want := range map[string]time.Time{
+		"":                          {},
+		"2026-08-14":                time.Date(2026, 8, 13, 22, 0, 0, 0, time.UTC),
+		"2026-08-14T09:00:00+01:00": time.Date(2026, 8, 14, 8, 0, 0, 0, time.UTC),
+	} {
+		if got, err := ParseBoundary(in); err != nil || !got.Equal(want) {
+			t.Errorf("%q: %v, %v, want %v", in, got, err, want)
+		}
+	}
+	if _, err := ParseBoundary("yesterday"); !errors.Is(err, fail.ErrInvalid) {
+		t.Errorf("yesterday: %v, want invalid input", err)
+	}
 }

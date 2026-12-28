@@ -3,7 +3,6 @@ import * as THREE from "three";
 
 import type { ArtworkData } from "../types";
 import { LOADING_CANVAS_COLOR, MISSING_PLATE_COLOR } from "./constants";
-import { imageLadder } from "./content";
 import { roomWindow } from "./room-window";
 
 /** Paintings within this many doorways of the player's room keep their
@@ -16,7 +15,7 @@ export const FULL_LOAD_OFF = 18;
 /** Full images are requested only for the hovered / inspected work and stay
  * resident afterwards (re-hover is instant) until this many are held. */
 export const MAX_RESIDENT_FULL = 3;
-export const DEFAULT_BYTE_BUDGET = 256 * 1024 * 1024;
+const BYTE_BUDGET = 256 * 1024 * 1024;
 /** Once over budget, evict down to this fraction so a single new load doesn't
  * immediately tip the budget again. */
 const BUDGET_RELEASE = 0.9;
@@ -153,19 +152,17 @@ export function estimateTextureBytes(width: number, height: number): number {
   return width * height * 4 * 1.33;
 }
 
-type Resident = { texture: THREE.Texture; bytes: number };
-
 type LevelUrls = Partial<Record<StreamLevel, string>>;
 
 /** One GPU texture per URL, shared by every painting that shows the same
  * image (a work hung twice) and released when the last one lets go. */
-type SharedTexture = Resident & { refs: number };
+type SharedTexture = { url: string; texture: THREE.Texture; bytes: number; refs: number };
 
 type Entry = {
   index: number;
   urls: LevelUrls;
   failed: Set<StreamLevel>;
-  resident: Map<StreamLevel, Resident>;
+  resident: Map<StreamLevel, SharedTexture>;
   /** Token per in-flight request so a late result for an evicted or
    * re-requested level is recognised and dropped. */
   loading: Map<StreamLevel, object>;
@@ -190,7 +187,6 @@ export type TextureStreamerOptions = {
   invalidate: () => void;
   /** Every image URL of this painting failed (or it never had one). */
   onMissing: (index: number) => void;
-  byteBudget?: number;
 };
 
 function solidTexture(hex: string): THREE.DataTexture {
@@ -221,16 +217,18 @@ function missingPlateTexture(): THREE.DataTexture {
   return missingTexture;
 }
 
-/** Distinct URLs per level, collapsing a level onto the lower one when they
- * share a URL (e.g. no mid variant yet, so mid === full). */
+/** The URL of each level: `mid` (≤1024px) is what a nearby painting shows,
+ * `full` (≤2048px) is for hover and inspect. A level that would repeat a lower
+ * one's URL is left out. */
 function distinctLadder(artwork: ArtworkData | undefined) {
   const urls: LevelUrls = {};
   if (!artwork) return urls;
-  const ladder = imageLadder(artwork);
-  if (ladder.thumb) urls.thumb = ladder.thumb;
-  if (ladder.mid && ladder.mid !== ladder.thumb) urls.mid = ladder.mid;
-  if (ladder.full && ladder.full !== ladder.mid && ladder.full !== ladder.thumb)
-    urls.full = ladder.full;
+  const { thumbnailUrl, midUrl, imageUrl } = artwork;
+  const ladder = { thumb: thumbnailUrl ?? imageUrl, mid: midUrl ?? imageUrl, full: imageUrl };
+  for (const level of LEVELS) {
+    const url = ladder[level];
+    if (url && !Object.values(urls).includes(url)) urls[level] = url;
+  }
   return urls;
 }
 
@@ -251,22 +249,18 @@ export class TextureStreamer {
   private readonly loader = new THREE.ImageBitmapLoader()
     .setCrossOrigin("use-credentials")
     .setOptions({ imageOrientation: "flipY" });
-  private readonly byteBudget: number;
   private disposed = false;
 
   constructor(private readonly opts: TextureStreamerOptions) {
-    this.byteBudget = opts.byteBudget ?? DEFAULT_BYTE_BUDGET;
-    this.entries = opts.world.paintings.map((p, index) => {
-      return {
-        index,
-        urls: distinctLadder(opts.artworkById.get(p.artworkId)),
-        failed: new Set(),
-        resident: new Map(),
-        loading: new Map(),
-        applied: null,
-        missing: false,
-      };
-    });
+    this.entries = opts.world.paintings.map((p, index) => ({
+      index,
+      urls: distinctLadder(opts.artworkById.get(p.artworkId)),
+      failed: new Set(),
+      resident: new Map(),
+      loading: new Map(),
+      applied: null,
+      missing: false,
+    }));
     for (const entry of this.entries) {
       if (this.available(entry).length === 0) this.markMissing(entry);
     }
@@ -296,7 +290,7 @@ export class TextureStreamer {
       player: view.player,
       nearRooms: new Set(roomWindow(world, view.roomIndex, NEAR_ROOM_WINDOW)),
       protectedIndices,
-      byteBudget: this.byteBudget,
+      byteBudget: BYTE_BUDGET,
     });
     for (const r of plan.evict) {
       const entry = this.entries[r.index];
@@ -347,6 +341,7 @@ export class TextureStreamer {
         let decoded = this.shared.get(url);
         if (!decoded) {
           decoded = {
+            url,
             texture: this.createTexture(bitmap),
             bytes: estimateTextureBytes(bitmap.width, bitmap.height),
             refs: 0,
@@ -386,20 +381,18 @@ export class TextureStreamer {
 
   private retain(entry: Entry, level: StreamLevel, shared: SharedTexture) {
     shared.refs++;
-    entry.resident.set(level, { texture: shared.texture, bytes: shared.bytes });
+    entry.resident.set(level, shared);
     this.apply(entry);
   }
 
   private evict(entry: Entry, level: StreamLevel) {
     entry.loading.delete(level);
-    const resident = entry.resident.get(level);
-    if (!resident) return;
+    const shared = entry.resident.get(level);
+    if (!shared) return;
     entry.resident.delete(level);
-    const url = entry.urls[level];
-    const shared = url ? this.shared.get(url) : undefined;
-    if (shared && --shared.refs <= 0) {
+    if (--shared.refs === 0) {
       shared.texture.dispose();
-      if (url) this.shared.delete(url);
+      this.shared.delete(shared.url);
     }
     this.apply(entry);
   }
@@ -409,10 +402,7 @@ export class TextureStreamer {
   private apply(entry: Entry) {
     const material = this.opts.materials[entry.index];
     if (!material) return;
-    let best: StreamLevel | null = null;
-    for (const level of entry.resident.keys()) {
-      if (best === null || RANK[level] > RANK[best]) best = level;
-    }
+    const best = LEVELS.findLast((level) => entry.resident.has(level)) ?? null;
     if (best === entry.applied && best !== null) return;
     entry.applied = best;
     const resident = best ? entry.resident.get(best) : undefined;

@@ -79,57 +79,36 @@ func (s *Store) Redundancy(ctx context.Context, o RedundancyOptions) (Redundancy
 		return r, err
 	}
 	page := ` limit ` + q.next(o.Limit) + ` offset ` + q.next(o.Offset)
-	rows, err := tx.Query(ctx, cte+`select id, encode(blake3,'hex'), size_bytes, volumes, copies
+	r.Content, err = collect[RedundancyContent](ctx, tx, cte+`select id, encode(blake3,'hex') as blake3, size_bytes as size, volumes, copies
  from held where volumes < 2 order by size_bytes desc, id`+page, q.args...)
 	if err != nil {
 		return r, err
 	}
-	r.Content, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (RedundancyContent, error) {
-		var c RedundancyContent
-		err := row.Scan(&c.ID, &c.BLAKE3, &c.Size, &c.Volumes, &c.Copies)
-		return c, err
-	})
-	if err != nil {
-		return r, err
+	ids := make([]int64, len(r.Content))
+	for i := range r.Content {
+		ids[i] = r.Content[i].ID
+		r.Content[i].Locations = []RedundancyLocation{}
 	}
-	if len(r.Content) > 0 {
-		ids := make([]int64, len(r.Content))
-		for i := range r.Content {
-			ids[i] = r.Content[i].ID
-			r.Content[i].Locations = []RedundancyLocation{}
-		}
-		rows, err := tx.Query(ctx, `select places.*, selected.ordinality
- from unnest($1::bigint[]) with ordinality selected(content_id, ordinality)
- cross join lateral (select `+hitColumns+`, e.updated_scan, sc.started_at`+hitFrom+`
+	locations, err := collect[struct {
+		RedundancyLocation
+		Position int64
+	}](ctx, tx, `select places.*, selected.position
+ from unnest($1::bigint[]) with ordinality selected(content_id, position)
+ cross join lateral (select `+hitColumns+`, e.updated_scan, sc.started_at as updated`+hitFrom+`
  join scans sc on sc.id = e.updated_scan
  where e.content_id = selected.content_id and e.kind = 'file' and e.missing_scan is null and e.hash_state = 'done'
  order by e.volume_id, e.path collate "C", e.id limit $2) places
- order by selected.ordinality, places.volume_id, places.path collate "C", places.id`, ids, r.LocationLimit)
-		if err != nil {
-			return r, err
-		}
-		for rows.Next() {
-			var l RedundancyLocation
-			var position int64
-			h, err := scanHit(rows, &l.UpdatedScan, &l.Updated, &position)
-			if err != nil {
-				rows.Close()
-				return r, err
-			}
-			l.Hit = h
-			r.Content[position-1].Locations = append(r.Content[position-1].Locations, l)
-		}
-		if err := rows.Err(); err != nil {
-			return r, err
-		}
-	}
-	rows, err = tx.Query(ctx, cte+`select `+hitColumns+`, e.updated_scan, sc.started_at`+hitFrom+`
- join scans sc on sc.id = e.updated_scan where e.id in (select id from selected where content_id is null)
- order by e.size_bytes desc, e.id`+page, q.args...)
+ order by selected.position, places.volume_id, places.path collate "C", places.id`, ids, r.LocationLimit)
 	if err != nil {
 		return r, err
 	}
-	r.Unknown, err = pgx.CollectRows(rows, scanRedundancyLocation)
+	for _, l := range locations {
+		c := &r.Content[l.Position-1]
+		c.Locations = append(c.Locations, l.RedundancyLocation)
+	}
+	r.Unknown, err = collect[RedundancyLocation](ctx, tx, cte+`select `+hitColumns+`, e.updated_scan, sc.started_at as updated`+hitFrom+`
+ join scans sc on sc.id = e.updated_scan where e.id in (select id from selected where content_id is null)
+ order by e.size_bytes desc, e.id`+page, q.args...)
 	if err != nil {
 		return r, err
 	}
@@ -137,11 +116,4 @@ func (s *Store) Redundancy(ctx context.Context, o RedundancyOptions) (Redundancy
 		r.Unknown[i].Ref = ""
 	}
 	return r, tx.Commit(ctx)
-}
-
-func scanRedundancyLocation(row pgx.CollectableRow) (RedundancyLocation, error) {
-	var l RedundancyLocation
-	h, err := scanHit(row, &l.UpdatedScan, &l.Updated)
-	l.Hit = h
-	return l, err
 }

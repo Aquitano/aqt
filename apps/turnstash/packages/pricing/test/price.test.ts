@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { emptyUsage } from "@aqt/turnstash-core";
+import { emptyUsage, type UnpricedReason } from "@aqt/turnstash-core";
 
 import {
-  bundledCatalog,
   bundledEntries,
   type Catalog,
   catalogVersion,
@@ -14,7 +13,7 @@ import { refreshedEntries } from "../src/litellm.ts";
 import { lookupPrice, priceRequest, repricedModels } from "../src/price.ts";
 import { resolveModel } from "../src/resolve.ts";
 
-const catalog = bundledCatalog;
+const catalog = makeCatalog(bundledEntries);
 const priced = (
   from: Catalog,
   modelRaw: string,
@@ -25,6 +24,13 @@ const priced = (
   if (valuation.kind !== "priced") throw new Error(`expected priced, got ${valuation.reason}`);
   return valuation;
 };
+const unpriced = (reason: UnpricedReason, priceKey: string | null = null) => ({
+  kind: "unpriced" as const,
+  reason,
+  priceKey,
+});
+const valued = (from: Catalog, modelRaw: string) =>
+  priceRequest(from, { modelRaw, usage: emptyUsage });
 
 test("every bundled fallback row beats a shorter primary key", () => {
   for (const [model, tuple] of Object.entries(bundledEntries.fallback)) {
@@ -53,16 +59,8 @@ test("variants resolve before prefix fallback, and free and exacto suffixes are 
   });
   expect(priced(routed, "openrouter/vendor/model:exacto", million).costUsd).toBeCloseTo(5);
   for (const modelRaw of ["openrouter/vendor/model:free", "openrouter/vendor/unknown:free"])
-    expect(priceRequest(routed, { modelRaw, usage: emptyUsage })).toMatchObject({
-      kind: "unpriced",
-      reason: "free_model",
-    });
-  expect(
-    priceRequest(routed, { modelRaw: "ollama/model:latest", usage: emptyUsage }),
-  ).toMatchObject({
-    kind: "unpriced",
-    reason: "local_model",
-  });
+    expect(valued(routed, modelRaw)).toEqual(unpriced("free_model"));
+  expect(valued(routed, "ollama/model:latest")).toEqual(unpriced("local_model"));
 });
 
 test("OpenCode and Pi route names preserve regional and Vertex rows", () => {
@@ -73,13 +71,13 @@ test("OpenCode and Pi route names preserve regional and Vertex rows", () => {
     expect(priced(catalog, model, million).costUsd).toBeCloseTo(expected.costUsd);
     expect(resolveModel(catalog, model)).toEqual({
       modelId: "claude-sonnet-4-5",
-      route: { id: "bedrock", label: "Bedrock", variant: "us" },
+      route: "bedrock",
     });
   }
   expect(priced(catalog, "google-vertex/gemini-2.5-pro", million).costUsd).toBeCloseTo(
     priced(catalog, "vertex_ai/gemini-2.5-pro", million).costUsd,
   );
-  expect(resolveModel(catalog, "google-vertex/gemini-2.5-pro").route?.id).toBe("vertex");
+  expect(resolveModel(catalog, "google-vertex/gemini-2.5-pro").route).toBe("vertex");
   expect(resolveModel(catalog, "anthropic.claude-opus-4-6-v1").modelId).toBe("claude-opus-4-6");
   expect(resolveModel(catalog, "amazon-bedrock/claude-opus-4-6-v1").modelId).toBe(
     "claude-opus-4-6",
@@ -134,20 +132,20 @@ test("Bedrock cross-region ids price at the Bedrock row and resolve to the base 
   expect(priced(regional, raw, { inputTokens: 1_000_000 }).breakdown.inputUsd).toBeCloseTo(1.1);
   expect(resolveModel(regional, raw)).toEqual({
     modelId: "claude-sonnet-4-5",
-    route: { id: "bedrock", label: "Bedrock", variant: "us" },
+    route: "bedrock",
   });
-  expect(resolveModel(regional, "claude-sonnet-4-5", "amazon-bedrock").route?.id).toBe("bedrock");
+  expect(resolveModel(regional, "claude-sonnet-4-5", "amazon-bedrock").route).toBe("bedrock");
 });
 
 test("aliases, gateway prefixes and vertex pins collapse to one model id", () => {
   expect(resolveModel(catalog, "Claude Sonnet 4.5").modelId).toBe("claude-sonnet-4-5");
   expect(resolveModel(catalog, "openrouter/anthropic/claude-opus-4.6")).toEqual({
     modelId: "claude-opus-4-6",
-    route: { id: "openrouter", label: "OpenRouter" },
+    route: "openrouter",
   });
   expect(resolveModel(catalog, "claude-sonnet-4-5@20250929")).toEqual({
     modelId: "claude-sonnet-4-5",
-    route: { id: "vertex", label: "Vertex AI" },
+    route: "vertex",
   });
   expect(resolveModel(catalog, "GPT-5.3 Codex (high reasoning)").modelId).toBe("gpt-5.3-codex");
   expect(lookupPrice(catalog, "cliproxy/zcode/glm-5.3")?.priceKey).toBe("z-ai/glm-5.3");
@@ -169,37 +167,19 @@ test("fast mode applies the catalog multiplier and reasoning is not billed twice
 });
 
 test("unknown, local and zero-rate models come back unpriced with a reason", () => {
-  expect(priceRequest(catalog, { modelRaw: "totally-made-up-9000", usage: emptyUsage })).toEqual({
-    kind: "unpriced",
-    reason: "unknown_model",
-    priceKey: null,
-  });
-  expect(priceRequest(catalog, { modelRaw: "qwen3.6:35b-a3b-bf16", usage: emptyUsage })).toEqual({
-    kind: "unpriced",
-    reason: "local_model",
-    priceKey: null,
-  });
-  expect(
-    priceRequest(catalog, { modelRaw: "opencode/x-preview-f-free", usage: emptyUsage }),
-  ).toEqual({ kind: "unpriced", reason: "free_model", priceKey: null });
+  expect(valued(catalog, "totally-made-up-9000")).toEqual(unpriced("unknown_model"));
+  expect(valued(catalog, "qwen3.6:35b-a3b-bf16")).toEqual(unpriced("local_model"));
+  expect(valued(catalog, "opencode/x-preview-f-free")).toEqual(unpriced("free_model"));
   expect(resolveModel(catalog, "github-copilot/claude-sonnet-4.5").modelId).toBe(
     "claude-sonnet-4-5",
   );
   const stubbed = makeCatalog({ primary: { "free-stub": [0, 0, null, null, null] }, fallback: {} });
-  expect(priceRequest(stubbed, { modelRaw: "free-stub", usage: emptyUsage })).toEqual({
-    kind: "unpriced",
-    reason: "zero_rate",
-    priceKey: "free-stub",
-  });
+  expect(valued(stubbed, "free-stub")).toEqual(unpriced("zero_rate", "free-stub"));
 });
 
 test("a model or route hint named after an Object.prototype member is unknown, not a crash", () => {
   for (const name of ["toString", "constructor", "__proto__"]) {
-    expect(priceRequest(catalog, { modelRaw: name, usage: emptyUsage })).toEqual({
-      kind: "unpriced",
-      reason: "unknown_model",
-      priceKey: null,
-    });
+    expect(valued(catalog, name)).toEqual(unpriced("unknown_model"));
     expect(resolveModel(catalog, name, name)).toEqual({ modelId: name, route: null });
   }
 });
@@ -282,10 +262,7 @@ test("cloud aliases price normally while quantized local variants stay unpriced"
     expect(priced(catalog, model, { inputTokens: 1_000 })).toEqual(expected);
   }
   for (const modelRaw of ["gpt-5.5:latest", "gpt-5.5-q4_K_M", "omniroute:qwen3:8b"]) {
-    expect(priceRequest(catalog, { modelRaw, usage: emptyUsage })).toMatchObject({
-      kind: "unpriced",
-      reason: "local_model",
-    });
+    expect(valued(catalog, modelRaw)).toEqual(unpriced("local_model"));
   }
 });
 
@@ -305,21 +282,17 @@ test("user rules beat the catalog: rates, aliases, classifications and the versi
   expect(priceRequest(ruled, { modelRaw: "opencode-go/qwen38-27b", usage: million })).toMatchObject(
     { kind: "priced", priceKey: "user:qwen38-27b", costUsd: 3 },
   );
-  expect(priceRequest(ruled, { modelRaw: "claude-sonnet-4-5", usage: million })).toEqual({
-    kind: "unpriced",
-    reason: "zero_rate",
-    priceKey: "user:claude-sonnet-4-5",
-  });
+  expect(valued(ruled, "claude-sonnet-4-5")).toEqual(
+    unpriced("zero_rate", "user:claude-sonnet-4-5"),
+  );
   const bedrock = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
   expect(priceRequest(ruled, { modelRaw: bedrock, usage: million })).toMatchObject({
     kind: "priced",
     priceKey: bedrock,
   });
-  expect(priceRequest(ruled, { modelRaw: "codex-auto-review", usage: million })).toEqual({
-    kind: "unpriced",
-    reason: "subscription_model",
-    priceKey: "user:codex-auto-review",
-  });
+  expect(valued(ruled, "codex-auto-review")).toEqual(
+    unpriced("subscription_model", "user:codex-auto-review"),
+  );
 
   const aliased = priceRequest(ruled, { modelRaw: "my-proxy-model", usage: million });
   expect(aliased).toEqual(priceRequest(ruled, { modelRaw: "claude-opus-5", usage: million }));
@@ -339,11 +312,7 @@ test("user rules win over prompt tiers, alias targets keep their case and unpric
   expect(
     priceRequest(ruled, { modelRaw: "grok-4.6", usage: { ...emptyUsage, inputTokens: 300_000 } }),
   ).toMatchObject({ kind: "priced", costUsd: 0.3 });
-  expect(priceRequest(ruled, { modelRaw: "proxy-gpt", usage: emptyUsage })).toEqual({
-    kind: "unpriced",
-    reason: "subscription_model",
-    priceKey: "user:gpt-5.5",
-  });
+  expect(valued(ruled, "proxy-gpt")).toEqual(unpriced("subscription_model", "user:gpt-5.5"));
   expect(resolveModel(ruled, "openrouter/weird-model").modelId).toBe("claude-opus-5");
-  expect(resolveModel(ruled, "openrouter/weird-model").route?.id).toBe("openrouter");
+  expect(resolveModel(ruled, "openrouter/weird-model").route).toBe("openrouter");
 });

@@ -13,12 +13,11 @@ import { ScrollArea } from "@aqt/ui/components/scroll-area";
 import { Textarea } from "@aqt/ui/components/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ImageIcon, Link2, Loader2, TriangleAlert, Upload, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { isMacPlatform } from "@/hooks/use-hotkeys";
-
-import { type ImportItem, type ImportStatus, MAX_QUEUE, useImportQueue } from "./use-import-queue";
+import { type ImportItem, MAX_QUEUE, parseUrls } from "./import-queue";
+import { useImportQueue } from "./use-import-queue";
 
 export type ImportTarget = {
   /** Where new artworks land, surfaced in the dialog (e.g. a gallery name). */
@@ -51,63 +50,50 @@ function ImportWorkspace({
 }) {
   const queue = useImportQueue();
   const queryClient = useQueryClient();
-  const fileInputId = useId();
   const urlInputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [urlDraft, setUrlDraft] = useState("");
   const [dragging, setDragging] = useState(false);
-  const dragDepth = useRef(0);
-  const modKey = isMacPlatform() ? "⌘" : "Ctrl";
+  const modKey = /mac|iphone|ipad/i.test(navigator.userAgent) ? "⌘" : "Ctrl";
 
-  // A drag that leaves the window may not fire a final `dragleave`; reset the
-  // overlay on any window-level drag end so the highlight can't get stuck.
-  useEffect(() => {
-    const reset = () => {
-      dragDepth.current = 0;
-      setDragging(false);
-    };
-    window.addEventListener("dragend", reset);
-    window.addEventListener("drop", reset);
-    return () => {
-      window.removeEventListener("dragend", reset);
-      window.removeEventListener("drop", reset);
-    };
-  }, []);
-
-  const pending = queue.counts.ready + queue.counts.error;
+  const total = queue.items.length;
+  const countOf = (status: ImportItem["status"]) =>
+    queue.items.filter((item) => item.status === status).length;
+  const done = countOf("done");
+  const failed = countOf("error");
+  const pending = total - done;
   const canImport = pending > 0 && !queue.isImporting;
 
-  const commitUrlDraft = () => {
-    const before = queue.counts.total;
-    const added = queue.addUrlText(urlDraft);
-    if (added > 0) {
-      setUrlDraft("");
-      toast.success(`Added ${added} URL${added === 1 ? "" : "s"}`);
-      noteIfFull(before, added);
-    } else if (urlDraft.trim()) {
-      toast.error("Enter one http(s) image URL per line");
+  const announceAdded = (count: number) => {
+    if (count === 0) return;
+    toast.success(`Added ${count} ${count === 1 ? "image" : "images"}`);
+    if (total + count >= MAX_QUEUE) {
+      toast(`Queue is full (max ${MAX_QUEUE}). Import these before adding more.`);
     }
+  };
+
+  const commitUrlDraft = () => {
+    if (parseUrls(urlDraft).length === 0) return;
+    announceAdded(queue.addUrlText(urlDraft));
+    setUrlDraft("");
   };
 
   const handleImport = async () => {
     if (!canImport) return;
-    const result = await queue.runImport();
-    if (result.imported > 0) {
-      // Only refetch when something actually imported, so a fully-failed run
-      // doesn't trigger an app-wide refetch.
+    const result = await queue.importAll();
+    const imported = result.importedArtworkIds.length;
+    if (imported > 0) {
       await queryClient.invalidateQueries();
       if (target) await target.onImported(result.importedArtworkIds);
       toast.success(
         target
-          ? `Imported ${result.imported} · added to ${target.label}`
-          : `Imported ${result.imported} into your archive`,
+          ? `Imported ${imported} · added to ${target.label}`
+          : `Imported ${imported} into your archive`,
       );
     }
     if (result.cancelled) {
       toast("Import stopped — the remaining items are kept");
-      return;
-    }
-    if (result.failed > 0) {
+    } else if (result.failed > 0) {
       toast.error(`${result.failed} couldn't be imported — check the highlighted items`);
     } else {
       queue.clear();
@@ -115,29 +101,17 @@ function ImportWorkspace({
     }
   };
 
-  const noteIfFull = (before: number, added: number) => {
-    if (added > 0 && before + added >= MAX_QUEUE) {
-      toast(`Queue is full (max ${MAX_QUEUE}). Import these before adding more.`);
-    }
-  };
-
   const handlePaste = (event: React.ClipboardEvent) => {
-    const data = event.clipboardData;
-    if (data.files.length > 0) {
-      event.preventDefault();
-      const added = queue.addFiles(data.files);
-      if (added > 0) toast.success(`Added ${added} image${added === 1 ? "" : "s"}`);
-      return;
-    }
+    const { files } = event.clipboardData;
     const intoUrlBox =
       event.target instanceof HTMLElement && event.target.closest("[data-url-input]");
-    if (!intoUrlBox) {
-      const added = queue.addUrlText(data.getData("text"));
-      if (added > 0) {
-        event.preventDefault();
-        toast.success(`Added ${added} URL${added === 1 ? "" : "s"}`);
-      }
-    }
+    if (files.length === 0 && intoUrlBox) return;
+    const added =
+      files.length > 0
+        ? queue.addFiles(files)
+        : queue.addUrlText(event.clipboardData.getData("text"));
+    if (files.length > 0 || added > 0) event.preventDefault();
+    announceAdded(added);
   };
 
   return (
@@ -151,27 +125,20 @@ function ImportWorkspace({
         }
       }}
       onPaste={handlePaste}
-      onDragEnter={(event) => {
-        event.preventDefault();
-        dragDepth.current += 1;
-        setDragging(true);
-      }}
+      onDragEnter={() => setDragging(true)}
       onDragOver={(event) => event.preventDefault()}
       onDragLeave={(event) => {
-        event.preventDefault();
-        dragDepth.current -= 1;
-        if (dragDepth.current <= 0) setDragging(false);
+        const { relatedTarget } = event;
+        if (!(relatedTarget instanceof Node && event.currentTarget.contains(relatedTarget))) {
+          setDragging(false);
+        }
       }}
       onDrop={(event) => {
         event.preventDefault();
-        dragDepth.current = 0;
         setDragging(false);
-        const before = queue.counts.total;
-        const added = queue.addFromDataTransfer(event.dataTransfer);
-        if (added > 0) {
-          toast.success(`Added ${added} item${added === 1 ? "" : "s"}`);
-          noteIfFull(before, added);
-        }
+        const { files } = event.dataTransfer;
+        const text = event.dataTransfer.getData("text");
+        announceAdded(queue.addFiles(files) + queue.addUrlText(text));
       }}
     >
       <DialogHeader className="px-5 pt-5 pb-4">
@@ -201,17 +168,13 @@ function ImportWorkspace({
         </button>
         <input
           ref={fileInputRef}
-          id={fileInputId}
           className="sr-only"
           type="file"
           accept="image/jpeg,image/png,image/webp,image/gif"
           multiple
           onChange={(event) => {
-            if (event.target.files) {
-              const added = queue.addFiles(event.target.files);
-              if (added > 0) toast.success(`Added ${added} image${added === 1 ? "" : "s"}`);
-              event.target.value = "";
-            }
+            announceAdded(queue.addFiles(event.target.files ?? []));
+            event.target.value = "";
           }}
         />
 
@@ -246,7 +209,7 @@ function ImportWorkspace({
             type="button"
             variant="outline"
             onClick={commitUrlDraft}
-            disabled={parseHasUrl(urlDraft) === false}
+            disabled={parseUrls(urlDraft).length === 0}
           >
             Add URLs
           </Button>
@@ -256,13 +219,11 @@ function ImportWorkspace({
       <div className="mt-4 flex items-center justify-between border-t border-border/60 px-5 py-2.5">
         <div className="flex items-center gap-2 text-xs">
           <span className="font-medium">Queue</span>
-          <span className="text-muted-foreground">{queue.counts.total}</span>
-          {queue.counts.done > 0 ? <Badge variant="success">{queue.counts.done} done</Badge> : null}
-          {queue.counts.error > 0 ? (
-            <Badge variant="destructive">{queue.counts.error} failed</Badge>
-          ) : null}
+          <span className="text-muted-foreground">{total}</span>
+          {done > 0 ? <Badge variant="success">{done} done</Badge> : null}
+          {failed > 0 ? <Badge variant="destructive">{failed} failed</Badge> : null}
         </div>
-        {queue.counts.total > 0 ? (
+        {total > 0 ? (
           <Button
             type="button"
             variant="ghost"
@@ -276,7 +237,7 @@ function ImportWorkspace({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        {queue.items.length === 0 ? (
+        {total === 0 ? (
           <div className="flex min-h-32 flex-col items-center justify-center gap-1 px-5 py-8 text-center text-xs text-muted-foreground">
             <ImageIcon className="size-5 opacity-60" />
             Nothing queued yet. Add files or URLs above.
@@ -314,7 +275,7 @@ function ImportWorkspace({
             {queue.isImporting ? (
               <>
                 <Loader2 className="size-3.5 animate-spin" />
-                Importing {queue.progress?.done ?? 0}/{queue.progress?.total ?? 0}
+                Importing {done + failed}/{total}
               </>
             ) : (
               <>
@@ -352,8 +313,8 @@ function ImportRow({
         />
         <div className="flex items-center gap-1.5">
           <Badge variant="outline">
-            {item.source === "url" ? <Link2 /> : <ImageIcon />}
-            {item.source}
+            {typeof item.source === "string" ? <Link2 /> : <ImageIcon />}
+            {typeof item.source === "string" ? "url" : "file"}
           </Badge>
           <StatusLabel status={item.status} error={item.error} />
         </div>
@@ -392,7 +353,7 @@ function Thumb({ item }: { item: ImportItem }) {
   );
 }
 
-function StatusLabel({ status, error }: { status: ImportStatus; error?: string }) {
+function StatusLabel({ status, error }: Pick<ImportItem, "status" | "error">) {
   if (status === "uploading") {
     return (
       <span className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -415,8 +376,4 @@ function StatusLabel({ status, error }: { status: ImportStatus; error?: string }
     );
   }
   return <span className="text-xs text-muted-foreground">Ready</span>;
-}
-
-function parseHasUrl(text: string): boolean {
-  return /^https?:\/\//im.test(text);
 }

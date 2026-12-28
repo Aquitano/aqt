@@ -15,7 +15,7 @@ export function TouchJoystick() {
   const isTouch = useMuseumStore((s) => s.isTouch);
   const locked = useMuseumStore((s) => s.locked);
   const phase = useMuseumStore((s) => s.inspectPhase);
-  const setMove = useMuseumStore((s) => s.setMove);
+  const controller = useMuseumStore((s) => s.controller);
   const baseRef = useRef<HTMLDivElement>(null);
   const activeId = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
@@ -36,7 +36,7 @@ export function TouchJoystick() {
     setKnob({ x: dx, y: dy });
     // dy is positive downward, so pushing up yields a negative y — forward,
     // matching the keyboard's W (input.y −1).
-    setMove({ x: dx / TRAVEL, y: dy / TRAVEL });
+    controller?.setMove(dx / TRAVEL, dy / TRAVEL);
   };
 
   const onStart = (e: React.TouchEvent) => {
@@ -59,7 +59,7 @@ export function TouchJoystick() {
     if (!ended) return;
     activeId.current = null;
     setKnob({ x: 0, y: 0 });
-    setMove({ x: 0, y: 0 });
+    controller?.setMove(0, 0);
   };
 
   return (

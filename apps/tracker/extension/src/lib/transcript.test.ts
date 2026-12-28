@@ -11,7 +11,7 @@ describe("withTranscript", () => {
       segments: [{ start: 1.5, text: "</script><b>caption</b>" }],
     });
     expect(html).toBe(
-      String.raw`<html><body><p>page</p><script type="application/json" id="tracker-transcript">{"video_id":"v","language":"en","kind":"manual","segments":[{"start":1.5,"text":"</script><b>caption</b>"}]}</script></body></html>`,
+      String.raw`<html><body><p>page</p><script type="application/json" id="tracker-transcript">{"video_id":"v","language":"en","kind":"manual","segments":[{"start":1.5,"text":"\u003c/script>\u003cb>caption\u003c/b>"}]}</script></body></html>`,
     );
   });
 });

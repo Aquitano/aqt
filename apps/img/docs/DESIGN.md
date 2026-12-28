@@ -42,85 +42,13 @@ Uploads are intentionally routed through the Worker (`PUT /api/photos/:id`) and 
 
 Coordinate system: every page is a **1000 x 1000 unit** square. Element geometry is stored in page units and scaled to pixels at render time. This keeps layouts independent of screen size and makes the math integer-friendly.
 
-```ts
-type Page = "left" | "right";
-
-type PhotoFrame = "none" | "polaroid" | "corners" | "tape";
-
-type ElementBase = {
-  id: string;
-  page: Page;
-  x: number; // page units, top-left of the unrotated box
-  y: number;
-  w: number;
-  h: number;
-  rotation: number; // degrees, around the box center
-};
-
-type PhotoElement = ElementBase & {
-  kind: "photo";
-  photoId: string;
-  frame: PhotoFrame;
-};
-
-type TextElement = ElementBase & {
-  kind: "text";
-  text: string;
-  font: "hand" | "clean"; // Caveat / Inter
-  size: number; // page units (font-size), scales with page
-  color: string; // oklch or hex
-  align: "left" | "center" | "right";
-};
-
-type Element = PhotoElement | TextElement;
-```
+The element schemas in `src/domain/element.ts` are the source of truth for both the JSON column and every request body.
 
 Z-order is the array order of `Spread.elements` (last = topmost). No separate `z` field.
 
-### Tables (D1, Drizzle)
+### Tables
 
-```
-albums
-  id            text pk   (nanoid)
-  owner_id      text      (Clerk user id) idx
-  title         text
-  cover         json      { material: 'linen' | 'leather' | 'cloth', color: string }
-  share_slug    text      nullable, unique  (present = link sharing enabled)
-  created_at    integer   (unix ms)
-  updated_at    integer
-
-spreads
-  id            text pk
-  album_id      text fk -> albums.id (cascade) idx
-  position      integer   (0-based; reorder rewrites positions for the album in one batch)
-  elements      json      Element[]  (validated with ArkType on write)
-  updated_at    integer
-
-photos
-  id            text pk
-  owner_id      text idx
-  key           text      R2 key of display image  (photos/{ownerId}/{id}.jpg, max 2500px)
-  thumb_key     text      R2 key of thumbnail       (photos/{ownerId}/{id}.thumb.jpg, max 400px)
-  width         integer   display image px
-  height        integer
-  taken_at      integer   nullable, EXIF capture time when the importer could read one
-  created_at    integer
-
-spread_photos
-  spread_id     text fk -> spreads.id (cascade)   pk (spread_id, photo_id)
-  photo_id      text idx
-
-api_keys
-  id            text pk
-  owner_id      text idx
-  name          text
-  hash          text      unique, sha256 of the key; the key itself is shown once
-  prefix        text      first characters, for telling keys apart in a list
-  created_at    integer
-  last_used_at  integer   nullable, refreshed at most hourly
-```
-
-Elements live as a JSON column on the spread rather than as rows. One user edits one spread at a time; a spread is the natural unit of save, undo and rendering. The one cross-element question, "which spreads place this photo?", is answered by `spread_photos`, rewritten from the elements on every spread write.
+The tables are in `src/server/db/schema.ts`. Elements live as a JSON column on the spread rather than as rows. One user edits one spread at a time; a spread is the natural unit of save, undo and rendering. The one cross-element question, "which spreads place this photo?", is answered by `spread_photos`, rewritten from the elements on every spread write.
 
 Every write validates elements with the ArkType schemas (bounds included: a box must overlap its page, sizes and text sizes are capped) and rejects photo ids the caller does not own. Deleting a photo that is still placed is refused (409) until it is removed from every spread.
 
@@ -140,17 +68,7 @@ Auth (`src/server/auth.ts`) accepts an `Authorization: Bearer alb_...` API key b
 
 The album, spread and photo logic lives in plain functions in `src/server/{albums,spreads,photos,api-keys}.ts` that take the caller's user id. Server functions and the JSON API are both thin wrappers over them.
 
-Server functions (TanStack `createServerFn`), all auth-guarded except share reads:
-
-- `albums.list`, `albums.create`, `albums.update` (title, cover), `albums.delete`
-- `albums.get(albumId)` returns album + spreads ordered by position
-- `albums.getShared(slug)` same shape, no auth
-- `share.enable(albumId)` -> slug, `share.disable(albumId)`
-- `spreads.insert(albumId, afterPosition)`, `spreads.delete`, `spreads.reorder(albumId, orderedIds)`
-- `spreads.saveElements(spreadId, elements)` (the autosave target)
-- `photos.create({ width, height })` -> `{ id, key, thumbKey }` then client `PUT`s both files
-- `photos.list`, `photos.delete`
-- `apiKeys.list`, `apiKeys.create(name)` -> key shown once, `apiKeys.revoke(id)`
+Every server function is auth-guarded except the share reads.
 
 ### JSON API
 
@@ -185,21 +103,13 @@ Photo bytes go through `PUT /api/photos/:id` (and `?thumb=1`) exactly as the bro
 
 ### Structure
 
-```
-<Book>                      perspective container, centers the open book on the spine
-  <Cover side="front"/>     thick leaf with material texture
-  <Leaf key=i .../>         one per spread, each leaf = right page of spread i (front face)
-                            + left page of spread i+1 (back face)
-  <Cover side="back"/>
-```
-
-A book with N spreads has N+1 leaves plus two covers. Leaf `i` is rotated `-180deg` when the reader is past it and `0deg` when it is still to the right. Only the current leaf, its neighbors, and the covers are mounted; the rest render as nothing. The stack of turned leaves on the left and unturned leaves on the right are drawn as thin edge stripes (a few 1px gradient lines) so the book has visible thickness.
+A book is a stack of sheets hinged on the spine: the front cover, a leaf with the title page, then one leaf per spread, each carrying the right page of one spread and the left page of the next. The inside of the back cover never turns. Only the cover and the sheets near the turn point are mounted; the turned and unturned stacks are drawn as thin edge stripes so the book has visible thickness.
 
 ### Turn mechanics
 
 - Each leaf is a `motion.div` with `transform-style: preserve-3d`, `transform-origin: left center`, faces with `backface-visibility: hidden`.
 - `progress` is a MotionValue in `[0, 1]`. `rotateY = -180 * progress`.
-- Drag starts on the outer 15% of a page or its corner (pointer capture on the page, not on a tiny hotspot). `progress = clamp((startX - x) / pageWidth)`. Release: if `progress > 0.5` or velocity past threshold, spring to 1, otherwise spring back to 0. Spring: `stiffness 120, damping 20, mass 0.8`.
+- Drag starts on the outer 15% of a page or its corner (pointer capture on the page, not on a tiny hotspot). The grabbed point sits at `grabDistance * cos(pi * progress)` from the spine, so the page follows the pointer. Release: if `progress > 0.5` or velocity past threshold, spring to 1, otherwise spring back to 0. Spring: `stiffness 120, damping 20, mass 0.8`.
 - Click on the right page edge / ArrowRight = animate forward. Left edge / ArrowLeft = backward. Home/End jump.
 - The turning leaf gets a moving highlight-to-shadow gradient across its face keyed to `progress` (a real page catches light near the fold as it lifts). The pages underneath get a soft shadow with `opacity = sin(progress * PI) * 0.35` falling from the spine.
 - Opening the front cover translates the whole book so the spine ends up centered (closed book is centered on its own center). Same in reverse for closing.
@@ -225,34 +135,15 @@ Single-page layout: page width = viewport width minus padding, turning uses the 
 
 ## The editor
 
-`src/editor/` wraps the book in edit mode. The book is `locked` (no turning by drag; arrows still work), the current spread is what you edit.
+`src/editor/` wraps the book in edit mode. The book is `locked` (no turning by drag, and the editor owns the arrow keys), the current spread is what you edit.
 
 ### Store
 
-One Zustand store per open album:
-
-```ts
-type EditorState = {
-  album: Album
-  spreads: Spread[]
-  current: number                 // spread index, -1 = front cover, spreads.length = back cover
-  mode: 'view' | 'edit'
-  selection: string | null        // element id
-  // actions
-  setCurrent, setMode, select
-  updateElement(spreadId, id, patch)
-  addElement(spreadId, element)
-  removeElement(spreadId, id)
-  reorderElement(spreadId, id, 'forward' | 'backward' | 'front' | 'back')
-  insertSpread(after), removeSpread(id), reorderSpreads(ids)
-}
-```
-
-Wrapped in `zundo` `temporal` middleware tracking only `spreads`. Undo/redo = `Cmd-Z` / `Shift-Cmd-Z`. Drags produce one history entry per gesture (pause tracking on pointer down, resume on pointer up).
+One Zustand store per open album (`store.ts`), wrapped in `zundo` `temporal` middleware tracking only `spreads`. Undo/redo = `Cmd-Z` / `Shift-Cmd-Z`. Drags produce one history entry per gesture (pause tracking on pointer down, resume on pointer up).
 
 ### Autosave
 
-A store subscriber diffs `spreads[i].elements` by reference, debounces 800ms per spread, and calls `spreads.saveElements`. Save state is shown as a tiny status dot in the toolbar (`saved` / `saving` / `error` with retry). Structural changes (insert/reorder/delete spread) save immediately.
+A store subscriber diffs `spreads[i].elements` by reference, debounces 800ms per spread, and calls `spreads.saveElements`. Save state is shown as a tiny status dot in the toolbar (`saved` / `saving` / `error`). Structural changes (insert/reorder/delete spread) save immediately, one after another. A failed save is retried every 5 seconds, and the dot returns to `saved` only once nothing is left to retry.
 
 ### Transform handles
 
@@ -268,18 +159,6 @@ Own implementation with pointer events and `setPointerCapture`, no library:
 
 While the photo library or filmstrip sheet is open the book gives up the sheet's width, so no page is covered at narrow desktop sizes.
 
-### Toolbar
-
-A floating shadcn `Card` docked at the bottom, always visible in edit mode:
-
-- Add photo (opens the photo library `Sheet`: upload dropzone + grid of thumbnails; click or drag onto a page)
-- Add text
-- Selected-element controls: frame `ToggleGroup` for photos; font `ToggleGroup`, size `Slider`, color swatches, align for text; z-order buttons; delete
-- Spread controls: insert spread after, delete spread
-- Save status, undo/redo, Done
-
-A filmstrip `Sheet` on the left shows all spreads as thumbnails (rendered at small scale by the same `PageSurface`) with drag-to-reorder.
-
 ### Uploads
 
 `src/lib/image.ts` takes a `File`, decodes it via `createImageBitmap`, draws to an `OffscreenCanvas` at max 2500px and again at max 400px, exports JPEG q=0.86. Then `photos.create` -> two `PUT`s in parallel -> query invalidation. HEIC is not handled in v1 (Safari decodes it natively; other browsers get a toast).
@@ -288,7 +167,7 @@ A filmstrip `Sheet` on the left shows all spreads as thumbnails (rendered at sma
 
 `@aqt/ui` carries the chrome. The book is the only place with material rendering. Both light and dark chrome are supported; paper stays paper in dark mode (the desk gets darker, the page does not).
 
-**Chrome**: the shared `@aqt/ui` tokens, with `--brand` set to a neutral near-black (light) and near-white (dark) primary in `src/styles.css`. Keep the chrome quiet: one accent, thin borders, generous whitespace. The shelf uses `Card`s that contain the real `Cover` component, hover lifts it 4px with a longer shadow.
+**Chrome**: the shared `@aqt/ui` tokens, with `--brand` set to a neutral near-black (light) and near-white (dark) primary in `src/styles.css`. Keep the chrome quiet: one accent, thin borders, generous whitespace. The shelf uses `Card`s that contain the real `Cover` component, hover lifts it 6px with a longer shadow.
 
 **Desk**: `bg-background` with a large, faint radial gradient behind the book (`from-foreground/[0.04]` at the center to transparent) so the book sits in a pool of light.
 
@@ -307,46 +186,6 @@ A filmstrip `Sheet` on the left shows all spreads as thumbnails (rendered at sma
 **Typography**: UI uses `Inter`. Captions: `Caveat` (hand) and `Inter` (clean), loaded from Google Fonts, `font-display: swap`.
 
 **Motion**: springs everywhere, no eased durations except the reduced-motion fallback. Turn spring as above. Shelf hover: `stiffness 300, damping 24`. Selection handles appear with a 120ms fade, no scale.
-
-## Project layout
-
-```
-src/
-  routes/                TanStack Start file routes (+ api/photos.$id.ts, api/v1/$.ts, print.$albumId.tsx)
-  server/
-    db/schema.ts         Drizzle schema
-    db/client.ts         D1 binding -> drizzle
-    storage.ts           Storage interface + R2 implementation
-    auth.ts              currentUserId (bearer key or Clerk) + requireUser
-    albums.ts, spreads.ts, photos.ts, api-keys.ts   transport-independent logic
-    api/index.ts         JSON API router
-    fns/                 createServerFn wrappers: albums.ts, spreads.ts, photos.ts, share.ts, api-keys.ts
-  domain/
-    element.ts           ArkType schemas + inferred types for Element, Cover
-    api.ts               request schemas of the JSON API
-    page.ts              PAGE_UNITS = 1000, helpers
-  book/
-    Book.tsx, Leaf.tsx, Cover.tsx, PageSurface.tsx, PhotoView.tsx, TextView.tsx
-    useTurn.ts           progress MotionValue, drag + spring logic
-  editor/
-    Editor.tsx           book in edit mode + toolbar + sheets
-    store.ts             Zustand + zundo
-    autosave.ts
-    TransformBox.tsx     handles
-    Toolbar.tsx, PhotoLibrary.tsx, Filmstrip.tsx
-  lib/
-    image.ts             client-side resize
-    utils.ts             cn
-cli/
-  src/main.ts            command line entry
-  src/client.ts          typed API client
-  src/photos.ts          sharp renditions + EXIF
-  src/mcp.ts             MCP server
-  src/export.ts          PDF export
-drizzle/                 migrations
-wrangler.jsonc
-drizzle.config.ts
-```
 
 ## Non-goals and guardrails
 

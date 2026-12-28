@@ -69,43 +69,7 @@ The `youtube-media` importer stores the whole Takeout it is given as the raw inp
 
 ## CLI
 
-```
-bank import whatsapp <file.zip|.txt>…   # per-source explicit import
-bank import youtube-media <takeout.zip|dir> --account a   # YouTube history, playlists and music (Takeout)
-bank import inbox                       # sweep the inbox drop zone
-bank sync                               # pull deltas from API sources (Gmail)
-bank search 'words "a phrase"' [--kind k] [--source s] [--thread id] [--from alice]
-                    [--to bob] [--person alice] [--since 2024-01-01] [--until d] [--match best|all|any] [--exact]
-                    [--limit 1..500] [--offset 0..10000] [--json]
-bank search [--source s] [--person alice] [--after msg:ref]   # browse conversations
-bank contact add|rm|list|show <name>    # one person across their many identities
-bank contact alias add|rm <name> <email|handle|source:name>...
-bank contact messages <name> [--source s] [--since d] [--until d] [--limit n] [--offset n] [--json]
-bank contact suggest [--limit n]        # identities in the archive no contact claims yet
-bank contact self <name>                # mark the owner, whom browse leaves out of members
-bank contact import <file|-> [--json]   # a whole contact book at once (JSON array or NDJSON)
-bank thread <id> [--source s] [--limit n] [--json]   # a page of the conversation, oldest first
-bank thread <id> --source s --around <msg:ref>      # context centered on a message
-bank thread <id> --source s --before <msg:ref>      # the preceding page
-bank thread <id> --source s --after <msg:ref>       # the following page
-bank show <ref> [--json]                # any cited record, and where the same bytes are
-bank show <content:ref> --text|--metadata  # what was read from the bytes, attached or on a disk
-bank stats [--json]                     # counts, date ranges, last import, last sync, notes, disks
-bank mcp                                # the read operations as MCP tools on stdin and stdout
-bank note <source> <text>               # note what a source holds (empty text clears)
-bank fetch <blake3> [-o path]           # write an attachment to a file
-bank verify [--json]                    # hash every content the database names; repairs nothing
-bank reimport [kind...]                 # replay stored raw inputs through today's sources
-bank reports [--before id] [--json]     # raw inputs, newest first, with their latest report
-bank retire --source s --external-prefix p… [--replacement-map f] [--reason r] [--apply]
-                                        # delete messages by prefix, leaving tombstones (dry run by default)
-bank serve [--listen addr]              # HTTP API (default 127.0.0.1:8480), default job queue, schedule
-bank worker [--queue ocr]               # work one job queue in another process
-bank token new|list|revoke <name>       # bearer tokens for bank serve
-bank disk scan|search|entry|get|verify|enrich|analysis|volumes|scans|skips|dupes|redundancy
-bank disk dedupe plan|apply, bank disk organize prepare|apply|undo, bank disk config
-                                        # on the machine the disks attach to; see DISKS.md
-```
+`bank --help` lists every command, and the README's [Quickstart](README.md#quickstart) shows them in use.
 
 Every command that has an API operation calls it through `internal/client`. With `BANK_URL` (and `BANK_TOKEN`) set, the client talks to that `bank serve`. Without it, the CLI builds the server's handler in process from `DATABASE_URL` and `BANK_DATA_DIR` and the client calls it through an `http.RoundTripper`: no socket, no token, no job workers or schedule, and opening the database checks the schema version without migrating. Flags, validation, defaults, errors and output are the same in both, because both run the same handlers.
 
@@ -129,7 +93,7 @@ Foundation:
 - `internal/fail`: tells malformed input from operational failure.
 - `internal/page`: the bounds of every list and search.
 - `internal/search`: the query model, the ranked list and reciprocal rank fusion.
-- `internal/atomicfile`: replaces credential files atomically.
+- `internal/atomicfile`: replaces credential files atomically and makes renames durable.
 - `internal/tokens`: the API's bearer tokens.
 - `internal/httpapi`: how an operation, its errors and its token scope are declared.
 - `internal/db`: the schema, its migrations and the version check.
@@ -183,19 +147,10 @@ Interfaces:
 - `internal/webui`: the embedded archive browser.
 - `cmd/bank`: every command, `bank disk` included.
 
-## Milestones
+## Decided against
 
-1. ~~Foundation~~ — schema, migrations, blob store, WhatsApp importer, BM25 search, show/stats.
-2. ~~Gmail~~ — loopback OAuth (PKCE), full backfill, incremental `history.list`, raw RFC 822 archived per message.
-3. ~~Proton / Takeout~~ — shared EML/MIME parser, `bank import eml` (proton-mail-export output) and `bank import mbox`.
-4. ~~Discord + LinkedIn~~ — GDPR/data-export package importers (csv and json package generations).
-5. ~~Generic JSON~~ — `bank import json` (array or NDJSON, stdin-friendly): the escape hatch for agents and one-off sources.
-6. ~~Client/server~~ — `bank serve` (stdlib HTTP, token auth), remote CLI via `BANK_URL`, `bank fetch` for attachment bytes.
-7. Deploy — see DEPLOY.md (LUKS volume, containerized server and CLI, headless Gmail auth, restic, cron). Pending: actually provisioning the VPS.
-8. ~~Integrity and retrieval~~: `bank import inbox` sweep, `bank thread`, `bank verify`, recipient search, match snippets, source freshness in stats.
-9. ~~Identity~~ — `bank contact`: a canonical person with manually attached aliases, `--person` search, and an advisory `contact suggest`. Deliberately no automatic merging: mis-attributing someone's messages is worse than typing an alias, and every attachment is reversible because messages are never rewritten.
-10. ~~Attachment text~~ — `bank extract`, `bank attachment`: PDFs, Office and OpenDocument files, HTML and text become searchable inside. See below.
-11. ~~MCP~~: `bank mcp` offers the read operations marked as tools, derived from their declarations (see [CLI](#cli)). pgvector hybrid semantic search was considered and dropped (#30): remote embedding contradicts the threat model, local embedding needs cgo or a sidecar, and the lifecycle would be permanent upkeep in a system whose point is having no second search engine to sync.
+- **Merging identities automatically.** `bank contact suggest` only advises: mis-attributing someone's messages is worse than typing an alias.
+- **pgvector hybrid semantic search** (#30). Remote embedding contradicts the threat model, local embedding needs cgo or a sidecar, and the lifecycle would be permanent upkeep in a system whose point is having no second search engine to sync.
 
 ## Attachment text
 
@@ -235,6 +190,4 @@ A text or OCR job that fails or panics is retried with River's backoff, and its 
 
 The catalogue of files on disks shares the database and the content identity with the archive: `volumes`, `scans`, `entries` and their versions, archive listings, metadata and enrichment results are keyed on the same `contents` rows as attachments and library files, and `texts` is one table for both. A document read by a disk scan or by a text job is read once, and a ref such as `content:3f9a1c2b4d5e6f70` names the same bytes wherever they are.
 
-The disks attach to a Windows PC and Postgres listens only on the server's loopback, so `bank disk` reaches the catalogue only through the API, like every other command. Only reading files happens on the PC: a scan sends its work in numbered batches that the server applies with the same reconciliation code, `verify` rereads files against a paged listing of their digests, `dedupe apply` records each move it made, and `get` copies from places the server lists. The server never knows which disks are attached; each command matches the volumes' fingerprints against the PC's mounts.
-
-Enrichment calls an AI provider that can take minutes per file, so a run leases each content's work under its policy instead of holding a lock across the call. The worker renews the lease while the provider runs. A lease that runs out, because the worker crashed or lost its connection, makes the work claimable again, and a result whose lease went to another worker is refused, so a late answer cannot replace a current one. [DISKS.md](DISKS.md#design) has the catalogue's identities, versions, extraction and dedupe decisions.
+The disks attach to a Windows PC and Postgres listens only on the server's loopback, so `bank disk` reaches the catalogue only through the API. The server never knows which disks are attached. [DISKS.md](DISKS.md#design) has the catalogue's identities, versions, extraction, sessions, leases and dedupe decisions.

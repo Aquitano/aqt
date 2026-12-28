@@ -3,12 +3,8 @@ import CoreAudio
 import Foundation
 import NotchCore
 
-/// Reads system output volume + mute and pushes changes (no polling) via
-/// CoreAudio property listeners. Re-binds when the default output device changes.
-///
-/// All access to `deviceID` and the address structs is confined to `queue`
-/// (listener blocks dispatch there too), so the synchronous `snapshot()` reads
-/// can't race the rebind that the default-device listener performs.
+/// `deviceID` and the address structs are only touched on `queue`, where the listeners also run, so `snapshot()`
+/// cannot race the rebind.
 final class AudioHardware: @unchecked Sendable {
     /// volume 0...1, muted flag. Always delivered on the main queue.
     var onChange: ((Float, Bool) -> Void)?
@@ -55,14 +51,9 @@ final class AudioHardware: @unchecked Sendable {
         }
     }
 
-    // MARK: - Reads (serialized on `queue`)
-
-    /// Current (volume 0...1, muted). Safe to call from any thread.
     func snapshot() -> (volume: Float, muted: Bool) {
         queue.sync { (readVolumeLocked(), readMutedLocked()) }
     }
-
-    // MARK: - Writes (serialized on `queue`)
 
     /// Step the output volume and return the read-back state, or nil when the
     /// device rejects the write — callers must not swallow the media key then.
@@ -152,8 +143,6 @@ final class AudioHardware: @unchecked Sendable {
         return status == noErr ? transport : 0
     }
 
-    /// Pick a glyph from the device name first (AirPods variants), then the
-    /// transport type for everything else.
     private static func routeSymbol(name: String, transport: UInt32) -> String {
         let lowered = name.lowercased()
         if lowered.contains("airpods max") {
@@ -185,8 +174,6 @@ final class AudioHardware: @unchecked Sendable {
             return "speaker.wave.2.fill"
         }
     }
-
-    // MARK: - Binding (always on `queue`)
 
     private func rebindDeviceLocked() {
         removeListenersLocked(from: deviceID)

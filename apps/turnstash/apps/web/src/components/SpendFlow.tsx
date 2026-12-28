@@ -1,6 +1,6 @@
 import type { FlowLink } from "@aqt/turnstash-api";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@aqt/ui/components/chart";
-import { useId, useMemo } from "react";
+import { useId } from "react";
 import { Layer, Rectangle, Sankey } from "recharts";
 import type { SankeyData, SankeyLinkProps, SankeyNodeProps } from "recharts";
 
@@ -148,7 +148,7 @@ const renderLink =
  * model is expensive in which project.
  */
 export const SpendFlow = ({ links }: { readonly links: ReadonlyArray<FlowLink> }) => {
-  const { data, colors } = useMemo(() => build(links), [links]);
+  const { data, colors } = build(links);
   const gradientId = useId().replace(/:/g, "");
   const colorOf = (name: string) => colors.get(name) ?? "var(--muted-foreground)";
 

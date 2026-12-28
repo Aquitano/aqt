@@ -25,28 +25,25 @@ func lockContentCache(ctx context.Context, tx pgx.Tx, shared bool) error {
 // contents in this subtree. Copies elsewhere share the rebuilt results. Text
 // written by hand is no extraction result, so it stays.
 func (sc *Scan) RebuildContent(ctx context.Context) error {
-	tx, err := sc.store.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := lockContentCache(ctx, tx, false); err != nil {
-		return err
-	}
-	lower, upper := sc.subtree()
-	const selected = `select content_id from entries
-		where volume_id = $1 and kind = 'file' and hash_state = 'done' and missing_scan is null
-		and path collate "C" > $2 and ($3 = '' or path collate "C" < $3)`
-	for _, query := range []string{
-		`delete from members where archive_id in (` + selected + `)`,
-		`delete from archives where content_id in (` + selected + `)`,
-		`delete from texts where status <> 'manual' and content_id in (` + selected + `)`,
-	} {
-		if _, err := tx.Exec(ctx, query, sc.Volume.ID, lower, upper); err != nil {
+	return pgx.BeginFunc(ctx, sc.store.pool, func(tx pgx.Tx) error {
+		if err := lockContentCache(ctx, tx, false); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		lower, upper := sc.subtree()
+		const selected = `select content_id from entries
+			where volume_id = $1 and kind = 'file' and hash_state = 'done' and missing_scan is null
+			and path collate "C" > $2 and ($3 = '' or path collate "C" < $3)`
+		for _, query := range []string{
+			`delete from members where archive_id in (` + selected + `)`,
+			`delete from archives where content_id in (` + selected + `)`,
+			`delete from texts where status <> 'manual' and content_id in (` + selected + `)`,
+		} {
+			if _, err := tx.Exec(ctx, query, sc.Volume.ID, lower, upper); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Stamp pairs current entry metadata with its digest. Trusted means that
@@ -63,18 +60,7 @@ type Stamp struct {
 const stampColumns = `e.size_bytes, e.modified_at, e.changed_at, e.physical_file_id, c.blake3, e.hash_trusted`
 
 func (s *Stamp) fields() []any {
-	return []any{&s.Size, &s.Modified, &s.Changed, &s.FileID, (*digestColumn)(&s.Digest), &s.Trusted}
-}
-
-type digestColumn content.Digest
-
-func (d *digestColumn) Scan(src any) error {
-	b, ok := src.([]byte)
-	if !ok || len(b) != len(d) {
-		return fmt.Errorf("blake3 column holds %T of %d bytes", src, len(b))
-	}
-	copy(d[:], b)
-	return nil
+	return []any{&s.Size, &s.Modified, &s.Changed, &s.FileID, &s.Digest, &s.Trusted}
 }
 
 func (s Stamp) Matches(e disk.Entry) bool {

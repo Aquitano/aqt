@@ -2,14 +2,12 @@ import AppKit
 import Intents
 import NotchCore
 
-/// Focus on/off via INFocusStatusCenter. v1 shows the badge only; the *named*
-/// Focus needs Full Disk Access (deferred). Re-reads when the app activates or a
-/// view requests it (no public change notification for Focus).
+/// The named Focus needs Full Disk Access, so this reads on/off only. macOS has no public change notification for
+/// Focus.
 @MainActor
 @Observable
 final class FocusManager {
     private(set) var isOn = false
-    private(set) var name: String?
     private(set) var authorized = false
 
     private unowned let activities: ActivityManager
@@ -23,9 +21,7 @@ final class FocusManager {
     }
 
     func start() {
-        // Read the current grant without prompting. Prompting here stacks a dialog
-        // on top of the location prompt and reads as a freeze; the tile's Enable
-        // affordance requests access on demand (mirrors CalendarManager).
+        // No prompt at launch: it would stack on top of the location prompt and read as a freeze.
         refresh()
 
         activationTask = Task { @MainActor [weak self] in
@@ -35,8 +31,7 @@ final class FocusManager {
         }
     }
 
-    /// Surface the Focus prompt on demand (the tile's "Enable" button), or open the
-    /// Notifications pane once the user has denied (macOS won't prompt again).
+    /// macOS won't prompt again after a denial, so open the Notifications pane then.
     func requestAccess() {
         NSApp.activate(ignoringOtherApps: true)
         switch INFocusStatusCenter.default.authorizationStatus {
@@ -66,10 +61,9 @@ final class FocusManager {
         defer { didInitialRead = true }
         guard focused != isOn else { return }
         isOn = focused
-        // Don't announce the state we already found at launch as a transition.
         guard didInitialRead else { return }
         activities.publish(Activity(
-            kind: .focus(name: name, isOn: focused),
+            kind: .focus(isOn: focused),
             priority: .low,
             createdAt: Date(),
             ttl: 3

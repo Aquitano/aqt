@@ -1,8 +1,5 @@
 import Foundation
 
-/// One home-tab widget. The ordered list in `Settings.widgetLayout` is the
-/// single source of truth for which widgets show and in what order; a kind's
-/// `row` decides which of the two grid rows it renders in.
 package enum WidgetKind: String, CaseIterable, Identifiable, Codable {
     case battery, clock, focus, bluetooth
     case weather, calendar, shortcuts, note
@@ -64,8 +61,6 @@ package enum WidgetKind: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Matches the pre-layout behavior: hardware tiles plus weather/calendar on,
-    /// clock/shortcuts/note off.
     package static let defaultLayout: [WidgetKind] = [
         .battery, .focus, .bluetooth, .weather, .calendar,
     ]

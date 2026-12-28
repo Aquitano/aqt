@@ -3,10 +3,6 @@ import Foundation
 import NotchCore
 import UserNotifications
 
-/// Routes agent events to the in-notch Quick Peek surface and, when the user
-/// opts in, to Notification Center + a sound. Gated by per-event toggles and
-/// lightly rate-limited so a burst (or a hook + scan double-fire) can't stack
-/// duplicates.
 @MainActor
 final class AgentNotifier {
     private unowned let activities: ActivityManager
@@ -19,9 +15,7 @@ final class AgentNotifier {
         self.settings = settings
     }
 
-    /// A peek, a sound and a banner all exist to tell you about a window you
-    /// can't see. When the session's own terminal is the thing in front of you,
-    /// they're noise — so check that first, and deliver only if it isn't.
+    /// Nothing to announce when the session's own terminal is already in front.
     func notify(_ event: AgentEvent) {
         guard settings.agents.quietWhenFocused,
               let bundleID = event.session.terminalBundleID,
@@ -85,10 +79,7 @@ final class AgentNotifier {
         }
     }
 
-    /// A notice about the integration itself rather than a session (e.g. the
-    /// hook guard repairing a config another tool overwrote). Not gated by the
-    /// per-event toggles — those are about agent activity — and never rate
-    /// limited here, because its callers already are.
+    /// About the integration, not a session, so the per-event toggles do not apply. The callers rate-limit it.
     func notice(title: String, message: String) {
         activities.peek(
             title: title,
@@ -102,10 +93,8 @@ final class AgentNotifier {
         }
     }
 
-    /// Cohesive synthesized sound pack; names are persisted in Settings.
     static let availableSounds = AgentSound.availableNames
 
-    /// Play a synthesized cue for preview in Settings.
     static func preview(_ name: String) {
         AgentSoundPlayer.play(name)
     }
@@ -137,8 +126,6 @@ final class AgentNotifier {
             postSystemNotification(title: title, body: message)
         }
     }
-
-    // MARK: - Notification Center
 
     private func postSystemNotification(title: String, body: String) {
         let center = UNUserNotificationCenter.current()

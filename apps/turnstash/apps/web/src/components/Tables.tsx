@@ -1,148 +1,77 @@
 import { providerLabels } from "@aqt/turnstash-api";
 import type { MachineSummary, ModelRow, ProjectRow, ProviderRow } from "@aqt/turnstash-api";
 import { Badge } from "@aqt/ui/components/badge";
-import { Button } from "@aqt/ui/components/button";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 
 import { compact, dateTime, hoursSince, int, relativeTime, usd } from "../format";
-import { DataTable, PrimaryTd, Td, Th } from "./DataTable";
+import { DataTable } from "./DataTable";
 import { Section } from "./Section";
-import { ShareCell, shareOf, totalCost } from "./ShareCell";
-import { SortHeader, useSort } from "./Sort";
+import { Share, shareOf, totalCost } from "./Share";
 
 export const routeLabel = (route: string): string => route.charAt(0).toUpperCase() + route.slice(1);
 
-const collapsedRows = 8;
-
-export const useCollapse = <A,>(rows: ReadonlyArray<A>) => {
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded || rows.length <= collapsedRows + 2 ? rows : rows.slice(0, collapsedRows);
-  const toggle =
-    shown.length === rows.length && !expanded ? null : (
-      <div className="flex items-center gap-2 pt-2">
-        <Button size="xs" variant="ghost" onClick={() => setExpanded((value) => !value)}>
-          {expanded ? "Show fewer" : `Show all ${rows.length}`}
-        </Button>
-      </div>
-    );
-  return { shown, toggle };
-};
-
-type ModelKey = "modelId" | "requests" | "inputTokens" | "outputTokens" | "costUsd";
-
 export const ModelsTable = ({ rows }: { readonly rows: ReadonlyArray<ModelRow> }) => {
   const total = totalCost(rows);
-  const pick = useCallback((row: ModelRow, key: ModelKey) => row[key], []);
-  const { sorted, sort, toggle } = useSort<ModelRow, ModelKey>(
-    rows,
-    { key: "costUsd", direction: "desc" },
-    pick,
-  );
-  const collapse = useCollapse(sorted);
   return (
     <Section title="By model" note={`${rows.length} models`}>
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <SortHeader label="Model" column="modelId" sort={sort} onToggle={toggle} />
-            <SortHeader
-              label="Requests"
-              column="requests"
-              sort={sort}
-              onToggle={toggle}
-              numeric
-              secondary
-            />
-            <SortHeader
-              label="In"
-              column="inputTokens"
-              sort={sort}
-              onToggle={toggle}
-              numeric
-              secondary
-            />
-            <SortHeader
-              label="Out"
-              column="outputTokens"
-              sort={sort}
-              onToggle={toggle}
-              numeric
-              secondary
-            />
-            <SortHeader label="Cost" column="costUsd" sort={sort} onToggle={toggle} numeric />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {collapse.shown.map((row) => (
-            <TableRow key={`${row.modelId}:${row.route ?? ""}`}>
-              <ShareCell
+      <DataTable
+        rows={rows}
+        rowKey={(row) => `${row.modelId}:${row.route ?? ""}`}
+        sortedBy="Cost"
+        collapsible
+        columns={[
+          {
+            header: "Model",
+            primary: true,
+            sortBy: (row) => row.modelId,
+            render: (row) => (
+              <Share
                 label={row.modelId}
                 share={shareOf(row.costUsd, total)}
                 sub={row.route === null ? null : routeLabel(row.route)}
               />
-              <Td numeric secondary>
-                {int(row.requests)}
-              </Td>
-              <Td numeric secondary title={int(row.inputTokens)}>
-                {compact(row.inputTokens)}
-              </Td>
-              <Td numeric secondary title={int(row.outputTokens)}>
-                {compact(row.outputTokens)}
-              </Td>
-              <Td numeric>{usd(row.costUsd)}</Td>
-            </TableRow>
-          ))}
-        </TableBody>
-      </DataTable>
-      {collapse.toggle}
+            ),
+          },
+          { header: "Requests", value: (row) => row.requests, format: int, secondary: true },
+          {
+            header: "In",
+            value: (row) => row.inputTokens,
+            format: compact,
+            title: (row) => int(row.inputTokens),
+            secondary: true,
+          },
+          {
+            header: "Out",
+            value: (row) => row.outputTokens,
+            format: compact,
+            title: (row) => int(row.outputTokens),
+            secondary: true,
+          },
+          { header: "Cost", value: (row) => row.costUsd, format: usd },
+        ]}
+      />
     </Section>
   );
 };
 
-type ProjectKey = "projectKey" | "conversations" | "requests" | "costUsd";
-
 export const ProjectsTable = ({ rows }: { readonly rows: ReadonlyArray<ProjectRow> }) => {
   const total = totalCost(rows);
-  const pick = useCallback((row: ProjectRow, key: ProjectKey) => row[key], []);
-  const { sorted, sort, toggle } = useSort<ProjectRow, ProjectKey>(
-    rows,
-    { key: "costUsd", direction: "desc" },
-    pick,
-  );
-  const collapse = useCollapse(sorted);
   return (
     <Section title="By project" note={`${rows.length} projects`}>
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <SortHeader label="Project" column="projectKey" sort={sort} onToggle={toggle} />
-            <SortHeader
-              label="Conversations"
-              column="conversations"
-              sort={sort}
-              onToggle={toggle}
-              numeric
-              secondary
-            />
-            <SortHeader
-              label="Requests"
-              column="requests"
-              sort={sort}
-              onToggle={toggle}
-              numeric
-              secondary
-            />
-            <SortHeader label="Cost" column="costUsd" sort={sort} onToggle={toggle} numeric />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {collapse.shown.map((row) => (
-            <TableRow key={row.projectKey}>
-              <ShareCell
+      <DataTable
+        rows={rows}
+        rowKey={(row) => row.projectKey}
+        sortedBy="Cost"
+        collapsible
+        columns={[
+          {
+            header: "Project",
+            primary: true,
+            sortBy: (row) => row.projectKey,
+            render: (row) => (
+              <Share
                 label={
                   <Link
                     to="/projects/$key"
@@ -154,18 +83,18 @@ export const ProjectsTable = ({ rows }: { readonly rows: ReadonlyArray<ProjectRo
                 }
                 share={shareOf(row.costUsd, total)}
               />
-              <Td numeric secondary>
-                {int(row.conversations)}
-              </Td>
-              <Td numeric secondary>
-                {int(row.requests)}
-              </Td>
-              <Td numeric>{usd(row.costUsd)}</Td>
-            </TableRow>
-          ))}
-        </TableBody>
-      </DataTable>
-      {collapse.toggle}
+            ),
+          },
+          {
+            header: "Conversations",
+            value: (row) => row.conversations,
+            format: int,
+            secondary: true,
+          },
+          { header: "Requests", value: (row) => row.requests, format: int, secondary: true },
+          { header: "Cost", value: (row) => row.costUsd, format: usd },
+        ]}
+      />
     </Section>
   );
 };
@@ -174,34 +103,27 @@ export const ProvidersTable = ({ rows }: { readonly rows: ReadonlyArray<Provider
   const total = totalCost(rows);
   return (
     <Section title="By provider" note={`${rows.length} providers`}>
-      <DataTable>
-        <TableHeader>
-          <TableRow>
-            <Th>Provider</Th>
-            <Th numeric secondary>
-              Conversations
-            </Th>
-            <Th numeric secondary>
-              Requests
-            </Th>
-            <Th numeric>Cost</Th>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => (
-            <TableRow key={row.provider}>
-              <ShareCell label={providerLabels[row.provider]} share={shareOf(row.costUsd, total)} />
-              <Td numeric secondary>
-                {int(row.conversations)}
-              </Td>
-              <Td numeric secondary>
-                {int(row.requests)}
-              </Td>
-              <Td numeric>{usd(row.costUsd)}</Td>
-            </TableRow>
-          ))}
-        </TableBody>
-      </DataTable>
+      <DataTable
+        rows={rows}
+        rowKey={(row) => row.provider}
+        columns={[
+          {
+            header: "Provider",
+            primary: true,
+            render: (row) => (
+              <Share label={providerLabels[row.provider]} share={shareOf(row.costUsd, total)} />
+            ),
+          },
+          {
+            header: "Conversations",
+            value: (row) => row.conversations,
+            format: int,
+            secondary: true,
+          },
+          { header: "Requests", value: (row) => row.requests, format: int, secondary: true },
+          { header: "Cost", value: (row) => row.costUsd, format: usd },
+        ]}
+      />
     </Section>
   );
 };
@@ -217,6 +139,8 @@ const Freshness = ({ lastSeenAt }: { readonly lastSeenAt: string | null }) => (
     {lastSeenAt === null ? "never synced" : relativeTime(lastSeenAt)}
   </Badge>
 );
+
+const platformOf = (machine: MachineSummary) => `${machine.os} · ${machine.arch}`;
 
 export const MachinesTable = ({
   rows,
@@ -238,66 +162,57 @@ export const MachinesTable = ({
   readonly agent?: "column" | "inline";
 }) => (
   <Section title={title} note={note} action={action}>
-    <DataTable>
-      <TableHeader>
-        <TableRow>
-          <Th>Machine</Th>
-          {platform && <Th secondary>Platform</Th>}
-          <Th>Last sync</Th>
-          {enrolled && <Th secondary>Enrolled</Th>}
-          {agent === "column" && (
-            <Th numeric secondary>
-              Agent
-            </Th>
-          )}
-          {conversations && (
-            <Th numeric secondary>
-              Conversations
-            </Th>
-          )}
-          <Th numeric>Cost</Th>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((machine) => {
-          const platformName = `${machine.os} · ${machine.arch}`;
-          return (
-            <TableRow key={machine.id}>
-              <PrimaryTd title={platform ? undefined : platformName}>
-                <Link to="/machines/$id" params={{ id: machine.id }}>
-                  {machine.name}
-                </Link>
-                {agent === "inline" && (
-                  <span className="text-xs text-muted-foreground">
-                    {" "}
-                    {machine.agentVersion ?? "no agent version"}
-                  </span>
-                )}
-              </PrimaryTd>
-              {platform && (
-                <Td secondary>
-                  <Badge variant="secondary">{platformName}</Badge>
-                </Td>
+    <DataTable
+      rows={rows}
+      rowKey={(machine) => machine.id}
+      columns={[
+        {
+          header: "Machine",
+          primary: true,
+          title: (machine) => (platform ? undefined : platformOf(machine)),
+          render: (machine) => (
+            <>
+              <Link to="/machines/$id" params={{ id: machine.id }}>
+                {machine.name}
+              </Link>
+              {agent === "inline" && (
+                <span className="text-xs text-muted-foreground">
+                  {" "}
+                  {machine.agentVersion ?? "no agent version"}
+                </span>
               )}
-              <Td>
-                <Freshness lastSeenAt={machine.lastSeenAt} />
-              </Td>
-              {enrolled && <Td secondary>{dateTime(machine.enrolledAt)}</Td>}
-              {agent === "column" && (
-                <Td numeric secondary className="text-xs text-muted-foreground">
-                  {machine.agentVersion ?? "none"}
-                </Td>
-              )}
-              {conversations && (
-                <Td numeric secondary>
-                  {int(machine.conversations)}
-                </Td>
-              )}
-              <Td numeric>{usd(machine.costUsd)}</Td>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </DataTable>
+            </>
+          ),
+        },
+        platform && {
+          header: "Platform",
+          secondary: true,
+          render: (machine) => <Badge variant="secondary">{platformOf(machine)}</Badge>,
+        },
+        {
+          header: "Last sync",
+          render: (machine) => <Freshness lastSeenAt={machine.lastSeenAt} />,
+        },
+        enrolled && {
+          header: "Enrolled",
+          secondary: true,
+          render: (machine) => dateTime(machine.enrolledAt),
+        },
+        agent === "column" && {
+          header: "Agent",
+          numeric: true,
+          secondary: true,
+          className: "text-xs text-muted-foreground",
+          render: (machine) => machine.agentVersion ?? "none",
+        },
+        conversations && {
+          header: "Conversations",
+          value: (machine) => machine.conversations,
+          format: int,
+          secondary: true,
+        },
+        { header: "Cost", value: (machine) => machine.costUsd, format: usd },
+      ]}
+    />
   </Section>
 );

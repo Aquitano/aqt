@@ -1,4 +1,5 @@
-// Package atomicfile atomically replaces credential files with owner-only access.
+// Package atomicfile puts files in place so that a crash leaves the old state or
+// the new one: credential files with owner-only access, and durable renames.
 package atomicfile
 
 import (
@@ -6,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/natefinch/atomic"
 )
@@ -22,13 +22,5 @@ func Write(path string, reader io.Reader) error {
 	if err := atomic.WriteFile(path, reader); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return SyncDir(filepath.Dir(path))
 }

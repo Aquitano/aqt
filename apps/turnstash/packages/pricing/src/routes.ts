@@ -1,20 +1,8 @@
 import type { RouteId } from "@aqt/turnstash-core";
 
-export type Route = {
-  readonly id: RouteId;
-  readonly label: string;
-  readonly variant?: string;
-};
-
 export type RoutedModel = {
-  readonly route: Route;
+  readonly route: RouteId;
   readonly baseModel: string;
-};
-
-const routeLabels: Readonly<Record<RouteId, string>> = {
-  bedrock: "Bedrock",
-  vertex: "Vertex AI",
-  openrouter: "OpenRouter",
 };
 
 const providerFields: ReadonlyMap<string, RouteId> = new Map(
@@ -41,21 +29,16 @@ const prefixRoutes: ReadonlyArray<readonly [string, RouteId]> = [
 // Only the two vendors that emit coding transcripts are recognised, so a plain
 // dotted id from anywhere else (`deepseek.v3.2`, `glm-4.7`) is left alone.
 const bedrockId =
-  /^(?:(us|eu|apac|global|jp|au|us-gov)\.)?(?:anthropic|openai)\.([a-z0-9][a-z0-9.-]*?)(?:-v\d+(?::\d+)?)?$/i;
+  /^(?:(?:us|eu|apac|global|jp|au|us-gov)\.)?(?:anthropic|openai)\.([a-z0-9][a-z0-9.-]*?)(?:-v\d+(?::\d+)?)?$/i;
 
 const vertexPinnedId = /^(.+)@[A-Za-z0-9.-]+$/;
-
-const routeOf = (id: RouteId, variant?: string): Route =>
-  variant === undefined ? { id, label: routeLabels[id] } : { id, label: routeLabels[id], variant };
 
 const leaf = (model: string): string =>
   model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
 
 const bedrockModel = (model: string): RoutedModel | null => {
-  const match = bedrockId.exec(model);
-  const baseModel = match?.[2];
-  if (baseModel === undefined) return null;
-  return { route: routeOf("bedrock", match?.[1]?.toLowerCase()), baseModel };
+  const baseModel = bedrockId.exec(model)?.[1];
+  return baseModel === undefined ? null : { route: "bedrock", baseModel };
 };
 
 /// The billing door a model id names, with the door's wrapping removed, or null
@@ -64,30 +47,27 @@ export const modelRoute = (model: string): RoutedModel | null => {
   const direct = bedrockModel(model);
   if (direct) return direct;
 
-  for (const [prefix, id] of prefixRoutes) {
+  for (const [prefix, route] of prefixRoutes) {
     if (!model.toLowerCase().startsWith(prefix)) continue;
     const rest = model.slice(prefix.length);
     if (rest === "") return null;
-    if (id === "bedrock")
+    if (route === "bedrock")
       return (
         bedrockModel(leaf(rest)) ?? {
-          route: routeOf("bedrock"),
+          route,
           baseModel: leaf(rest).replace(/-v\d+(?::\d+)?$/i, ""),
         }
       );
-    return { route: routeOf(id), baseModel: rest };
+    return { route, baseModel: rest };
   }
 
   const pinned = vertexPinnedId.exec(model)?.[1];
-  if (pinned !== undefined) return { route: routeOf("vertex"), baseModel: pinned };
+  if (pinned !== undefined) return { route: "vertex", baseModel: pinned };
 
   return null;
 };
 
 /// The route a provider's own endpoint field names (`model_provider`, `providerID`),
 /// or null for any value not in `providerFields`.
-export const routeFromProviderField = (value: string | null | undefined): Route | null => {
-  if (!value) return null;
-  const id = providerFields.get(value.trim().toLowerCase());
-  return id === undefined ? null : routeOf(id);
-};
+export const routeFromProviderField = (value: string | null | undefined): RouteId | null =>
+  providerFields.get(value?.trim().toLowerCase() ?? "") ?? null;

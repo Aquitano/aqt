@@ -9,8 +9,6 @@ Import artworks, arrange them in rooms and publish an exhibition at `/museum/<sl
 
 The [MCP endpoint](apps/server/src/mcp/README.md) at `/mcp` exposes the same tRPC procedures as the web app. Agents can import works, add metadata, curate rooms and publish the exhibition.
 
-Scaffolded with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack).
-
 ## Stack
 
 - **TypeScript** end to end, **Bun** runtime and workspaces

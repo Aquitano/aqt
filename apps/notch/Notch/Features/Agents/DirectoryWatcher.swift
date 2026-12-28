@@ -2,9 +2,6 @@ import CoreServices
 import Foundation
 import NotchCore
 
-/// Recursive file-level directory watcher built on FSEvents. Push-based: the
-/// callback fires (coalesced by a short latency) only when something under the
-/// watched path changes, so an idle agent costs nothing.
 final class DirectoryWatcher: @unchecked Sendable {
     private let path: String
     private let latency: CFTimeInterval
@@ -23,17 +20,6 @@ final class DirectoryWatcher: @unchecked Sendable {
 
     func stop() {
         queue.async { [weak self] in self?.end() }
-    }
-
-    deinit {
-        // With the retain/release context below, the stream holds a strong
-        // reference to self, so deinit can only run once end() has already released
-        // the stream (self.stream == nil). This is a belt-and-suspenders no-op.
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-        }
     }
 
     private func begin(_ onChange: @escaping @Sendable ([String]) -> Void) {

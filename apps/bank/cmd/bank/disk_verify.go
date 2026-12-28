@@ -19,20 +19,12 @@ import (
 )
 
 type diskVerifyCmd struct {
-	Under  string `help:"Required mounted folder, or volume-relative path with --volume."`
+	Under  string `required:"" help:"Mounted folder, or volume-relative path with --volume."`
 	Volume string `help:"Volume label or ID; confirms ambiguous mounted identity."`
 	JSON   bool   `help:"Stream newline-delimited JSON entries followed by a summary."`
 }
 
-func (cmd *diskVerifyCmd) Run(ctx context.Context, connect connector) error {
-	if strings.TrimSpace(cmd.Under) == "" {
-		return errors.New("verify requires --under; select the folder to reread explicitly")
-	}
-	bank, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (cmd *diskVerifyCmd) Run(ctx context.Context, bank *client.Client) error {
 	volumes, err := knownVolumes(ctx, bank)
 	if err != nil {
 		return err
@@ -52,7 +44,7 @@ func (cmd *diskVerifyCmd) Run(ctx context.Context, connect connector) error {
 		}
 		under = resolved.Path
 	}
-	return writeVerification(ctx, remote{bank}, selected, under, mount, cmd.JSON, os.Stdout)
+	return writeVerification(ctx, bank, selected, under, mount, cmd.JSON, os.Stdout)
 }
 
 func verificationScope(under, volumeID string, volumes []store.Volume) (string, string, disk.Volume, error) {
@@ -113,9 +105,9 @@ func locateVerificationScope(under string) (disk.Volume, []string, error) {
 	}
 }
 
-func writeVerification(ctx context.Context, files rehash.Files, volumeID, under string, mount disk.Volume, jsonOutput bool, out io.Writer) error {
+func writeVerification(ctx context.Context, bank *client.Client, volumeID, under string, mount disk.Volume, jsonOutput bool, out io.Writer) error {
 	enc := json.NewEncoder(out)
-	summary, runErr := rehash.Run(ctx, files, volumeID, under, mount, func(r rehash.Result) error {
+	summary, runErr := rehash.Run(ctx, bank, volumeID, under, mount, func(r rehash.Result) error {
 		if jsonOutput {
 			return enc.Encode(r)
 		}

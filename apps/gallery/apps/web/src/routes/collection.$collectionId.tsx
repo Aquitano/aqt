@@ -1,16 +1,15 @@
 import { Badge } from "@aqt/ui/components/badge";
 import { Button } from "@aqt/ui/components/button";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
 import { CosmosShell } from "@/components/gallery/cosmos-shell";
 import {
   CollectionExhibition2D,
   type ExhibitionLayout,
 } from "@/components/journal/collection-exhibition-2d";
-import { exhibitionToContent, type GalleryContent } from "@/components/museum/types";
-import { getUser } from "@/functions/get-user";
+import { requireUser } from "@/functions/require-user";
 import { useTRPC } from "@/utils/trpc";
 
 import "@/components/museum/museum.css";
@@ -24,10 +23,7 @@ type CollectionSearch = {
 
 export const Route = createFileRoute("/collection/$collectionId")({
   component: CollectionExhibitionPage,
-  beforeLoad: async () => ({ session: await getUser() }),
-  loader: async ({ context }) => {
-    if (!context.session) throw redirect({ to: "/login" });
-  },
+  beforeLoad: requireUser,
   validateSearch: (search: Record<string, unknown>): CollectionSearch => ({
     view: search.view === "3d" ? "3d" : "2d",
     layout: search.layout === "list" ? "list" : "masonry",
@@ -57,40 +53,33 @@ function CollectionMessage({ title, body }: { title: string; body: string }) {
   );
 }
 
+const opening = (
+  <CollectionMessage title="Opening collection" body="Preparing your private exhibition." />
+);
+
 function CollectionExhibitionPage() {
   const { collectionId } = Route.useParams();
   const { view, layout = "masonry", artwork } = Route.useSearch();
   const navigate = Route.useNavigate();
   const trpc = useTRPC();
-  const collectionQuery = useQuery(trpc.journal.collections.exhibit.queryOptions({ collectionId }));
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  const content = useMemo<GalleryContent | null>(
-    () => (collectionQuery.data ? exhibitionToContent(collectionQuery.data) : null),
-    [collectionQuery.data],
+  const { data: collection, isPending } = useQuery(
+    trpc.journal.collections.exhibit.queryOptions({ collectionId }),
   );
-  if (collectionQuery.isPending)
-    return (
-      <CollectionMessage title="Opening collection" body="Preparing your private exhibition." />
-    );
-  if (collectionQuery.isError || !content)
+  // The 3D canvas is client-only.
+  const hydrated = useHydrated();
+
+  if (isPending || (view === "3d" && !hydrated)) return opening;
+  if (!collection) {
     return (
       <CollectionMessage
         title="Collection unavailable"
         body="This private collection could not be opened."
       />
     );
+  }
   if (view === "3d") {
-    if (!mounted)
-      return (
-        <CollectionMessage title="Opening collection" body="Preparing your private exhibition." />
-      );
     return (
-      <Suspense
-        fallback={
-          <CollectionMessage title="Opening collection" body="Preparing your private exhibition." />
-        }
-      >
+      <Suspense fallback={opening}>
         <Button
           className="fixed top-5 right-5 z-40 backdrop-blur"
           variant="secondary"
@@ -111,35 +100,18 @@ function CollectionExhibitionPage() {
             Private collection
           </Badge>
         </div>
-        <MuseumExperience key={content.id} content={content} />
+        <MuseumExperience key={collection.id} content={collection} />
       </Suspense>
     );
   }
-  const collection = collectionQuery.data;
-  if (!collection)
-    return (
-      <CollectionMessage
-        title="Collection unavailable"
-        body="This private collection could not be opened."
-      />
-    );
   return (
     <CollectionExhibition2D
       collection={collection}
       layout={layout}
       selectedArtworkId={artwork}
-      onSelectArtwork={(artworkId) => {
-        void navigate({
-          search: { view: "2d", layout, artwork: artworkId },
-          replace: true,
-        });
-      }}
-      onCloseArtwork={() => {
-        void navigate({
-          search: { view: "2d", layout, artwork: undefined },
-          replace: true,
-        });
-      }}
+      onSelect={(artworkId) =>
+        void navigate({ search: { view: "2d", layout, artwork: artworkId }, replace: true })
+      }
     />
   );
 }

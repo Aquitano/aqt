@@ -104,7 +104,7 @@ func TestRetireApplyDeletesMatchingRowsAndRecordsTombstones(t *testing.T) {
 		t.Fatalf("after apply: %d messages, %d attachments, %d tombstones", m, a, ts)
 	}
 	for _, kept := range []store.Message{msg("youtube", "subscription:s", store.Message{}), msg("json", "watch:a", store.Message{})} {
-		if _, err := st.GetMessageDetailByRef(ctx, ref.ForMessage(kept.Source, "", kept.ExternalID)); err != nil {
+		if _, err := st.GetMessageByRef(ctx, ref.ForMessage(kept.Source, "", kept.ExternalID)); err != nil {
 			t.Fatalf("%s/%s should survive: %v", kept.Source, kept.ExternalID, err)
 		}
 	}

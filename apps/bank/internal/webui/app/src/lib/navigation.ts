@@ -18,46 +18,23 @@ export const VIEWS = [
 export type View = (typeof VIEWS)[number];
 export const isView = (value: string): value is View => VIEWS.some((view) => view === value);
 
+// A record's URL parameter is its kind.
+const RECORD_KINDS = ["item", "collection", "page", "message", "contact"] as const;
+
 export type Selection =
-  | {
-      kind: "thread";
-      source: string;
-      threadId: string;
-      flashRef?: string;
-    }
-  | { kind: "item"; id: string }
-  | { kind: "collection"; id: string }
-  | { kind: "page"; id: string }
-  | { kind: "message"; ref: string }
-  | { kind: "contact"; name: string }
+  | { kind: (typeof RECORD_KINDS)[number]; id: string }
+  | { kind: "thread"; source: string; threadId: string; flashRef?: string }
   | { kind: "file"; file: Attachment }
   | null;
 
 const selectionKeys = [
-  "item",
-  "collection",
-  "page",
-  "message",
+  ...RECORD_KINDS,
   "thread",
   "threadSource",
   "around",
-  "contact",
   "file",
   "filename",
   "mime",
-];
-const searchKeys = [
-  "q",
-  "source",
-  "from",
-  "to",
-  "person",
-  "since",
-  "until",
-  "subject",
-  "match",
-  "mailbox_id",
-  "has_attachment",
 ];
 const locationEvent = "bank:navigate";
 
@@ -70,8 +47,8 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function useLocation() {
-  return useSyncExternalStore(subscribe, () => window.location.search);
+export function useURLParams() {
+  return new URLSearchParams(useSyncExternalStore(subscribe, () => window.location.search));
 }
 
 let replacingHistory = false;
@@ -95,69 +72,55 @@ export function replacingHistoryDuring(action: () => void) {
 }
 
 export function readSelection(params: URLSearchParams): Selection {
-  const item = params.get("item");
-  if (item) return { kind: "item", id: item };
-  const collection = params.get("collection");
-  if (collection) return { kind: "collection", id: collection };
-  const page = params.get("page");
-  if (page) return { kind: "page", id: page };
-  const message = params.get("message");
-  if (message && messageRef.test(message)) return { kind: "message", ref: message };
-  const contact = params.get("contact");
-  if (contact) return { kind: "contact", name: contact };
-  const file = params.get("file");
-  if (file && /^[a-f0-9]{64}$/.test(file))
-    return {
-      kind: "file",
-      file: {
-        blake3: file,
-        filename: params.get("filename") || file,
-        mime_type: params.get("mime") || "",
-      },
-    };
+  for (const kind of RECORD_KINDS) {
+    const id = params.get(kind);
+    if (id && (kind !== "message" || messageRef.test(id))) return { kind, id };
+  }
+  const blake3 = params.get("file");
+  if (blake3 && /^[a-f0-9]{64}$/.test(blake3)) {
+    const filename = params.get("filename") || blake3;
+    return { kind: "file", file: { blake3, filename, mime_type: params.get("mime") || "" } };
+  }
   const source = params.get("threadSource");
   const threadId = params.get("thread");
-  if (source && threadId) {
-    const around = params.get("around");
-    return {
-      kind: "thread",
-      source,
-      threadId,
-      flashRef: around && messageRef.test(around) ? around : undefined,
-    };
-  }
-  return null;
+  if (!source || !threadId) return null;
+  const around = params.get("around");
+  const flashRef = around && messageRef.test(around) ? around : undefined;
+  return { kind: "thread", source, threadId, flashRef };
 }
 
 export function writeSelection(params: URLSearchParams, selection: Selection) {
   for (const key of selectionKeys) params.delete(key);
-  if (!selection) return;
-  switch (selection.kind) {
-    case "item":
-    case "collection":
-    case "page":
-      params.set(selection.kind, selection.id);
-      break;
-    case "message":
-      params.set("message", selection.ref);
-      break;
-    case "contact":
-      params.set("contact", selection.name);
-      break;
-    case "file":
-      params.set("file", selection.file.blake3);
-      params.set("filename", selection.file.filename);
-      if (selection.file.mime_type) params.set("mime", selection.file.mime_type);
-      break;
-    case "thread":
-      params.set("thread", selection.threadId);
-      params.set("threadSource", selection.source);
-      if (selection.flashRef) params.set("around", selection.flashRef);
+  if (selection?.kind === "file") {
+    params.set("file", selection.file.blake3);
+    params.set("filename", selection.file.filename);
+    if (selection.file.mime_type) params.set("mime", selection.file.mime_type);
+  } else if (selection?.kind === "thread") {
+    params.set("thread", selection.threadId);
+    params.set("threadSource", selection.source);
+    if (selection.flashRef) params.set("around", selection.flashRef);
+  } else if (selection) {
+    params.set(selection.kind, selection.id);
   }
 }
 
 export function select(selection: Selection) {
   navigate((params) => writeSelection(params, selection));
+}
+
+export function isSelected(current: Selection, target: Selection) {
+  if (!current || !target) return false;
+  if (current.kind === "file")
+    return target.kind === "file" && current.file.blake3 === target.file.blake3;
+  if (current.kind === "thread") {
+    if (target.kind === "message") return current.flashRef === target.id;
+    return (
+      target.kind === "thread" &&
+      current.source === target.source &&
+      current.threadId === target.threadId
+    );
+  }
+  return current.kind === target.kind && current.id === target.id;
 }
 
 export function messageLink(ref: string) {
@@ -166,37 +129,35 @@ export function messageLink(ref: string) {
   return url.href;
 }
 
+const searchTextKeys = ["source", "from", "to", "person", "since", "until", "subject"] as const;
+
 export function readSearch(params: URLSearchParams): SearchParams | null {
   if (!params.has("q")) return null;
   const match = params.get("match");
   const mailbox = Number(params.get("mailbox_id"));
   const attachment = params.get("has_attachment");
-  return {
+  const search: SearchParams = {
     q: params.get("q") || "",
-    source: params.get("source") || undefined,
-    from: params.get("from") || undefined,
-    to: params.get("to") || undefined,
-    person: params.get("person") || undefined,
-    since: params.get("since") || undefined,
-    until: params.get("until") || undefined,
-    subject: params.get("subject") || undefined,
     match: match === "any" || match === "all" ? match : "best",
     mailbox_id: Number.isSafeInteger(mailbox) && mailbox > 0 ? mailbox : undefined,
     has_attachment: attachment === "true" ? true : attachment === "false" ? false : undefined,
   };
+  for (const key of searchTextKeys) search[key] = params.get(key) || undefined;
+  return search;
 }
 
 export function writeSearch(params: URLSearchParams, search: SearchParams) {
-  for (const key of searchKeys) params.delete(key);
-  for (const [key, value] of Object.entries(search)) {
-    if (value !== undefined && key !== "offset") params.set(key, String(value));
+  for (const key of ["q", "match", "mailbox_id", "has_attachment", ...searchTextKeys] as const) {
+    const value = search[key];
+    if (value === undefined) params.delete(key);
+    else params.set(key, String(value));
   }
 }
 
 const libraryFilterKeys = ["q", "source", "account", "kind", "item_id"] as const;
-type LibraryView = "library" | "activity" | "collections" | "media-files";
+export type LibraryViewName = "library" | "activity" | "collections" | "media-files";
 
-export function readLibraryFilters(params: URLSearchParams, view: LibraryView): LibraryFilters {
+export function readLibraryFilters(params: URLSearchParams, view: LibraryViewName): LibraryFilters {
   const filters: LibraryFilters = {};
   for (const key of libraryFilterKeys) {
     const value = params.get(`${view}.${key}`);
@@ -207,21 +168,12 @@ export function readLibraryFilters(params: URLSearchParams, view: LibraryView): 
 
 export function writeLibraryFilters(
   params: URLSearchParams,
-  view: LibraryView,
+  view: LibraryViewName,
   filters: LibraryFilters,
 ) {
   for (const key of libraryFilterKeys) {
-    params.delete(`${view}.${key}`);
     const value = filters[key];
     if (value) params.set(`${view}.${key}`, value);
+    else params.delete(`${view}.${key}`);
   }
-}
-
-export function useLibraryFilters(view: LibraryView) {
-  const location = useLocation();
-  const filters = readLibraryFilters(new URLSearchParams(location), view);
-  function setFilters(next: LibraryFilters) {
-    navigate((params) => writeLibraryFilters(params, view, next));
-  }
-  return [filters, setFilters] as const;
 }

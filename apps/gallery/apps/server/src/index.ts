@@ -2,6 +2,7 @@ import { getSession } from "@aqt/gallery-auth";
 import { db } from "@aqt/gallery-db";
 import { mediaAsset } from "@aqt/gallery-db/schema/gallery";
 import { env } from "@aqt/gallery-env/server";
+import { verifyWebhook } from "@clerk/backend/webhooks";
 import { StreamableHTTPTransport } from "@hono/mcp";
 import { trpcServer } from "@hono/trpc-server";
 import { and, eq } from "drizzle-orm";
@@ -22,14 +23,14 @@ import { mediaKey } from "./media/paths";
 import { isEntity, isVariant, servePublicImage, warmArtworkImages } from "./media/public-image";
 import { mediaRows } from "./media/rows";
 import { mediaStore } from "./media/store";
-import { uploadErrorResponse, uploadMedia } from "./media/upload";
+import { uploadMedia } from "./media/upload";
 import {
   mcpRateLimiter,
   publicImageRateLimiter,
   statsBeaconRateLimiter,
   uploadRateLimiter,
 } from "./rate-limit";
-import { purgeUserData, verifyClerkWebhook } from "./webhooks/clerk";
+import { purgeUserData } from "./webhooks/clerk";
 
 const app = new Hono();
 
@@ -94,10 +95,7 @@ app.post("/media/upload", async (c) => {
     store: mediaStore,
     userId: session.user.id,
   });
-  if (!result.ok) {
-    const { status, body } = uploadErrorResponse(result.error);
-    return c.json(body, status);
-  }
+  if (!result.ok) return c.json({ error: result.error }, result.status);
 
   void warmArtworkImages({
     store: mediaStore,
@@ -287,33 +285,16 @@ app.post("/webhooks/clerk", async (c) => {
     return c.json({ error: "Webhook not configured" }, 503);
   }
 
-  const body = await c.req.text();
-  const verified = verifyClerkWebhook(
-    secret,
-    {
-      id: c.req.header("svix-id"),
-      timestamp: c.req.header("svix-timestamp"),
-      signature: c.req.header("svix-signature"),
-    },
-    body,
-  );
-  if (!verified) {
+  let event;
+  try {
+    event = await verifyWebhook(c.req.raw, { signingSecret: secret });
+  } catch {
     return c.json({ error: "Invalid signature" }, 401);
   }
 
-  let event: { type?: string; data?: { id?: unknown } };
-  try {
-    event = JSON.parse(body);
-  } catch {
-    return c.json({ error: "Invalid payload" }, 400);
-  }
-
-  if (event.type === "user.deleted") {
-    const userId = event.data?.id;
-    if (typeof userId === "string" && userId) {
-      const purged = await purgeUserData(userId, mediaStore);
-      console.log(`Purged data for deleted Clerk user ${userId}`, purged);
-    }
+  if (event.type === "user.deleted" && event.data.id) {
+    await purgeUserData(event.data.id, mediaStore);
+    console.log(`Purged data for deleted Clerk user ${event.data.id}`);
   }
 
   return c.json({ ok: true });

@@ -36,16 +36,16 @@ func TestHashOrdinaryAllowsOnlyTheVolumeMountRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, n, err := HashOrdinary(t.Context(), mount, rel)
+	digest, n, _, err := HashOrdinary(t.Context(), mount, rel)
 	if err != nil || digest != blake3.Sum256([]byte("bytes")) || n != 5 {
 		t.Fatalf("mounted root: %x, %d, %v", digest, n, err)
 	}
-	if _, _, err := HashOrdinary(t.Context(), filepath.Dir(mount), filepath.Join("mount", rel)); !errors.Is(err, ErrNotOrdinary) {
+	if _, _, _, err := HashOrdinary(t.Context(), filepath.Dir(mount), filepath.Join("mount", rel)); !errors.Is(err, ErrNotOrdinary) {
 		t.Fatalf("followed a mount below the root: %v", err)
 	}
 	junction := filepath.Join(t.TempDir(), "junction")
 	makeMountPoint(t, junction, `\??\`+root)
-	if _, _, err := HashOrdinary(t.Context(), junction, "file"); !errors.Is(err, ErrNotOrdinary) {
+	if _, _, _, err := HashOrdinary(t.Context(), junction, "file"); !errors.Is(err, ErrNotOrdinary) {
 		t.Fatalf("accepted a directory junction as a volume root: %v", err)
 	}
 }

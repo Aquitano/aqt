@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Info, Pause, Play, X } from "lucide-react";
-import { useCallback, useEffect } from "react";
+import { useEffect } from "react";
 
 import { useMuseumStore } from "./store";
 import type { ArtworkData } from "./types";
@@ -12,52 +12,32 @@ const BTN =
  * The camera motion lives in the engine; this reads tour state from the store
  * and forwards transport commands across the bridge. */
 export function TourOverlay({ artworkById }: { artworkById: Map<string, ArtworkData> }) {
-  const active = useMuseumStore((s) => s.tourActive);
-  const paused = useMuseumStore((s) => s.tourPaused);
+  const { active, paused, index, total: count, artworkId } = useMuseumStore((s) => s.tour);
   const phase = useMuseumStore((s) => s.inspectPhase);
-  const index = useMuseumStore((s) => s.tourIndex);
-  const count = useMuseumStore((s) => s.tourTotal);
-  const artworkId = useMuseumStore((s) => s.tourArtworkId);
-  const tourNext = useMuseumStore((s) => s.tourNext);
-  const tourPrev = useMuseumStore((s) => s.tourPrev);
-  const tourTogglePause = useMuseumStore((s) => s.tourTogglePause);
-  const stopTour = useMuseumStore((s) => s.stopTour);
-  const openInspect = useMuseumStore((s) => s.openInspect);
-
+  const controller = useMuseumStore((s) => s.controller);
   const current = Math.min(index, Math.max(0, count - 1));
   const artwork = artworkId ? artworkById.get(artworkId) : null;
-
-  const openDetails = useCallback(() => {
-    // No explicit pause: the engine freezes the glide while an inspect is
-    // open and resumes the tour when it closes (a manual pause taken before
-    // opening details is preserved).
-    if (artworkId) openInspect(artworkId);
-  }, [artworkId, openInspect]);
 
   // Keyboard transport while the tour owns the view (suspended during an
   // inspect, where Escape belongs to the detail panel). The engine's own key
   // handling is disabled while this overlay is registered.
   useEffect(() => {
-    if (!active || phase !== "idle") return;
+    if (!active || phase !== "idle" || !controller) return;
+    const actions: Record<string, () => void> = {
+      Escape: controller.endTour,
+      ArrowRight: controller.tourNext,
+      ArrowLeft: controller.tourPrev,
+      " ": controller.tourTogglePause,
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        stopTour();
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        tourNext();
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        tourPrev();
-      } else if (e.key === " ") {
-        e.preventDefault();
-        tourTogglePause();
-      }
+      const act = actions[e.key];
+      if (e.repeat || !act) return;
+      e.preventDefault();
+      act();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, phase, tourNext, tourPrev, tourTogglePause, stopTour]);
+  }, [active, phase, controller]);
 
   if (!active || phase !== "idle" || !artwork) return null;
 
@@ -87,7 +67,7 @@ export function TourOverlay({ artworkById }: { artworkById: Map<string, ArtworkD
       <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-black/55 px-2.5 py-1.5 backdrop-blur">
         <button
           type="button"
-          onClick={tourPrev}
+          onClick={controller?.tourPrev}
           disabled={current === 0}
           className={BTN}
           aria-label="Previous painting"
@@ -96,20 +76,31 @@ export function TourOverlay({ artworkById }: { artworkById: Map<string, ArtworkD
         </button>
         <button
           type="button"
-          onClick={tourTogglePause}
+          onClick={controller?.tourTogglePause}
           className={BTN}
           aria-label={paused ? "Resume tour" : "Pause tour"}
         >
           {paused ? <Play size={18} /> : <Pause size={18} />}
         </button>
-        <button type="button" onClick={tourNext} className={BTN} aria-label="Next painting">
+        <button
+          type="button"
+          onClick={controller?.tourNext}
+          className={BTN}
+          aria-label="Next painting"
+        >
           <ChevronRight size={18} />
         </button>
-        <button type="button" onClick={openDetails} className={BTN} aria-label="View details">
+        {/* No explicit pause: the rig freezes the tour while an inspect is open. */}
+        <button
+          type="button"
+          onClick={() => controller?.openInspect(artwork.id)}
+          className={BTN}
+          aria-label="View details"
+        >
           <Info size={17} />
         </button>
         <div className="mx-1 h-5 w-px bg-white/12" />
-        <button type="button" onClick={stopTour} className={BTN} aria-label="Exit tour">
+        <button type="button" onClick={controller?.endTour} className={BTN} aria-label="Exit tour">
           <X size={17} />
         </button>
       </div>

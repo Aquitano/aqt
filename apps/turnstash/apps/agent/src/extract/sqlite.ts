@@ -1,4 +1,5 @@
 import {
+  batchLimits,
   encodedJsonBytes,
   type Normalizer,
   RecordKey,
@@ -10,12 +11,7 @@ import { Effect, Schema } from "effect";
 
 import { type PreparedRecord, prepareForSync, redactSource } from "../payload.ts";
 import { openSqlite, type SqliteRow, sqliteOperation } from "../sqlite.ts";
-import {
-  type ExtractionLimits,
-  extractionLimits,
-  maxRawBytes,
-  type SkippedRecord,
-} from "./limits.ts";
+import { type ExtractionLimits, maxRawBytes, type SkippedRecord } from "./limits.ts";
 
 const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 export const SqliteKey = Schema.Union([Schema.String, Schema.Finite, Schema.BigInt]);
@@ -48,7 +44,7 @@ export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
     readonly normalizer?: Normalizer;
   } = {},
 ) {
-  const limits = yield* extractionLimits(options);
+  const limits = { ...batchLimits, ...options };
   const db = yield* openSqlite(absolutePath, { readonly: true });
   // Providers name every table a tool has used across its versions, so each database lacks some.
   const exists = yield* sqliteOperation(

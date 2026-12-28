@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -46,7 +47,7 @@ func TestCLIParsesDocumentedForms(t *testing.T) {
 			return reflect.DeepEqual(c.Disk.Search.Words, []string{"minecraft", "server"}) && c.Disk.Search.Ext == "rar" && c.Disk.Search.JSON && c.Disk.Search.Limit == page.DefaultLimit
 		}},
 		{[]string{"disk", "scan", `E:\Files`, "--volume", "known", "--new-volume=false"}, func(c cli) bool {
-			return c.Disk.Scan.Folder == `E:\Files` && c.Disk.Scan.Volume == "known" && !c.Disk.Scan.NewVolume && c.Disk.Scan.LogLevel == "info"
+			return c.Disk.Scan.Folder == `E:\Files` && c.Disk.Scan.Volume == "known" && !c.Disk.Scan.NewVolume && c.Disk.Scan.LogLevel == slog.LevelInfo
 		}},
 		{[]string{"disk", "enrich", "123", "content:0123456789abcdef", "--task", "ocr", "--force"}, func(c cli) bool {
 			return reflect.DeepEqual(c.Disk.Enrich.Targets, []string{"123", "content:0123456789abcdef"}) && c.Disk.Enrich.Task == "ocr" && c.Disk.Enrich.Force && c.Disk.Enrich.Limit == 20
@@ -99,6 +100,8 @@ func TestCLIRejectsInvalidSelections(t *testing.T) {
 		{"disk", "scan", `E:\`, "--volume", "known", "--new-volume"},
 		{"disk", "scan", `E:\`, "--no-hash", "--rebuild-content"},
 		{"disk", "get", "123", "456", "--to", "file"},
+		{"disk", "verify"},
+		{"disk", "verify", "--volume", "Data"},
 		{"show", "msg:0123456789abcdef", "--text"},
 		{"show", "content:0123456789abcdef", "--provenance"},
 	} {

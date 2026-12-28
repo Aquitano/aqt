@@ -11,18 +11,16 @@
     }
   },
   "scripts": {
-    "build": "vp pack",
     "typecheck": "tsc -b",
-    "compile": "bun build --compile --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "bun run --hot src/index.ts",
-    "media:migrate": "bun run src/scripts/migrate-uploads-to-s3.ts",
-    "start": "bun run dist/index.mjs"
+    "media:migrate": "bun run src/scripts/migrate-uploads-to-s3.ts"
   },
   "dependencies": {
     "@aqt/gallery-auth": "workspace:*",
     "@aqt/gallery-db": "workspace:*",
     "@aqt/gallery-env": "workspace:*",
     "@aqt/gallery-layout": "workspace:*",
+    "@clerk/backend": "^3.41.0",
     "@hono/mcp": "^0.4.1",
     "@hono/trpc-server": "^0.4.2",
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -34,6 +32,7 @@
   },
   "devDependencies": {
     "@aqt/config": "workspace:*",
+    "@electric-sql/pglite": "^0.6.4",
     "@types/bun": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

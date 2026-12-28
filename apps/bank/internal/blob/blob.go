@@ -4,10 +4,13 @@ package blob
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/aquitano/aqt/apps/bank/internal/atomicfile"
 	"github.com/aquitano/aqt/apps/bank/internal/content"
 )
 
@@ -49,12 +52,16 @@ func (s *Store) Put(ctx context.Context, r io.Reader) (content.Digest, int64, er
 	if _, err := os.Stat(dest); err == nil {
 		return digest, size, nil
 	}
-	if err := makeFanOut(filepath.Dir(dest)); err != nil {
+	// The caller commits a row naming this digest once Put returns, so the
+	// fan-out directory and the rename have to be durable by then too.
+	err = os.Mkdir(filepath.Dir(dest), 0o700)
+	if err == nil {
+		err = atomicfile.SyncDir(s.root)
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return content.Digest{}, 0, err
 	}
-	// The caller commits a row naming this digest once Put returns, so the
-	// rename has to be durable by then too.
-	if err := publish(tmp.Name(), dest); err != nil {
+	if err := atomicfile.Rename(tmp.Name(), dest); err != nil {
 		if info, statErr := os.Stat(dest); statErr == nil && info.Mode().IsRegular() && info.Size() == size {
 			return digest, size, nil
 		}

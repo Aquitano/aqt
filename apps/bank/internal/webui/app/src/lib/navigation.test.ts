@@ -33,10 +33,10 @@ test("submitted filters survive selection, view changes, and URL round trips wit
 
 test("message selections read back from the URL by ref, and row numbers are not refs", () => {
   const params = new URLSearchParams();
-  writeSelection(params, { kind: "message", ref: "msg:0123456789abcdef" });
+  writeSelection(params, { kind: "message", id: "msg:0123456789abcdef" });
   assert.deepEqual(readSelection(new URLSearchParams(params.toString())), {
     kind: "message",
-    ref: "msg:0123456789abcdef",
+    id: "msg:0123456789abcdef",
   });
   for (const old of ["42", "0123456789ab"]) {
     assert.equal(readSelection(new URLSearchParams({ message: old })), null);

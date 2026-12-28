@@ -1,10 +1,9 @@
 import type { CommitView } from "@aqt/turnstash-api";
 import { Badge } from "@aqt/ui/components/badge";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { Link } from "@tanstack/react-router";
 
 import { dateTime, usd } from "../format";
-import { DataTable, PrimaryTd, Td, Th } from "./DataTable";
+import { DataTable } from "./DataTable";
 
 const commitUrl = (commit: CommitView): string | null => {
   if (commit.remote === null) return null;
@@ -16,6 +15,18 @@ const commitUrl = (commit: CommitView): string | null => {
   return null;
 };
 
+const Sha = ({ commit }: { readonly commit: CommitView }) => {
+  const url = commitUrl(commit);
+  const short = commit.sha.slice(0, 10);
+  return url === null ? (
+    short
+  ) : (
+    <a href={url} target="_blank" rel="noreferrer">
+      {short}
+    </a>
+  );
+};
+
 export const CommitList = ({
   commits,
   showConversation = false,
@@ -23,50 +34,42 @@ export const CommitList = ({
   readonly commits: ReadonlyArray<CommitView>;
   readonly showConversation?: boolean;
 }) => (
-  <DataTable>
-    <TableHeader>
-      <TableRow>
-        <Th>Commit</Th>
-        <Th>Subject</Th>
-        <Th>Branch</Th>
-        <Th>Authored</Th>
-        {showConversation && <Th>Conversation</Th>}
-        <Th numeric title="Spent in the conversation since its previous commit">
-          Cost
-        </Th>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
-      {commits.map((commit) => {
-        const url = commitUrl(commit);
-        const short = commit.sha.slice(0, 10);
-        return (
-          <TableRow key={`${commit.repo}:${commit.sha}`}>
-            <Td className="font-mono text-xs">
-              {url === null ? (
-                short
-              ) : (
-                <a href={url} target="_blank" rel="noreferrer">
-                  {short}
-                </a>
-              )}
-            </Td>
-            <PrimaryTd title={commit.subject}>{commit.subject}</PrimaryTd>
-            <Td>
-              <Badge variant={commit.onDefaultBranch ? "success" : "secondary"}>{commit.ref}</Badge>
-            </Td>
-            <Td>{dateTime(commit.authoredAt)}</Td>
-            {showConversation && (
-              <Td>
-                <Link to="/conversations/$id" params={{ id: commit.conversationId }}>
-                  open
-                </Link>
-              </Td>
-            )}
-            <Td numeric>{usd(commit.costUsd)}</Td>
-          </TableRow>
-        );
-      })}
-    </TableBody>
-  </DataTable>
+  <DataTable
+    rows={commits}
+    rowKey={(commit) => `${commit.repo}:${commit.sha}`}
+    columns={[
+      {
+        header: "Commit",
+        className: "font-mono text-xs",
+        render: (commit) => <Sha commit={commit} />,
+      },
+      {
+        header: "Subject",
+        primary: true,
+        title: (commit) => commit.subject,
+        render: (commit) => commit.subject,
+      },
+      {
+        header: "Branch",
+        render: (commit) => (
+          <Badge variant={commit.onDefaultBranch ? "success" : "secondary"}>{commit.ref}</Badge>
+        ),
+      },
+      { header: "Authored", render: (commit) => dateTime(commit.authoredAt) },
+      showConversation && {
+        header: "Conversation",
+        render: (commit) => (
+          <Link to="/conversations/$id" params={{ id: commit.conversationId }}>
+            open
+          </Link>
+        ),
+      },
+      {
+        header: "Cost",
+        value: (commit) => commit.costUsd,
+        format: usd,
+        headerTitle: "Spent in the conversation since its previous commit",
+      },
+    ]}
+  />
 );

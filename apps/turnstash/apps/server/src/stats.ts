@@ -13,7 +13,7 @@ import {
 import type { ProviderId } from "@aqt/turnstash-core";
 import { getTimezone } from "countries-and-timezones";
 import { count, desc, eq, min, type SQL, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 
 import { conversationSummaries } from "./conversations.ts";
 import { type Database, Db } from "./db/client.ts";
@@ -78,14 +78,7 @@ export const subscriptionValues = Effect.fn("Stats.subscriptionValues")(function
   if (from === null) return [];
   const to = window.to ?? new Date();
   const plans = yield* db
-    .select({
-      provider: subscriptionPlans.provider,
-      name: subscriptionPlans.name,
-      monthlyPrice: subscriptionPlans.monthlyPrice,
-      currency: subscriptionPlans.currency,
-      startedOn: subscriptionPlans.startedOn,
-      endedOn: subscriptionPlans.endedOn,
-    })
+    .select()
     .from(subscriptionPlans)
     .where(
       filter.provider === undefined ? undefined : eq(subscriptionPlans.provider, filter.provider),
@@ -122,23 +115,15 @@ export const machineRoster = Effect.fn("Stats.machineRoster")(function* () {
 
 const machinesWithCosts = (
   rows: ReadonlyArray<typeof machines.$inferSelect>,
-  costs: ReadonlyArray<{
-    readonly machineId: string;
-    readonly costUsd: string | number;
-    readonly conversations: number;
-  }>,
+  costs: typeof Sections.Type.machineCosts,
 ) => {
   const byMachine = new Map(costs.map((row) => [row.machineId, row]));
   return rows.map((machine): MachineSummary => ({
-    id: machine.id,
-    name: machine.name,
-    os: machine.os,
-    arch: machine.arch,
-    agentVersion: machine.agentVersion,
+    ...Struct.omit(machine, ["tokenHash"]),
     enrolledAt: machine.enrolledAt.toISOString(),
     lastSeenAt: machine.lastSeenAt?.toISOString() ?? null,
-    costUsd: number(byMachine.get(machine.id)?.costUsd),
-    conversations: number(byMachine.get(machine.id)?.conversations),
+    costUsd: byMachine.get(machine.id)?.costUsd ?? 0,
+    conversations: byMachine.get(machine.id)?.conversations ?? 0,
   }));
 };
 
@@ -153,29 +138,26 @@ const dataStartQuery = (db: Database) =>
   db.select({ first: min(modelRequests.requestedAt) }).from(modelRequests);
 
 const Sections = Schema.Struct({
-  overall: Stats.fields.overall,
-  byProvider: Stats.fields.byProvider,
-  byModel: Stats.fields.byModel,
-  byProject: Stats.fields.byProject,
-  daily: Stats.fields.daily,
-  flow: Stats.fields.flow,
+  ...Struct.pick(Stats.fields, ["overall", "byProvider", "byModel", "byProject", "daily", "flow"]),
   top: Schema.Array(Schema.Struct({ id: Uuid, costUsd: Money })),
   machineCosts: Schema.Array(
     Schema.Struct({ machineId: Uuid, costUsd: Money, conversations: Schema.Natural }),
   ),
 });
 
-const decodeSections = Schema.decodeUnknownEffect(Sections);
-const decodeOverall = Schema.decodeUnknownEffect(
-  Schema.Struct({ overall: Sections.fields.overall }),
-);
-const decodeDaily = Schema.decodeUnknownEffect(Schema.Struct({ daily: Sections.fields.daily }));
-const decodeProjects = Schema.decodeUnknownEffect(
-  Schema.Struct({ byProject: Sections.fields.byProject }),
-);
-const decodeMachineCosts = Schema.decodeUnknownEffect(
-  Schema.Struct({ machineCosts: Sections.fields.machineCosts }),
-);
+type Section = keyof typeof Sections.fields;
+
+/** Runs a query whose one row holds the named sections. */
+const readSections = Effect.fn("Stats.readSections")(function* <K extends Section>(
+  names: ReadonlyArray<K>,
+  query: SQL,
+) {
+  const db = yield* Db;
+  const [report] = yield* db.execute(query, "objects");
+  return yield* Schema.decodeUnknownEffect(Schema.Struct(Struct.pick(Sections.fields, names)))(
+    report,
+  ).pipe(Effect.orDie);
+});
 
 const costs = sql`coalesce(sum(cost_usd),0) AS "costUsd"`;
 const totals = sql`${costs}, coalesce(sum(requests),0) AS requests`;
@@ -215,10 +197,10 @@ const machineSection = sql`
     SELECT machine_id AS "machineId", ${costs}, count(distinct conversation_id) AS conversations
     FROM groups JOIN ${conversationMachines} USING (conversation_id) GROUP BY machine_id`)} AS "machineCosts"`;
 
-const sections = Effect.fn("Stats.sections")(function* (filter: StatsFilter) {
-  const db = yield* Db;
+const allSections = (filter: StatsFilter) => {
   const selected = sql`selected`;
-  const [report] = yield* db.execute(
+  return readSections(
+    Struct.keys(Sections.fields),
     sql`
     WITH ${usageGroups(withoutMachine(filter))}, selected AS (
       SELECT * FROM groups
@@ -247,62 +229,51 @@ const sections = Effect.fn("Stats.sections")(function* (filter: StatsFilter) {
         FROM selected GROUP BY conversation_id ORDER BY "costUsd" DESC, conversation_id LIMIT 10`)} AS top,
       ${machineSection}
   `,
-    "objects",
   );
-  return yield* decodeSections(report).pipe(Effect.orDie);
-});
+};
 
-export const overallStats = Effect.fn("Stats.overall")(function* (filter: StatsFilter) {
-  const db = yield* Db;
-  const [report] = yield* db.execute(
-    sql`WITH ${usageGroups(filter)} SELECT ${overallSection(filter, groups)}`,
-    "objects",
+export const overallStats = (filter: StatsFilter) =>
+  Effect.map(
+    readSections(
+      ["overall"],
+      sql`WITH ${usageGroups(filter)} SELECT ${overallSection(filter, groups)}`,
+    ),
+    ({ overall }) => overall,
   );
-  return (yield* decodeOverall(report).pipe(Effect.orDie)).overall;
-});
 
 export const dailyStats = Effect.fn("Stats.daily")(function* (filter: StatsFilter) {
   const db = yield* Db;
-  const [[report], [start]] = yield* Effect.all(
+  const [{ daily }, [start]] = yield* Effect.all(
     [
-      db.execute(sql`WITH ${usageGroups(filter)} SELECT ${dailySection(groups)}`, "objects"),
+      readSections(["daily"], sql`WITH ${usageGroups(filter)} SELECT ${dailySection(groups)}`),
       dataStartQuery(db),
     ],
     { concurrency: 2 },
   );
-  return {
-    dataStart: start?.first?.toISOString() ?? null,
-    daily: (yield* decodeDaily(report).pipe(Effect.orDie)).daily,
-  } satisfies StatsDaily;
+  return { dataStart: start?.first?.toISOString() ?? null, daily } satisfies StatsDaily;
 });
 
-export const projectRows = Effect.fn("Stats.projects")(function* (filter: StatsFilter) {
-  const db = yield* Db;
-  const [report] = yield* db.execute(
-    sql`WITH ${usageGroups(filter)} SELECT ${projectSection(groups)}`,
-    "objects",
+export const projectRows = (filter: StatsFilter) =>
+  Effect.map(
+    readSections(["byProject"], sql`WITH ${usageGroups(filter)} SELECT ${projectSection(groups)}`),
+    ({ byProject }) => byProject,
   );
-  return (yield* decodeProjects(report).pipe(Effect.orDie)).byProject;
-});
 
 export const machineSummaries = Effect.fn("Stats.machines")(function* (filter: StatsFilter) {
   const db = yield* Db;
   const roster = yield* db.select().from(machines).orderBy(machines.name);
-  const [report] = yield* db.execute(
+  const { machineCosts } = yield* readSections(
+    ["machineCosts"],
     sql`WITH ${usageGroups(withoutMachine(filter))} SELECT ${machineSection}`,
-    "objects",
   );
-  return machinesWithCosts(
-    roster,
-    (yield* decodeMachineCosts(report).pipe(Effect.orDie)).machineCosts,
-  );
+  return machinesWithCosts(roster, machineCosts);
 });
 
 export const computeStats = Effect.fn("Stats.compute")(function* (filter: StatsFilter) {
   const db = yield* Db;
   const window = dateWindow(filter);
   const [data, first, roster] = yield* Effect.all(
-    [sections(filter), dataStartQuery(db), db.select().from(machines).orderBy(machines.name)],
+    [allSections(filter), dataStartQuery(db), db.select().from(machines).orderBy(machines.name)],
     { concurrency: 3 },
   );
   const { top, machineCosts, ...report } = data;
@@ -328,7 +299,7 @@ export const computeStats = Effect.fn("Stats.compute")(function* (filter: StatsF
       window.from && window.to
         ? { from: window.from.toISOString(), to: window.to.toISOString() }
         : null,
-    dataStart: dataStart === null ? null : dataStart.toISOString(),
+    dataStart: dataStart?.toISOString() ?? null,
     byMachine: machinesWithCosts(roster, machineCosts),
     topConversations: top.flatMap((row) => byId.get(row.id) ?? []),
     subscriptions,
@@ -398,7 +369,6 @@ export const machineDetail = Effect.fn("Stats.machineDetail")(function* (
     streamCount: number(results.streamCount[0]?.n),
     streams: results.streams.map((stream) => ({
       ...stream,
-      records: number(stream.records),
       lastSeenAt: stream.lastSeenAt.toISOString(),
     })),
     stats: results.stats,

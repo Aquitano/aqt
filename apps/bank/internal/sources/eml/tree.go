@@ -34,41 +34,36 @@ func WalkMailTree(root, layout string, importFile func(kind, path, mailbox strin
 			return err
 		}
 		relative = filepath.ToSlash(relative)
-		skip := func(reason string) {
-			if skipped != nil {
-				skipped(relative, reason)
-			}
-		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			skip("symlink")
+			skipped(relative, "symlink")
 			return nil
 		}
 		if entry.IsDir() {
 			if layout == "thunderbird" && !strings.HasSuffix(entry.Name(), ".sbd") {
-				skip("not a Thunderbird .sbd directory")
+				skipped(relative, "not a Thunderbird .sbd directory")
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			skip("not a regular file")
+			skipped(relative, "not a regular file")
 			return nil
 		}
 		kind, mailbox := "eml", path.Dir(relative)
 		if layout == "eml" {
 			if !strings.EqualFold(filepath.Ext(entry.Name()), ".eml") {
-				skip("not an EML file")
+				skipped(relative, "not an EML file")
 				return nil
 			}
 		} else {
 			if filepath.Ext(entry.Name()) != "" {
-				skip("not an extensionless Thunderbird mailbox")
+				skipped(relative, "not an extensionless Thunderbird mailbox")
 				return nil
 			}
 			kind = "mbox"
 			parts := strings.Split(relative, "/")
-			for index := 0; index < len(parts)-1; index++ {
-				parts[index] = strings.TrimSuffix(parts[index], ".sbd")
+			for index, name := range parts[:len(parts)-1] {
+				parts[index] = strings.TrimSuffix(name, ".sbd")
 			}
 			mailbox = strings.Join(parts, "/")
 		}

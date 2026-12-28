@@ -56,15 +56,7 @@ func TestMailThreadsDoNotDependOnArrivalOrder(t *testing.T) {
 		mustImportRaw(t, target, "eml", "gmail.eml", raw["gmail"], EMLOptions{Source: source, ThreadID: "gmail-thread"})
 		threads := map[string]string{}
 		for name := range raw {
-			id, err := st.FindByEmailMessageID(ctx, source, name+"@example.com")
-			if err != nil {
-				t.Fatal(err)
-			}
-			message, err := st.GetMessageDetail(ctx, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			threads[name] = message.ThreadID
+			threads[name] = threadOf(t, st, source, name+"@example.com")
 		}
 		if threads["a"] != threads["b"] || threads["b"] != threads["c"] || threads["d"] != threads["e"] {
 			t.Fatalf("order %v split a conversation: %v", order, threads)

@@ -5,18 +5,17 @@ import { Button } from "@aqt/ui/components/button";
 import { Field, FieldLabel } from "@aqt/ui/components/field";
 import { Input } from "@aqt/ui/components/input";
 import { Spinner } from "@aqt/ui/components/spinner";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { ToggleGroup, ToggleGroupItem } from "@aqt/ui/components/toggle-group";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
-import { Trash2Icon, TriangleAlertIcon } from "lucide-react";
+import { TriangleAlertIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import { api } from "../api";
 import { Async, RequestFailure } from "../components/Async";
-import { ConfirmAction } from "../components/ConfirmAction";
+import { DeleteButton } from "../components/ConfirmAction";
 import { CopyField } from "../components/CopyField";
-import { DataTable, PrimaryTd, Td, Th } from "../components/DataTable";
+import { DataTable } from "../components/DataTable";
 import { Section } from "../components/Section";
 import { dateTime, relativeTime } from "../format";
 import { queryKeys, tokensQuery } from "../queries";
@@ -111,56 +110,41 @@ export const TokensSettings = () => {
       <Async query={tokens}>
         {(rows) => (
           <Section title="Tokens" note={`${rows.length} issued`}>
-            <DataTable>
-              <TableHeader>
-                <TableRow>
-                  <Th>Name</Th>
-                  <Th>Scopes</Th>
-                  <Th>Created</Th>
-                  <Th>Last used</Th>
-                  <Th numeric>Actions</Th>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((token) => {
-                  const deleting = remove.isPending && remove.variables === token.id;
-                  return (
-                    <TableRow key={token.id}>
-                      <PrimaryTd>{token.name}</PrimaryTd>
-                      <Td>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {token.scopes.map((scope) => (
-                            <Badge key={scope} variant="secondary">
-                              {scope}
-                            </Badge>
-                          ))}
-                        </div>
-                      </Td>
-                      <Td>{dateTime(token.createdAt)}</Td>
-                      <Td>{relativeTime(token.lastUsedAt)}</Td>
-                      <Td numeric>
-                        <ConfirmAction
-                          trigger={
-                            <Button
-                              size="icon-xs"
-                              variant="destructive"
-                              aria-label={`Revoke ${token.name}`}
-                            />
-                          }
-                          disabled={deleting}
-                          title={`Revoke ${token.name}?`}
-                          description="Clients using this token will lose access immediately. This cannot be undone."
-                          actionLabel="Revoke token"
-                          onConfirm={() => remove.mutate(token.id)}
-                        >
-                          {deleting ? <Spinner /> : <Trash2Icon />}
-                        </ConfirmAction>
-                      </Td>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </DataTable>
+            <DataTable
+              rows={rows}
+              rowKey={(token) => token.id}
+              columns={[
+                { header: "Name", primary: true, render: (token) => token.name },
+                {
+                  header: "Scopes",
+                  render: (token) => (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {token.scopes.map((scope) => (
+                        <Badge key={scope} variant="secondary">
+                          {scope}
+                        </Badge>
+                      ))}
+                    </div>
+                  ),
+                },
+                { header: "Created", render: (token) => dateTime(token.createdAt) },
+                { header: "Last used", render: (token) => relativeTime(token.lastUsedAt) },
+                {
+                  header: "Actions",
+                  numeric: true,
+                  render: (token) => (
+                    <DeleteButton
+                      label={`Revoke ${token.name}`}
+                      deleting={remove.isPending && remove.variables === token.id}
+                      title={`Revoke ${token.name}?`}
+                      description="Clients using this token will lose access immediately. This cannot be undone."
+                      actionLabel="Revoke token"
+                      onConfirm={() => remove.mutate(token.id)}
+                    />
+                  ),
+                },
+              ]}
+            />
             {remove.isError && <RequestFailure error={remove.error} />}
           </Section>
         )}

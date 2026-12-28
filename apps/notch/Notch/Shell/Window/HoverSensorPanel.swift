@@ -1,13 +1,7 @@
 import AppKit
-import NotchCore
 
-/// Invisible hover target that sits one level below a `NotchPanel`, covering only
-/// the compact pill's hit rect. While the notch panel ignores mouse events (so
-/// the rest of its frame stays click-through), the window server hands pointer
-/// events over the pill to this panel instead, and `onEnter` turns the notch
-/// panel interactive. This replaces a global mouse-moved monitor: AppKit now only
-/// wakes the app when the pointer actually reaches the pill, not on every move.
-/// Once the notch panel is interactive it covers this one and takes over.
+/// Sits one level below a `NotchPanel` over the compact pill. While the notch panel ignores mouse events, the
+/// window server hands the pointer to this one, so the app only wakes when the pointer reaches the pill.
 @MainActor
 final class HoverSensorPanel: NSPanel {
     var onEnter: (() -> Void)?
@@ -33,6 +27,7 @@ final class HoverSensorPanel: NSPanel {
         acceptsMouseMovedEvents = true
 
         let view = SensorView()
+        view.trackPointer()
         view.onEnter = { [weak self] in self?.onEnter?() }
         contentView = view
     }
@@ -45,7 +40,6 @@ final class HoverSensorPanel: NSPanel {
         false
     }
 
-    /// Position the sensor over `rect` (screen coordinates) or take it off-screen.
     func update(rect: NSRect?) {
         guard let rect, !rect.isEmpty else {
             if isVisible {
@@ -64,18 +58,6 @@ final class HoverSensorPanel: NSPanel {
 
 private final class SensorView: NSView {
     var onEnter: (() -> Void)?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in trackingAreas {
-            removeTrackingArea(area)
-        }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self
-        ))
-    }
 
     override func mouseEntered(with _: NSEvent) {
         onEnter?()

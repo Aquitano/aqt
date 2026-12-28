@@ -1,14 +1,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/search"
 )
 
@@ -64,65 +65,86 @@ func messageFilters(f search.Filters, a *args) (clauses []string, where string) 
 	return clauses, where
 }
 
-func nonNil(s []string) []string {
+func nonNil[T any](s []T) []T {
 	if s == nil {
-		return []string{}
+		return []T{}
 	}
 	return s
 }
 
-// ranked runs a list's page and its match count as one round trip.
-func (s *Store) ranked(ctx context.Context, page, count string, a args, scan func(pgx.CollectableRow) (search.SearchHit, error)) ([]search.SearchHit, int64, error) {
+// rankedList is a search of one BM25 index: the rows of from that match cond,
+// best first by the score of the index's key. Columns name fields of
+// search.SearchHit; a list whose rows are shaped otherwise sets scan.
+type rankedList struct {
+	name, kind          string
+	columns, from, cond string
+	key                 string
+	// order breaks ties between equal scores, by key when it is empty.
+	order string
+	scan  pgx.RowToFunc[search.SearchHit]
+}
+
+// ranked reads a list's best n hits and its match count in one round trip.
+func (s *Store) ranked(ctx context.Context, l rankedList, a *args, n int) (search.List, error) {
+	list := search.List{Name: l.name, Kind: l.kind}
+	if l.scan == nil {
+		l.scan = func(row pgx.CollectableRow) (search.SearchHit, error) {
+			h, err := pgx.RowToStructByNameLax[search.SearchHit](row)
+			h.Snippet = Snippet(h.Snippet, "", "")
+			return h, err
+		}
+	}
+	from := " from " + l.from + " where " + l.cond
 	batch := &pgx.Batch{}
-	batch.Queue(page, a...)
-	batch.Queue(count, a...)
-	results := s.pool.SendBatch(ctx, batch)
-	defer results.Close()
-	rows, err := results.Query()
-	if err != nil {
-		return nil, 0, err
+	batch.Queue("select "+l.columns+from+" order by paradedb.score("+l.key+") desc, "+cmp.Or(l.order, l.key)+" limit "+strconv.Itoa(n), *a...).
+		Query(func(rows pgx.Rows) (err error) {
+			list.Hits, err = pgx.CollectRows(rows, l.scan)
+			return err
+		})
+	batch.Queue("select count(*)"+from, *a...).QueryRow(func(row pgx.Row) error { return row.Scan(&list.Matches) })
+	err := s.pool.SendBatch(ctx, batch).Close()
+	for i := range list.Hits {
+		h := &list.Hits[i]
+		h.Kind = l.kind
+		if h.ContentID != 0 {
+			h.Key = search.ContentKey(h.ContentID)
+		} else {
+			h.Key = cmp.Or(h.Key, h.Ref)
+		}
 	}
-	hits, err := pgx.CollectRows(rows, scan)
-	if err != nil {
-		return nil, 0, err
-	}
-	var n int64
-	err = results.QueryRow().Scan(&n)
-	return hits, n, err
+	return list, err
+}
+
+// snippetOf is the window pg_search cuts around a match in column.
+func snippetOf(column string) string {
+	return "coalesce(paradedb.snippet(" + column + ", '', '', " + strconv.Itoa(snippetChars) + "), '') as snippet"
 }
 
 // SearchMessages ranks messages by their subject, body, sender and
 // recipients: score, then newest, then id, so a page means the same thing
 // twice. It returns n hits.
 func (s *Store) SearchMessages(ctx context.Context, q search.Query, f search.Filters, n int) (search.List, error) {
-	list := search.List{Name: "messages", Kind: search.KindMessage}
 	if err := s.validateMailbox(ctx, f.Source, f.MailboxID); err != nil {
-		return list, err
+		return search.List{}, err
 	}
 	var a args
 	clauses, where := messageFilters(f, &a)
-	cond := "m.id @@@ " + must(append([]string{q.Clause(messageFields, a.next)}, clauses...)) + where
 	words := strings.Join(q.Words(), " ")
-	var err error
-	list.Hits, list.Matches, err = s.ranked(ctx,
-		`select m.ref, m.source, m.thread_id, m.subject, m.sent_at,
-			coalesce(paradedb.snippet(m.body, '', '', `+strconv.Itoa(snippetChars)+`), ''), left(m.body, 4000)
-		from messages m where `+cond+`
-		order by paradedb.score(m.id) desc, m.sort_at desc, m.id desc limit `+strconv.Itoa(n),
-		`select count(*) from messages m where `+cond, a,
-		func(row pgx.CollectableRow) (search.SearchHit, error) {
-			h := search.SearchHit{Kind: search.KindMessage}
-			var sent *time.Time
-			var engine, body string
-			err := row.Scan(&h.Ref, &h.Source, &h.ThreadID, &h.Title, &sent, &engine, &body)
-			h.Key, h.At = h.Ref, sent
-			h.Snippet = Snippet(engine, body, words)
-			if h.Title == "" {
-				h.Title, _ = headRunes(collapse(body), 100)
+	return s.ranked(ctx, rankedList{name: "messages", kind: search.KindMessage,
+		columns: `m.ref, m.source, m.thread_id, m.subject as title, m.sent_at as at, ` + snippetOf("m.body") + `, left(m.body, 4000) as body`,
+		from:    "messages m", cond: "m.id @@@ " + must(append([]string{q.Clause(messageFields, a.next)}, clauses...)) + where,
+		key: "m.id", order: "m.sort_at desc, m.id desc",
+		scan: func(row pgx.CollectableRow) (search.SearchHit, error) {
+			m, err := pgx.RowToStructByNameLax[struct {
+				search.SearchHit
+				Body string
+			}](row)
+			m.Snippet = Snippet(m.Snippet, m.Body, words)
+			if m.Title == "" {
+				m.Title, _ = headRunes(collapse(m.Body), 100)
 			}
-			return h, err
-		})
-	return list, err
+			return m.SearchHit, err
+		}}, &a, n)
 }
 
 // owners restricts a content to those held by an owner f admits: a message
@@ -137,11 +159,7 @@ func owners(contentID string, f search.Filters, a *args) string {
 	}
 	var held []string
 	if f.Account == "" {
-		clauses, where := messageFilters(f, a)
-		if len(clauses) > 0 {
-			where = " and m.id @@@ " + must(clauses) + where
-		}
-		held = append(held, "select a.content_id from attachments a join messages m on m.id = a.message_id where true"+where)
+		held = append(held, "select a.content_id from attachments a join messages m on m.id = a.message_id where true"+messageWhere(f, a))
 	}
 	if !f.Dated() && !f.MessageScoped() {
 		where := ""
@@ -159,38 +177,32 @@ func owners(contentID string, f search.Filters, a *args) string {
 	return " and " + contentID + " = any(array(" + strings.Join(held, " union ") + "))"
 }
 
-func scanContent(row pgx.CollectableRow) (search.SearchHit, error) {
-	h := search.SearchHit{Kind: search.KindFile}
-	var snippet string
-	err := row.Scan(&h.ContentID, &h.Title, &snippet)
-	h.Key = search.ContentKey(h.ContentID)
-	h.Snippet = Snippet(snippet, "", "")
-	return h, err
+// messageWhere is messageFilters as one predicate over m.
+func messageWhere(f search.Filters, a *args) string {
+	clauses, where := messageFilters(f, a)
+	if len(clauses) > 0 {
+		where = " and m.id @@@ " + must(clauses) + where
+	}
+	return where
 }
 
 // SearchTexts ranks contents by the text read from them, which is indexed
 // once per content whichever messages, library files and disks hold it.
 func (s *Store) SearchTexts(ctx context.Context, q search.Query, f search.Filters, n int) (search.List, error) {
-	return s.searchTexts(ctx, q, f, n, nil)
+	return s.searchTexts(ctx, q, n, func(a *args) string { return owners("t.content_id", f, a) })
 }
 
-// searchTexts takes held, when it is set, to restrict the contents instead of
-// the owners f admits.
-func (s *Store) searchTexts(ctx context.Context, q search.Query, f search.Filters, n int, held func(*args) string) (search.List, error) {
-	list := search.List{Name: "text", Kind: search.KindFile}
+// searchTexts takes the predicate that restricts the contents.
+func (s *Store) searchTexts(ctx context.Context, q search.Query, n int, held func(*args) string) (search.List, error) {
 	var a args
-	cond := "t.content_id @@@ " + q.Clause(textFields, a.next) + " and t.status in ('ok', 'truncated', 'manual')"
-	if held != nil {
-		cond += held(&a)
-	} else {
-		cond += owners("t.content_id", f, &a)
-	}
-	var err error
-	list.Hits, list.Matches, err = s.ranked(ctx,
-		`select t.content_id, '', coalesce(paradedb.snippet(t.text, '', '', `+strconv.Itoa(snippetChars)+`), '')
-		from texts t where `+cond+` order by paradedb.score(t.content_id) desc, t.content_id limit `+strconv.Itoa(n),
-		`select count(*) from texts t where `+cond, a, scanContent)
-	return list, err
+	return s.rankText(ctx, "text", "texts t", "t.content_id",
+		q.Clause(textFields, a.next)+" and t.status in ('ok', 'truncated', 'manual')"+held(&a), &a, n)
+}
+
+// rankText ranks contents by a table's text column, whose index has key.
+func (s *Store) rankText(ctx context.Context, name, from, key, match string, a *args, n int) (search.List, error) {
+	return s.ranked(ctx, rankedList{name: name, kind: search.KindFile, columns: "t.content_id, " + snippetOf("t.text"),
+		from: from, cond: key + " @@@ " + match, key: key}, a, n)
 }
 
 // SearchAttachmentNames ranks attachments by filename. A content attached to
@@ -200,24 +212,14 @@ func (s *Store) SearchAttachmentNames(ctx context.Context, q search.Query, f sea
 		if f.Source == "" && !f.Dated() && !f.MessageScoped() {
 			return ""
 		}
-		clauses, where := messageFilters(f, a)
-		if len(clauses) > 0 {
-			where = " and m.id @@@ " + must(clauses) + where
-		}
-		return " and exists (select 1 from messages m where m.id = a.message_id" + where + ")"
+		return " and exists (select 1 from messages m where m.id = a.message_id" + messageWhere(f, a) + ")"
 	})
 }
 
 func (s *Store) searchAttachmentNames(ctx context.Context, q search.Query, n int, held func(*args) string) (search.List, error) {
-	list := search.List{Name: "attachment name", Kind: search.KindFile}
 	var a args
-	cond := "a.content_id @@@ " + q.Clause(filenameField, a.next) + held(&a)
-	var err error
-	list.Hits, list.Matches, err = s.ranked(ctx,
-		`select a.content_id, a.filename, '' from attachments a where `+cond+`
-		order by paradedb.score(a.content_id) desc, a.content_id limit `+strconv.Itoa(n),
-		`select count(*) from attachments a where `+cond, a, scanContent)
-	return list, err
+	return s.ranked(ctx, rankedList{name: "attachment name", kind: search.KindFile, columns: "a.content_id, a.filename as title",
+		from: "attachments a", cond: "a.content_id @@@ " + q.Clause(filenameField, a.next) + held(&a), key: "a.content_id"}, &a, n)
 }
 
 // ContentPlaces are where a content is in the archive, and its ref.
@@ -234,24 +236,22 @@ const maxPlaces = 20
 // ContentPlaces lists the messages and library files that hold each content,
 // newest message first.
 func (s *Store) ContentPlaces(ctx context.Context, ids []int64) (map[int64]ContentPlaces, error) {
-	out := map[int64]ContentPlaces{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := s.pool.Query(ctx, `select id, 'content:' || encode(substr(blake3, 1, 8), 'hex'), encode(blake3, 'hex')
-		from contents where id = any($1)`, ids)
+	contents, err := collect[struct {
+		ID int64
+		ContentPlaces
+	}](ctx, s.pool, `select c.id, `+refSQL+` as ref, encode(c.blake3, 'hex') as digest from contents c where c.id = any($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
-	var id int64
-	var c ContentPlaces
-	if _, err := pgx.ForEachRow(rows, []any{&id, &c.Ref, &c.Digest}, func() error {
-		out[id] = c
-		return nil
-	}); err != nil {
-		return nil, err
+	out := map[int64]ContentPlaces{}
+	for _, c := range contents {
+		out[c.ID] = c.ContentPlaces
 	}
-	rows, err = s.pool.Query(ctx, `select content_id, kind, ref, name, at, source, thread_id, total from (
+	places, err := collect[struct {
+		ContentID int64
+		Total     int
+		search.FilePlace
+	}](ctx, s.pool, `select content_id, kind, ref, name, at, source, thread_id, total from (
 		select p.*, row_number() over (partition by content_id order by o desc, n desc) as position,
 			count(*) over (partition by content_id) as total
 		from (
@@ -262,37 +262,24 @@ func (s *Store) ContentPlaces(ctx context.Context, ids []int64) (map[int64]Conte
 			select f.content_id, 'library_file', f.id, f.filename, null, f.source, '', '-infinity', f.seq
 			from library_files f where f.content_id = any($1)
 		) p) p where position <= $2 order by content_id, position`, ids, maxPlaces)
-	if err != nil {
-		return nil, err
+	for _, p := range places {
+		c := out[p.ContentID]
+		c.Places, c.Count = append(c.Places, p.FilePlace), p.Total
+		out[p.ContentID] = c
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var p search.FilePlace
-		var total int
-		if err := rows.Scan(&id, &p.Kind, &p.Ref, &p.Name, &p.At, &p.Source, &p.ThreadID, &total); err != nil {
-			return nil, err
-		}
-		c := out[id]
-		c.Places = append(c.Places, p)
-		c.Count = total
-		out[id] = c
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // ContactKeys are the participant keys a contact's aliases match, for
-// search.Filters.Participants.
+// search.Filters.Participants. A name nobody has is a usage mistake: an empty
+// result would read as "this person said nothing".
 func (s *Store) ContactKeys(ctx context.Context, name string) ([]string, error) {
 	c, err := s.GetContact(ctx, name)
 	if errors.Is(err, ErrNotFound) {
-		return nil, &ErrNoContact{Name: name}
+		return nil, fail.Invalidf("no contact %q — see 'bank contact list'", name)
 	}
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
-	err = s.pool.QueryRow(ctx, `select array(select case when a.source = '' then a.value_norm else a.source || chr(31) || a.value_norm end
-		from contact_aliases a where a.contact_id = $1)`, c.ID).Scan(&keys)
-	return nonNil(keys), err
+	return values[string](ctx, s.pool, `select `+aliasKey+` from contact_aliases a where a.contact_id = $1`, c.ID)
 }

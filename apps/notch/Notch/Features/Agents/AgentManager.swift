@@ -2,26 +2,17 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// Aggregates the per-agent providers, owns the shared socket + process lookup +
-/// notifier, reconciles their sessions into one published list, and mirrors the
-/// noteworthy ones into the compact pill. Mirrors `MediaManager`'s role for the
-/// agent feature.
 @MainActor
 @Observable
 final class AgentManager {
     private(set) var sessions: [AgentSession] = []
-    /// Sessions the compact pill represents: busy or waiting on the user. Shared
-    /// by `syncPill` and the pill's per-session glyph strip so they can't disagree.
+    /// Busy or waiting on the user.
     var pillSessions: [AgentSession] {
         sessions.filter { $0.status.isBusy || $0.status == .needsAttention }
     }
 
-    /// Account-wide Claude usage limits (when enabled), from the statusLine.
     private(set) var usage: AgentUsage?
-    /// Last enable/install failure, for the Settings UI. Cleared on the next
-    /// successful toggle so stale errors don't linger.
     private(set) var integrationError: String?
-    private(set) var permissionRequests: [String: PendingAgentPermission] = [:]
 
     private let activities: ActivityManager
     private let settings: Settings
@@ -34,18 +25,12 @@ final class AgentManager {
     private let processLookup = ProcessLookup()
     private var providers: [AgentProviding] = []
     private var sessionsByKind: [AgentKind: [AgentSession]] = [:]
-    private var permissionDeadlineTasks: [String: Task<Void, Never>] = [:]
-    private var permissionCleanupTasks: [String: Task<Void, Never>] = [:]
-    private var permissionApprovalObserver: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var streamGeneration = 0
 
-    /// Last pill summary signature (count + status + project), so the pill only
-    /// re-pops on a real change rather than every transcript write.
+    /// Count, status and project, so the pill re-pops on a real change and not on every transcript write.
     private var pillSignature: String?
 
-    /// Providers are configured once, but watching can be paused/resumed by the
-    /// master switch without uninstalling any per-agent integration.
     private var isRunning = false
 
     init(activities: ActivityManager, settings: Settings, persistence: Persistence, diagnostics: Diagnostics) {
@@ -56,15 +41,6 @@ final class AgentManager {
         let notifier = AgentNotifier(activities: activities, settings: settings)
         self.notifier = notifier
         self.hookGuard = HookGuard(notifier: notifier)
-        self
-            .permissionApprovalObserver = watch(
-                initial: false,
-                { settings.agents.permissionApproval }
-            ) { [weak self] enabled in
-                if !enabled {
-                    self?.disablePermissionResponses()
-                }
-            }
     }
 
     func start() {
@@ -77,21 +53,13 @@ final class AgentManager {
             hookGuard.start()
         }
 
-        // Deliver envelopes through one serial stream instead of an independent
-        // Task per envelope. Independent tasks have no ordering guarantee, so two
-        // hooks fired back-to-back (e.g. PostToolUse then Stop) could be processed
-        // reversed — leaving a session stuck "Thinking" after the turn finished.
-        // A single consumer routes them in arrival order.
+        // One consumer routes envelopes in arrival order. With a task per envelope, PostToolUse and Stop could swap
+        // and leave the session stuck on "Thinking".
         streamGeneration += 1
         let generation = streamGeneration
         let (stream, continuation) = AsyncStream.makeStream(of: (HookEnvelope, pid_t).self)
         socketServer.start { [continuation] envelope, pid in
             continuation.yield((envelope, pid))
-        } onPermissionTimeout: { [weak self] requestId in
-            Task { @MainActor in
-                guard let self, self.streamGeneration == generation else { return }
-                self.permissionTimedOut(requestId)
-            }
         }
         streamTask = Task { @MainActor [weak self] in
             for await (envelope, pid) in stream {
@@ -109,8 +77,6 @@ final class AgentManager {
         }
     }
 
-    /// Pause every provider and the shared socket while preserving the user's
-    /// installed integrations. Re-enabling calls `start()` on the same providers.
     func stop() {
         guard isRunning else { return }
         isRunning = false
@@ -121,19 +87,12 @@ final class AgentManager {
         providers.forEach { $0.stop() }
         hookGuard.stop()
 
-        permissionDeadlineTasks.values.forEach { $0.cancel() }
-        permissionDeadlineTasks = [:]
-        permissionCleanupTasks.values.forEach { $0.cancel() }
-        permissionCleanupTasks = [:]
-        permissionRequests = [:]
         sessionsByKind = [:]
         sessions = []
         usage = nil
         syncPill()
     }
 
-    /// The single entry point for both master switches so persisted state and the
-    /// live subsystem can never disagree.
     func setWatchingEnabled(_ enabled: Bool) {
         settings.agents.enabled = enabled
         if enabled {
@@ -170,7 +129,6 @@ final class AgentManager {
                 settings: settings, enabledKey: \.agents.ohMyPiEnabled,
                 install: { try installer.installOhMyPi() }, uninstall: { try installer.removeOhMyPi() }
             ),
-            // t3 is a WebSocket client of the local t3 server, not a hook install.
             T3CodeProvider(settings: settings),
         ]
         for provider in providers {
@@ -183,8 +141,7 @@ final class AgentManager {
                 self.notifier.notify(event)
             }
         }
-        // Surface t3 protocol drift in the Settings footer; clearing only
-        // removes a drift report, never an unrelated enable error.
+        // Clearing removes only a drift report, never an unrelated enable error.
         if let t3 = providers.compactMap({ $0 as? T3CodeProvider }).first {
             t3.onDrift = { [weak self] message in
                 guard let self else { return }
@@ -197,7 +154,6 @@ final class AgentManager {
         }
     }
 
-    /// Opt-in: wrap (or unwrap) Claude's statusLine to surface usage limits.
     func setUsageLimits(_ enabled: Bool) {
         let installer = AgentConfigInstaller()
         integrationError = nil
@@ -217,13 +173,10 @@ final class AgentManager {
         }
     }
 
-    // MARK: - UI proxies
-
     func provider(for kind: AgentKind) -> AgentProviding? {
         providers.first { $0.kind == kind }
     }
 
-    /// Agents that have a provider this build (drives which Enable cards appear).
     var availableKinds: [AgentKind] {
         providers.map(\.kind)
     }
@@ -249,11 +202,8 @@ final class AgentManager {
             )
     }
 
-    /// Quit a detached session: its window is gone, so a signal is the only way
-    /// left to stop an agent that may still be working (and spending) unseen.
-    /// TERM alone does not land — the graceful-exit path wants the tty that died
-    /// under it, so the agent sits there ignoring it — hence the escalation to
-    /// KILL. The transcript is written as it goes, so it survives either way.
+    /// SIGTERM alone does not land: the agent's graceful exit waits on the tty that died under it. The transcript is
+    /// written as it goes, so it survives SIGKILL.
     func terminate(_ session: AgentSession) {
         guard let pid = session.pid, pid > 0 else { return }
         let startedAt = processLookup.startDate(of: pid)
@@ -273,12 +223,6 @@ final class AgentManager {
         }
     }
 
-    func jumpToTerminal(_ pending: PendingAgentPermission) {
-        TerminalJumper(processLookup: processLookup)
-            .jump(toPID: pending.pid, cwd: pending.cwd)
-    }
-
-    /// Pull fresh state now — used when the Agents tab appears.
     func refresh() {
         guard isRunning else { return }
         providers.forEach { $0.refresh() }
@@ -311,8 +255,6 @@ final class AgentManager {
         }
     }
 
-    /// Pair with a t3 server from a `t3 pair` link (the t3 row's opt-in;
-    /// pairing is async, so it can't ride the sync `enable()` path).
     func pairT3(link: String) async {
         guard let provider = provider(for: .t3code) as? T3CodeProvider else { return }
         integrationError = nil
@@ -323,7 +265,6 @@ final class AgentManager {
         }
     }
 
-    /// Paired t3 servers, for the Settings row.
     var t3Environments: [T3Environment] {
         (provider(for: .t3code) as? T3CodeProvider)?.environments ?? []
     }
@@ -331,8 +272,6 @@ final class AgentManager {
     func removeT3Environment(id: String) {
         (provider(for: .t3code) as? T3CodeProvider)?.removeEnvironment(id: id)
     }
-
-    // MARK: - Routing & reconciliation
 
     private func route(_ envelope: HookEnvelope, pid: pid_t) {
         guard isRunning else { return }
@@ -346,158 +285,7 @@ final class AgentManager {
             return
         }
         guard let kind = AgentKind(rawValue: envelope.agent) else { return }
-        if envelope.hook == "PermissionRequest", let requestId = envelope.requestId,
-           !AgentFeatures.permissionApproval
-        {
-            // Approval is switched off build-wide: release the blocked hook at
-            // once so the agent falls back to its own terminal prompt, and skip
-            // the card bookkeeping entirely.
-            if kind == .claudeCode {
-                socketServer.respond(requestId: requestId, decision: "ask")
-            }
-        } else if envelope.hook == "PermissionRequest", let requestId = envelope.requestId {
-            let request = AgentPermissionWireValidator.validated(
-                envelope.permission, matchingRequestId: requestId
-            )
-            let receivedAt = Date()
-            let canRespond = kind == .claudeCode && settings.agents.permissionApproval
-            let deadline = min(
-                request?.replyDeadline ?? receivedAt.addingTimeInterval(120),
-                receivedAt.addingTimeInterval(120)
-            )
-            let risk = request.map {
-                PermissionRiskClassifier.classify(request: $0, cwd: envelope.cwd)
-            } ?? AgentPermissionRisk(level: .unknown, reasons: [.missingEvidence])
-            permissionRequests[requestId] = PendingAgentPermission(
-                id: requestId,
-                kind: kind, sessionId: envelope.sessionId, cwd: envelope.cwd, pid: pid,
-                request: request,
-                risk: risk, receivedAt: receivedAt, replyDeadline: deadline,
-                canRespond: canRespond, state: canRespond ? .pending : .expired
-            )
-            if canRespond {
-                schedulePermissionDeadline(requestId, deadline: deadline)
-            } else {
-                if kind == .claudeCode {
-                    socketServer.respond(requestId: requestId, decision: "ask")
-                }
-                schedulePermissionCleanup(requestId, after: 12)
-            }
-        }
         provider(for: kind)?.ingest(envelope, pid: pid)
-    }
-
-    /// Answer a session's pending permission request from the notch. On delivery,
-    /// feed a synthetic hook so the row leaves needs-attention at once instead of
-    /// waiting for Claude's next real hook.
-    func respondToPermission(_ session: AgentSession, allow: Bool) {
-        guard let requestId = session.permissionRequestId else { return }
-        respondToPermission(requestId: requestId, decision: allow ? .allow : .deny)
-    }
-
-    func respondToPermission(requestId: String, decision: AgentPermissionDecision) {
-        guard AgentFeatures.permissionApproval,
-              settings.agents.permissionApproval,
-              var pending = permissionRequests[requestId],
-              let next = AgentPermissionStateMachine.transition(
-                  from: pending.state, event: .respond(decision)
-              ) else { return }
-        pending.state = next
-        permissionRequests[requestId] = pending
-        permissionDeadlineTasks[requestId]?.cancel()
-        permissionDeadlineTasks[requestId] = nil
-        let generation = streamGeneration
-        socketServer.respond(requestId: requestId, decision: decision.rawValue) { [weak self] delivered in
-            Task { @MainActor in
-                guard let self, self.isRunning,
-                      self.streamGeneration == generation else { return }
-                guard var current = self.permissionRequests[requestId] else { return }
-                if delivered {
-                    guard let state = AgentPermissionStateMachine.transition(
-                        from: current.state, event: .delivered
-                    ) else { return }
-                    current.state = state
-                    self.permissionRequests[requestId] = current
-                    if let sessionId = current.sessionId {
-                        self.provider(for: current.kind)?.ingest(HookEnvelope(
-                            agent: current.kind.rawValue, hook: "PermissionResolved",
-                            sessionId: sessionId, cwd: current.cwd, pid: current.pid
-                        ), pid: current.pid)
-                    }
-                    self.schedulePermissionCleanup(requestId, after: 3)
-                } else {
-                    guard let state = AgentPermissionStateMachine.transition(
-                        from: current.state, event: .deliveryFailed
-                    ) else { return }
-                    current.state = state
-                    self.permissionRequests[requestId] = current
-                    self.publishPermissionTimeout(current)
-                    self.schedulePermissionCleanup(requestId, after: 5)
-                }
-            }
-        }
-    }
-
-    private func permissionTimedOut(_ requestId: String) {
-        guard isRunning, var pending = permissionRequests[requestId],
-              let state = AgentPermissionStateMachine.transition(
-                  from: pending.state, event: .expire
-              ) else { return }
-        pending.state = state
-        permissionRequests[requestId] = pending
-        publishPermissionTimeout(pending)
-        schedulePermissionCleanup(requestId, after: 8)
-    }
-
-    private func publishPermissionTimeout(_ pending: PendingAgentPermission) {
-        guard let sessionId = pending.sessionId else { return }
-        provider(for: pending.kind)?.ingest(HookEnvelope(
-            agent: pending.kind.rawValue, hook: "PermissionTimedOut", sessionId: sessionId,
-            cwd: pending.cwd, pid: pending.pid
-        ), pid: pending.pid)
-    }
-
-    private func schedulePermissionDeadline(_ requestId: String, deadline: Date) {
-        permissionDeadlineTasks[requestId]?.cancel()
-        permissionDeadlineTasks[requestId] = Task { @MainActor [weak self] in
-            let delay = max(0, deadline.timeIntervalSinceNow)
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.socketServer.respond(requestId: requestId, decision: "ask")
-            self.permissionTimedOut(requestId)
-            self.permissionDeadlineTasks[requestId] = nil
-        }
-    }
-
-    private func schedulePermissionCleanup(_ requestId: String, after delay: TimeInterval) {
-        permissionCleanupTasks[requestId]?.cancel()
-        permissionCleanupTasks[requestId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self else { return }
-            self.permissionRequests[requestId] = nil
-            self.permissionCleanupTasks[requestId] = nil
-        }
-    }
-
-    private func disablePermissionResponses() {
-        let pendingIds = permissionRequests.compactMap { $0.value.state == .pending ? $0.key : nil }
-        for requestId in pendingIds {
-            guard var pending = permissionRequests[requestId] else { continue }
-            if pending.kind == .claudeCode {
-                socketServer.respond(requestId: requestId, decision: "ask")
-            }
-            pending.state = .expired
-            permissionRequests[requestId] = pending
-            permissionDeadlineTasks[requestId]?.cancel()
-            permissionDeadlineTasks[requestId] = nil
-            schedulePermissionCleanup(requestId, after: 8)
-        }
-    }
-
-    func copyPermissionSummary(_ pending: PendingAgentPermission, session: AgentSession?) {
-        let summary = AgentPermissionAuditSummary.make(pending: pending, session: session)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(summary, forType: .string)
     }
 
     private func updateSessions(_ sessions: [AgentSession], for kind: AgentKind) {
@@ -510,9 +298,6 @@ final class AgentManager {
         syncPill()
     }
 
-    /// Mirror the active agents into the pill as one aggregate entry showing the
-    /// running count + the most important status (idle ones live in the Agents
-    /// tab). Only re-publish when that summary actually changes.
     private func syncPill() {
         let active = pillSessions
         guard let representative = active.first(where: { $0.status == .needsAttention })
@@ -529,7 +314,6 @@ final class AgentManager {
         let signature = "\(active.count)|\(status.rawValue)|\(representative.project)"
         guard signature != pillSignature else { return }
         pillSignature = signature
-        // Sticky (no TTL): removed above once no agent is busy or waiting.
         activities.publish(Activity(
             kind: .agent(
                 count: active.count,

@@ -50,8 +50,12 @@ bun run db:migrate:remote # applies to the real D1
 ```sh
 bun run dev        # http://localhost:3000
 bun run typecheck
+bun run test       # editor geometry, store and autosave
 bun run build
 ```
+
+`bun scripts/qa/03-editor.ts` and the other scripts in `scripts/qa/` drive the
+real app in a browser. They need the dev server and Clerk development keys.
 
 ## Deploy
 

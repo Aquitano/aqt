@@ -1,11 +1,13 @@
 package media
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
@@ -40,24 +42,24 @@ func markdownAccount(root, account string) string {
 	return "directory:" + fieldhash.Hex(filepath.ToSlash(abs))[:24]
 }
 
+// sensitivities is every declared sensitivity, least sensitive first.
+var sensitivities = []string{"normal", "personal", "confidential"}
+
 func sensitivityAllowed(value string, opts PublicationOptions) (bool, error) {
-	maximum := opts.MaxSensitivity
-	if maximum == "" {
-		maximum = "normal"
-	}
-	if maximum != "normal" && maximum != "personal" && maximum != "confidential" {
+	maximum := slices.Index(sensitivities, cmp.Or(opts.MaxSensitivity, "normal"))
+	if maximum < 0 {
 		return false, fmt.Errorf("max sensitivity must be normal, personal or confidential")
 	}
-	switch value {
-	case "", "normal":
-		return true, nil
-	case "personal":
-		return maximum == "personal" || maximum == "confidential", nil
-	case "confidential":
-		return maximum == "confidential" && opts.AllowConfidential, nil
-	default:
-		return false, nil
-	}
+	rank := slices.Index(sensitivities, cmp.Or(value, "normal"))
+	return rank >= 0 && rank <= maximum && (value != "confidential" || opts.AllowConfidential), nil
+}
+
+const maxPageBytes = 8 << 20
+
+// excludedName reports whether no page may come from a file or directory of
+// this name.
+func excludedName(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "archive" || name == "raw"
 }
 
 func parseMarkdown(root string, opts PublicationOptions) ([]library.Page, []Input, error) {
@@ -69,47 +71,33 @@ func parseMarkdown(root string, opts PublicationOptions) ([]library.Page, []Inpu
 	if err != nil {
 		return nil, nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, fmt.Errorf("selected Markdown directory cannot be a symlink")
-	}
 	if !info.IsDir() {
-		return nil, nil, fmt.Errorf("Markdown publication requires an explicitly selected directory")
+		return nil, nil, fmt.Errorf("Markdown publication requires an explicitly selected directory, not a file or symlink")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, nil, err
 	}
-	opts.Account = markdownAccount(abs, opts.Account)
-	scanRoot := abs
-	brainVault := false
-	if filepath.Base(abs) == "wiki" {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(abs), "CLAUDE.md")); err == nil {
-			brainVault = true
-		}
+	isBrain := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, "CLAUDE.md"))
+		return err == nil
 	}
-	if wiki, err := os.Stat(filepath.Join(abs, "wiki")); err == nil && wiki.IsDir() {
-		if _, err := os.Stat(filepath.Join(abs, "CLAUDE.md")); err == nil {
-			scanRoot = filepath.Join(abs, "wiki")
-			brainVault = true
-		}
+	scanRoot := abs
+	brainVault := filepath.Base(abs) == "wiki" && isBrain(filepath.Dir(abs))
+	if wiki, err := os.Stat(filepath.Join(abs, "wiki")); err == nil && wiki.IsDir() && isBrain(abs) {
+		scanRoot, brainVault = filepath.Join(abs, "wiki"), true
 	}
 	err = filepath.WalkDir(scanRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("scan %s: %w", path, walkErr)
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if entry.IsDir() {
-			if path != scanRoot && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "archive" || entry.Name() == "raw") {
+			if path != scanRoot && excludedName(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
+		if entry.Type()&os.ModeSymlink != 0 || !strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
 			return nil
 		}
 		rel, err := filepath.Rel(abs, path)
@@ -124,7 +112,7 @@ func parseMarkdown(root string, opts PublicationOptions) ([]library.Page, []Inpu
 		if err != nil {
 			return fmt.Errorf("read %s: %w", rel, err)
 		}
-		if len(raw) > 8<<20 {
+		if len(raw) > maxPageBytes {
 			return fmt.Errorf("%s exceeds the 8 MiB page limit", rel)
 		}
 		input := Input{Name: rel, Bytes: raw}
@@ -132,17 +120,13 @@ func parseMarkdown(root string, opts PublicationOptions) ([]library.Page, []Inpu
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		if page == nil {
-			return nil
+		if page != nil {
+			pages = append(pages, *page)
+			inputs = append(inputs, input)
 		}
-		pages = append(pages, *page)
-		inputs = append(inputs, input)
 		return nil
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return pages, inputs, nil
+	return pages, inputs, err
 }
 
 func nonNil(values []string) []string {
@@ -158,18 +142,17 @@ func readFrontmatter(raw []byte) (markdownMeta, string, error) {
 	if !strings.HasPrefix(normalized, "---\n") {
 		return markdownMeta{}, text, nil
 	}
-	lines := strings.Split(normalized, "\n")
-	for i := 1; i < len(lines); i++ {
-		if lines[i] != "---" {
-			continue
+	front, body, ok := strings.Cut(normalized[3:], "\n---\n")
+	if !ok {
+		if front, ok = strings.CutSuffix(normalized[3:], "\n---"); !ok {
+			return markdownMeta{}, "", fmt.Errorf("unterminated YAML frontmatter")
 		}
-		var meta markdownMeta
-		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &meta); err != nil {
-			return meta, "", fmt.Errorf("invalid YAML frontmatter: %w", err)
-		}
-		return meta, strings.Join(lines[i+1:], "\n"), nil
 	}
-	return markdownMeta{}, "", fmt.Errorf("unterminated YAML frontmatter")
+	var meta markdownMeta
+	if err := yaml.Unmarshal([]byte(front), &meta); err != nil {
+		return meta, "", fmt.Errorf("invalid YAML frontmatter: %w", err)
+	}
+	return meta, body, nil
 }
 
 func markdownDocument(input Input, opts PublicationOptions, sensitivityPath string) (*library.Page, error) {
@@ -201,17 +184,15 @@ func markdownDocument(input Input, opts PublicationOptions, sensitivityPath stri
 	}
 	title := strings.TrimSpace(meta.Title)
 	if title == "" {
-		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, "# ") {
-				title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+		for line := range strings.SplitSeq(body, "\n") {
+			if heading, ok := strings.CutPrefix(line, "# "); ok {
+				title = strings.TrimSpace(heading)
 				break
 			}
 		}
 	}
-	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(input.Name), filepath.Ext(input.Name))
-	}
-	id := identity(opts.Source, opts.Account, input.Name)
+	title = cmp.Or(title, strings.TrimSuffix(filepath.Base(input.Name), filepath.Ext(input.Name)))
+	id := library.Identity{Source: opts.Source, Account: opts.Account, ExternalID: input.Name}
 	sum := content.Sum(input.Bytes).String()
 	return &library.Page{Identity: id, ID: library.StableID("page", id), Path: input.Name, Title: title, Body: body, Answers: nonNil(meta.Answers), Tags: nonNil(meta.Tags), Aliases: nonNil(meta.Aliases), ContentHash: sum, Revision: sum, Sensitivity: sensitivity, Provenance: library.Provenance{Locator: input.Name}}, nil
 }

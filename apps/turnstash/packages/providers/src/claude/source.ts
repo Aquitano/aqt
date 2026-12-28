@@ -8,19 +8,14 @@ import {
 } from "@aqt/turnstash-core";
 import { Effect, FileSystem, Path } from "effect";
 
-import { distinctRoots } from "../roots.ts";
-import { walkFiles } from "../walk.ts";
-
-const separatorOf = (host: HostEnv) => (host.os === "win32" ? "\\" : "/");
-
-const joinPath = (host: HostEnv, ...segments: ReadonlyArray<string>) =>
-  segments.join(separatorOf(host));
+import { distinctRoots, joinFrom } from "../roots.ts";
+import { listDirectory, walkFiles } from "../walk.ts";
 
 const expandHome = (host: HostEnv, value: string) =>
   value === "~"
     ? host.home
     : /^~[/\\]/.test(value)
-      ? joinPath(host, host.home, value.slice(2))
+      ? joinFrom(host, host.home, value.slice(2))
       : value;
 
 const configOverrides = (host: HostEnv): ReadonlyArray<string> => {
@@ -36,15 +31,15 @@ const configOverrides = (host: HostEnv): ReadonlyArray<string> => {
 
 const configDirs = (host: HostEnv): ReadonlyArray<string> => {
   const overrides = configOverrides(host);
-  return overrides.length > 0 ? overrides : [joinPath(host, host.home, ".claude")];
+  return overrides.length > 0 ? overrides : [joinFrom(host, host.home, ".claude")];
 };
 
 // Claude Code keeps its account state beside the default config directory, and inside an overridden one.
 export const claudeStateFiles = (host: HostEnv): ReadonlyArray<string> => {
   const overrides = configOverrides(host);
   return overrides.length === 0
-    ? [joinPath(host, host.home, ".claude.json")]
-    : overrides.map((dir) => joinPath(host, dir, ".claude.json"));
+    ? [joinFrom(host, host.home, ".claude.json")]
+    : overrides.map((dir) => joinFrom(host, dir, ".claude.json"));
 };
 
 const packagesDirectory = "Packages";
@@ -53,15 +48,15 @@ const msixSessionsPath = "LocalCache/Roaming/Claude/local-agent-mode-sessions";
 const desktopDirs = (host: HostEnv): ReadonlyArray<string> => {
   const override = host.env["TURNSTASH_DESKTOP_SESSIONS_DIR"]?.trim();
   if (override !== undefined && override.length > 0) return [expandHome(host, override)];
-  const classic = joinPath(host, appDataDir(host), "Claude", "local-agent-mode-sessions");
+  const classic = joinFrom(host, appDataDir(host), "Claude", "local-agent-mode-sessions");
   return host.os === "win32"
-    ? [classic, joinPath(host, localAppDataDir(host), packagesDirectory)]
+    ? [classic, joinFrom(host, localAppDataDir(host), packagesDirectory)]
     : [classic];
 };
 
 const roots = (host: HostEnv): ReadonlyArray<SourceRoot> => {
   const configured = configDirs(host);
-  const defaultConfigDir = joinPath(host, host.home, ".claude");
+  const defaultConfigDir = joinFrom(host, host.home, ".claude");
   return [
     ...distinctRoots(
       configured.map((path) => ({
@@ -78,39 +73,20 @@ const roots = (host: HostEnv): ReadonlyArray<SourceRoot> => {
   ];
 };
 
-interface SearchTree {
-  readonly relativePath: string;
-  readonly maxDepth: number;
-}
-
 // MSIX package names are only knowable from disk while `roots` is pure, so the packages
 // directory is itself a root and the Claude packages inside it are expanded here.
-const msixTrees = Effect.fn("Claude.msixTrees")(function* (root: SourceRoot) {
-  const fs = yield* FileSystem.FileSystem;
-  const entries = yield* fs
-    .readDirectory(root.path)
-    .pipe(
-      Effect.catchReason("PlatformError", "NotFound", () =>
-        Effect.succeed<ReadonlyArray<string>>([]),
-      ),
-    );
-  return entries
-    .filter((entry) => entry.startsWith("Claude_") || entry.includes(".Claude_"))
-    .sort()
-    .map(
-      (entry) =>
-        ({ relativePath: `${entry}/${msixSessionsPath}`, maxDepth: 12 }) satisfies SearchTree,
-    );
-});
-
-const searchTrees = Effect.fn("Claude.searchTrees")(function* (root: SourceRoot) {
+const searchIn = Effect.fn("Claude.searchIn")(function* (root: SourceRoot) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (path.basename(root.path) === packagesDirectory) return yield* msixTrees(root);
-  const hasProjects = yield* fs.exists(path.join(root.path, "projects"));
-  return hasProjects
-    ? [{ relativePath: "projects", maxDepth: 6 } satisfies SearchTree]
-    : [{ relativePath: "", maxDepth: 12 } satisfies SearchTree];
+  if (path.basename(root.path) === packagesDirectory) {
+    const packages = (yield* listDirectory(root.path)).filter(
+      (entry) => entry.startsWith("Claude_") || entry.includes(".Claude_"),
+    );
+    return { within: packages.map((entry) => `${entry}/${msixSessionsPath}`), maxDepth: 12 };
+  }
+  return (yield* fs.exists(path.join(root.path, "projects")))
+    ? { within: ["projects"], maxDepth: 6 }
+    : { maxDepth: 12 };
 });
 
 const transcriptName = /^agent-.+\.jsonl$/;
@@ -128,32 +104,12 @@ const accepts = (relativePath: string): boolean => {
 };
 
 const discover = Effect.fn("Claude.discover")(function* (root: SourceRoot) {
-  const path = yield* Path.Path;
-  const trees = yield* searchTrees(root);
-  const descriptors: Array<SourceDescriptor> = [];
-  for (const tree of trees) {
-    const treeRoot =
-      tree.relativePath === ""
-        ? root
-        : { path: path.join(root.path, ...tree.relativePath.split("/")), label: root.label };
-    const prefix = tree.relativePath === "" ? "" : `${tree.relativePath}/`;
-    const files = yield* walkFiles(
-      treeRoot,
-      (relativePath) => accepts(`${prefix}${relativePath}`),
-      {
-        maxDepth: tree.maxDepth,
-      },
-    );
-    for (const file of files) {
-      const relativePath = `${prefix}${file.relativePath}`;
-      descriptors.push({
-        kind: relativePath.endsWith(".jsonl") ? "jsonl" : "json",
-        root,
-        relativePath,
-      });
-    }
-  }
-  return descriptors.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const files = yield* walkFiles(root, accepts, yield* searchIn(root));
+  return files.map(({ relativePath }): SourceDescriptor => ({
+    kind: relativePath.endsWith(".jsonl") ? "jsonl" : "json",
+    root,
+    relativePath,
+  }));
 });
 
 export const claudeSource: SourceProvider = { id: "claude", roots, discover };

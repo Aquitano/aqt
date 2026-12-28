@@ -1,7 +1,7 @@
 import type { DayRow } from "@aqt/turnstash-api";
 import type { CSSVariables } from "@aqt/ui/lib/utils";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { useFilters } from "../filters";
 import { usd } from "../format";
@@ -132,10 +132,7 @@ export const Heatmap = ({
   } | null>(null);
   const { today } = useFilters();
   const firstDay = dataStart === null ? null : ymd(new Date(dataStart));
-  const { weeks, months } = useMemo(
-    () => buildGrid(daily, firstDay, today),
-    [daily, firstDay, today],
-  );
+  const { weeks, months } = buildGrid(daily, firstDay, today);
 
   const weeksStyle: CSSVariables = { "--weeks": heatmapWeeks };
 

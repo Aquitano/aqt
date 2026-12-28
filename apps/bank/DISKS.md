@@ -419,7 +419,7 @@ Enrichment results retain content, task, provider, endpoint, model and policy id
 
 ### A scan writes through a session
 
-The disks attach to a PC and the database lives on a server that publishes Postgres on loopback only, so a scan writes through `bank serve`, like every `bank disk` command. On a machine without `BANK_URL` the same requests go to the API served in process. The scan driver is written once against an interface holding what it needs from the catalogue. The client queues its calls and sends them as numbered batches, which the server replays against `store.Scan` in order, so reconciliation runs on the server. The tests also scan straight into `store.Scan` and compare.
+The disks attach to a PC and the database lives on a server that publishes Postgres on loopback only, so a scan writes through `bank serve`, like every `bank disk` command. On a machine without `BANK_URL` the same requests go to the API served in process. The client queues its calls and sends them as numbered batches, which the server replays against `store.Scan` in order, so reconciliation runs on the server.
 
 A batch's entry changes commit in the scan's transaction when the batch ends. Contents, texts, metadata and archive listings keep their own short transactions, as in process, so concurrent scans of different disks still take content locks in one order and never hold them across a request. A batch number applied already is answered from the session without being applied again, which makes resending after a lost answer harmless, and a failed batch ends the scan as failed, as an error ends a scan in process.
 

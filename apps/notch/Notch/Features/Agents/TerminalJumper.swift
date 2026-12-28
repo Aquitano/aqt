@@ -2,19 +2,11 @@ import AppKit
 import Foundation
 import NotchCore
 
-/// Brings the terminal hosting an agent to the front. Walks the agent's parent
-/// chain to the first GUI application and activates it; if the agent runs inside
-/// tmux, also selects its pane first (best-effort). Terminal-app raise is limited
-/// for tmux since the agent's parent is the detached server, not the client.
-///
+/// For tmux only the pane is selected: the agent's parent is the detached server, not the client.
 /// Technique reference: devmegablaster/Notch-Pilot (MIT).
 @MainActor
 struct TerminalJumper {
     let processLookup: ProcessLookup
-
-    private nonisolated static let tmuxCandidates = [
-        "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux",
-    ]
 
     func jump(
         toPID pid: pid_t?,
@@ -32,11 +24,8 @@ struct TerminalJumper {
             return
         }
 
-        // Precise path: the tab exports a focus deep link (e.g. Warp's
-        // warp://session/<uuid>); opening it selects the exact tab. The terminal
-        // gets activated as a side effect of handling the URL. A known herdr pane
-        // outranks it: panes inherit the client's Warp env at creation, so the
-        // URL may point at a long-gone tab while the pane is authoritative.
+        // The tab's own deep link, such as Warp's warp://session/<uuid>. A known herdr pane outranks it: panes
+        // inherit the client's Warp environment, so the URL may name a long-gone tab.
         if herdrPaneID == nil, let focusURL, let url = URL(string: focusURL),
            url.scheme?.lowercased() == "warp"
         {
@@ -79,7 +68,6 @@ struct TerminalJumper {
                 Log.agents.notice("terminal jump: no pid or trusted focus URL for session")
                 return
             }
-            // Try a terminal-specific precise focus (selects the exact tab/pane).
             let handled = await Task.detached { Self.focusPrecise(pid: pid, lookup: lookup) }.value
             if !handled {
                 await Task.detached { Self.selectTmuxPane(forAgent: pid, lookup: lookup) }.value
@@ -90,10 +78,7 @@ struct TerminalJumper {
         }
     }
 
-    /// Select the exact tab/pane using whatever control surface the hosting
-    /// terminal exposes, keyed on the agent process's environment + controlling
-    /// tty. Returns false for terminals we can only raise at the app level
-    /// (VS Code) so the caller falls back. Reads/commands run off-main.
+    /// False for terminals we can only raise at the app level, such as VS Code.
     private nonisolated static func focusPrecise(pid: pid_t, lookup: ProcessLookup) -> Bool {
         let env = lookup.environment(of: pid)
         let term = env["TERM_PROGRAM"]
@@ -180,22 +165,14 @@ struct TerminalJumper {
         return run(kitten, args) != nil
     }
 
-    /// Ghostty 1.3+ ships an AppleScript dictionary: each terminal surface
-    /// exposes its title, its shell-integration working directory, and a `focus`
-    /// command that selects the surface and raises its window.
-    ///
-    /// Ghostty stamps no per-surface id into child environments, so the working
-    /// directory is the only free key — and it is ambiguous the moment two
-    /// surfaces are opened in the same project, which is exactly when jumping to
-    /// the wrong one is most confusing. When it can't decide, ask the surface
-    /// itself (see `probeSurfaceID`).
+    /// Ghostty 1.3+ exposes each surface's title, directory and a `focus` command over AppleScript, but no
+    /// per-surface id in the child environment. The directory is ambiguous once two surfaces share a project;
+    /// `probeSurfaceID` then asks the surface itself.
     private nonisolated static func focusGhostty(agentPID: pid_t, lookup: ProcessLookup) -> Bool {
         let surfaces = ghosttySurfaces()
         guard !surfaces.isEmpty else { return false }
 
         let matches = ghosttyWorkingDirectoryMatches(surfaces, agentPID: agentPID, lookup: lookup)
-        // One surface in that directory is already unambiguous — no need to
-        // touch anybody's title.
         let surfaceID = matches.count == 1
             ? matches[0].id
             : probeSurfaceID(agentPID: agentPID, among: surfaces, lookup: lookup) ?? matches.first?.id
@@ -209,15 +186,10 @@ struct TerminalJumper {
         let workingDirectory: String
     }
 
-    /// Identify the exact surface by giving it a title only we know, for a
-    /// moment: write an OSC 2 sequence to the session's own tty, ask Ghostty
-    /// which surface now carries it, then put the previous title back.
-    ///
-    /// Ghostty doesn't enumerate every surface it is drawing (a background split
-    /// answers to no listing), so the marker can land somewhere we then can't
-    /// see. Clearing the title on that path matters: leaving it would park
-    /// "notch-focus-1647716234" on one of the user's tabs. Empty makes Ghostty
-    /// fall back to its own default until the shell writes the next one.
+    /// Writes a title only we know to the session's tty, asks Ghostty which surface carries it, then restores the
+    /// old one.
+    /// Ghostty does not list background splits, so the marker can land where we cannot see it. An empty title makes
+    /// Ghostty fall back to its default, so the marker never stays on a tab.
     private nonisolated static func probeSurfaceID(
         agentPID: pid_t,
         among before: [GhosttySurface],
@@ -331,8 +303,7 @@ struct TerminalJumper {
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// Use the known pid, else find any live process in the session's cwd (its
-    /// ancestor chain still leads to the hosting terminal).
+    /// The ancestor chain of any process in the session's directory also leads to its terminal.
     private nonisolated static func resolvePID(
         _ pid: pid_t?,
         cwd: String?,
@@ -363,7 +334,7 @@ struct TerminalJumper {
     }
 
     private nonisolated static func selectTmuxPane(forAgent pid: pid_t, lookup: ProcessLookup) {
-        guard let tmux = tmuxCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
+        guard let tmux = binary("tmux"),
               let listing = run(
                   tmux,
                   ["list-panes", "-a", "-F", "#{pane_pid} #{session_name}:#{window_index}.#{pane_index}"]
@@ -384,19 +355,6 @@ struct TerminalJumper {
 
     @discardableResult
     private nonisolated static func run(_ path: String, _ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
-        }
+        (try? Subprocess.run(path, arguments))?.outputText
     }
 }

@@ -1,16 +1,10 @@
 import Foundation
 import NotchCore
 
-/// Adapter for herdr (https://herdr.dev), a terminal multiplexer that hosts
-/// coding agents in panes owned by a detached background server. That server
-/// breaks the usual jump-to-terminal walk — a hosted agent's process ancestry
-/// ends at the daemon, never at a window — so reaching a session takes two
-/// moves: tell herdr which pane to focus, then raise the client that renders it.
-///
-/// Everything here shells out to the `herdr` CLI, which answers with JSON on
-/// stdout, and degrades to nil/false/empty when herdr is absent or not running.
+/// herdr (https://herdr.dev) hosts agents in panes owned by a detached server, so a hosted agent's ancestry ends at
+/// the daemon and never at a window. A jump focuses the pane through the `herdr` CLI and then raises the client
+/// that draws it.
 enum HerdrBridge {
-    /// Injected into every managed pane, so their presence marks a hosted agent.
     /// The pane id is also the target `agent focus` takes.
     static let paneIDKey = "HERDR_PANE_ID"
     static let workspaceIDKey = "HERDR_WORKSPACE_ID"
@@ -36,9 +30,7 @@ enum HerdrBridge {
         lookup.environment(of: pid)[paneIDKey]
     }
 
-    /// Move herdr's focus to the pane hosting an agent. Focus is server-global,
-    /// so this settles the herdr half of a jump on its own; raising the window
-    /// that shows it is the caller's job.
+    /// Focus is server-global; raising the window that shows it is the caller's job.
     @discardableResult
     static func focus(pane: String) -> Bool {
         guard let binary = binary() else { return false }
@@ -49,9 +41,7 @@ enum HerdrBridge {
         labelCache.value(ttl: labelTTL, fetch: fetchWorkspaceLabels)
     }
 
-    /// The pane herdr is currently showing. A client draws one pane at a time,
-    /// so this is what tells "the terminal is in front" apart from "this session
-    /// is what you're actually looking at".
+    /// A client draws one pane at a time, so this is the session on screen.
     static func focusedPaneID() -> String? {
         focusCache.value(ttl: focusTTL, fetch: fetchFocusedPane)
     }
@@ -65,10 +55,8 @@ enum HerdrBridge {
         return agents.first { $0["focused"] as? Bool == true }?["pane_id"] as? String
     }
 
-    /// Live herdr clients — the terminal-side UI processes — newest first.
-    /// Excludes the headless server, `--remote` clients (they render another
-    /// machine's session, so focusing a local pane would not show up there) and
-    /// clients nested inside a pane of the session they would be raising.
+    /// Excludes the headless server, `--remote` clients (they render another machine's session) and clients nested
+    /// inside a pane they would raise.
     static func clientPIDs(lookup: ProcessLookup) -> [pid_t] {
         lookup.allPIDs()
             .filter { pid in
@@ -101,25 +89,11 @@ enum HerdrBridge {
     /// Server-side failures come back as JSON on stderr with a non-zero status,
     /// so the exit code is the only thing worth trusting here.
     private static func run(_ path: String, _ arguments: [String]) -> Data? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return process.terminationStatus == 0 ? data : nil
-        } catch {
-            return nil
-        }
+        guard let result = try? Subprocess.run(path, arguments), result.status == 0 else { return nil }
+        return result.output
     }
 
-    /// Every answer here costs a process spawn, so each is held for a beat.
-    /// Caching the "herdr isn't running" answer matters just as much — that's
-    /// the common case on a machine that doesn't use it.
+    /// Caches the "herdr isn't running" answer too, which is the common case.
     private final class TTLCache<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var cached: Value?

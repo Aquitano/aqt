@@ -29,7 +29,7 @@ Buttons, switches, checkboxes, sliders and the sidebar use `--primary`, which is
 
 ## Charts
 
-Use shadcn's `chart` component, built on Recharts, for area, bar, line, pie, radar and radial charts. The examples on ui.shadcn.com/charts work as they are; `preview/charts/` holds eight of them.
+Use shadcn's `chart` component, built on Recharts, for area, bar, line, pie, radar and radial charts. The examples on ui.shadcn.com/charts work as they are; `preview/charts/` holds six of them.
 
 `--chart-1` to `--chart-5` hold Cloudflare Kumo's categorical palette: five distinct hues, so series in one chart stay apart. Override them in the app's CSS like `--brand`.
 
@@ -37,7 +37,7 @@ For a chart shadcn lacks, such as a Sankey, copy the component's source from Kum
 
 ## Add or update components
 
-Run the shadcn CLI from this directory: `bunx --bun shadcn@latest add <name>`. To compare an installed component with upstream, use `add <name> --diff src/components/<name>.tsx`. Upstream code is formatted with `bunx --no-install vp fmt` and has to pass the strict lint rules for `packages/`. Three kinds of local change sit on top of upstream and must survive an update: the badge's `success` and `warning` variants and the alert's `warning` variant, which use the `--success` and `--warning` tokens; the fixes the strict lint required in chart, sidebar, sonner and a few others; and fixes for upstream bugs. `AspectRatio` and `ToggleGroup` merge a caller's `style` instead of losing `--ratio` and `--gap`, `CalendarDayButton` attaches the ref it focuses, `Tabs` and `ToggleGroup` pass `orientation` on to Base UI instead of only setting `data-orientation`, an `InputGroupAddon` click focuses a textarea as well as an input, and the `Toaster` follows a forced theme.
+Run the shadcn CLI from this directory: `bunx --bun shadcn@latest add <name>`. To compare an installed component with upstream, use `add <name> --diff src/components/<name>.tsx`. Upstream code is formatted with `bunx --no-install vp fmt` and has to pass the strict lint rules for `packages/`. Three kinds of local change sit on top of upstream and must survive an update: the badge's `success` and `warning` variants and the alert's `warning` variant, which use the `--success` and `--warning` tokens; the fixes the strict lint required in chart, sidebar, sonner and a few others; and fixes for upstream bugs. `ToggleGroup` merges a caller's `style` instead of losing `--gap`, `Tabs` and `ToggleGroup` pass `orientation` on to Base UI instead of only setting `data-orientation`, an `InputGroupAddon` click focuses a textarea as well as an input, and the `Toaster` follows a forced theme.
 
 ## Preview
 

@@ -29,8 +29,6 @@ export const MAX_ROOM_DEPTH = 30;
 export const MIN_ROOM_DEPTH = 12;
 /** Clearance between a room end and the nearest painting on a side wall. */
 export const WALL_END_MARGIN = 1.6;
-/** Usable length of one side wall at maximum depth. */
-export const MAX_SIDE_SPAN = MAX_ROOM_DEPTH - 2 * WALL_END_MARGIN;
 
 export function clamp(v: number, min: number, max: number): number {
   return Math.min(Math.max(v, min), max);

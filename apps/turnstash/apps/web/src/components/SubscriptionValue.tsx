@@ -3,9 +3,9 @@ import type { PlanCost, ProviderId, SubscriptionValue } from "@aqt/turnstash-api
 import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 
 import { moneyList, usd } from "../format";
-import { DataTable, Td, Th } from "./DataTable";
+import { TableFrame, Td, Th } from "./DataTable";
 import { Section } from "./Section";
-import { ShareCell, shareOf } from "./ShareCell";
+import { Share, shareOf } from "./Share";
 
 // API rates are in USD and the archive keeps no exchange rates, so only a USD plan has a value to compare.
 const usdOnly = (costs: ReadonlyArray<PlanCost>): number | null => {
@@ -27,7 +27,7 @@ export const SubscriptionValueTable = ({
       title="Subscription value"
       note="API-equivalent spend against plan cost for this period"
     >
-      <DataTable>
+      <TableFrame>
         <TableHeader>
           <TableRow>
             <Th>Provider</Th>
@@ -51,11 +51,13 @@ export const SubscriptionValueTable = ({
             const planUsd = usdOnly(row.planCosts);
             return (
               <TableRow key={row.provider}>
-                <ShareCell
-                  label={providerLabels[row.provider]}
-                  sub={row.plans.join(", ")}
-                  share={shareOf(row.apiUsd, totalApi)}
-                />
+                <Td primary>
+                  <Share
+                    label={providerLabels[row.provider]}
+                    sub={row.plans.join(", ")}
+                    share={shareOf(row.apiUsd, totalApi)}
+                  />
+                </Td>
                 <Td numeric>{moneyList(row.planCosts)}</Td>
                 <Td numeric>{usd(row.apiUsd)}</Td>
                 {planUsd === null ? (
@@ -81,7 +83,7 @@ export const SubscriptionValueTable = ({
             );
           })}
         </TableBody>
-      </DataTable>
+      </TableFrame>
     </Section>
   );
 };

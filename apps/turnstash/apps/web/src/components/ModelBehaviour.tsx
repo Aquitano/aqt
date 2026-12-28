@@ -3,8 +3,8 @@ import { cn } from "cn";
 import { useState } from "react";
 
 import { int, pct, usd } from "../format";
+import { useCollapse } from "./DataTable";
 import { Section } from "./Section";
-import { useCollapse } from "./Tables";
 
 const barColour = (modelId: string): string => {
   if (/claude|anthropic/i.test(modelId)) return "bg-primary";

@@ -1,8 +1,8 @@
-import { type PricingRule, ruleKey } from "@aqt/turnstash-core";
+import { type PricingRule, type RouteId, ruleKey } from "@aqt/turnstash-core";
 
 import { builtinAliases } from "./aliases.ts";
 import type { Catalog } from "./catalog.ts";
-import { modelRoute, type Route, routeFromProviderField } from "./routes.ts";
+import { modelRoute, routeFromProviderField } from "./routes.ts";
 
 const pinSuffix = /@.*$/;
 const dateSuffix = /-\d{8}$/;
@@ -96,7 +96,7 @@ const candidatesOf = (
     const slash = current.indexOf("/");
     if (slash > 0) {
       const rest = current.slice(slash + 1);
-      const namespace = routed.route.id === "vertex" ? "vertex_ai" : routed.route.id;
+      const namespace = routed.route === "vertex" ? "vertex_ai" : routed.route;
       push(`${namespace}/${rest}`);
       push(rest);
     }
@@ -131,7 +131,7 @@ export const userRuleFor = (catalog: Catalog, model: string): MatchedRule | null
 
 export interface ResolvedModel {
   readonly modelId: string;
-  readonly route: Route | null;
+  readonly route: RouteId | null;
 }
 
 export const resolveModel = (

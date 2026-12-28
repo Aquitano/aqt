@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
 	"github.com/aquitano/aqt/apps/bank/internal/jobs"
@@ -53,32 +52,23 @@ type ListBlobsOpts struct {
 	Statuses []string
 	// Source restricts to files or message attachments of one source.
 	Source string
-	Limit  int
+	// Limit is the most to return; 0 is no limit.
+	Limit int
 }
-
-// MaxBlobList bounds one listing, the same reasoning as MaxSearchLimit.
-const MaxBlobList = 5000
 
 // ListBlobs returns distinct attachment content with its extraction status,
 // largest first — a big scanned PDF is worth more than a signature image, and
 // a bounded run should spend its budget there.
 func (s *Store) ListBlobs(ctx context.Context, o ListBlobsOpts) ([]BlobRef, error) {
-	if o.Limit <= 0 || o.Limit > MaxBlobList {
-		o.Limit = MaxBlobList
-	}
-	args := []any{}
-	next := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	var a args
 	where := ""
 	if o.Source != "" {
-		where = " where a.source = " + next(o.Source)
+		where = " where a.source = " + a.next(o.Source)
 	}
 	sql := `
 		select c.blake3, b.filename, b.mime_type, c.size_bytes, b.messages,
-		       coalesce(t.status, '` + StatusPending + `'), coalesce(t.extractor, ''),
-		       coalesce(t.chars, 0)
+		       coalesce(t.status, '` + StatusPending + `') as status, coalesce(t.extractor, '') as extractor,
+		       coalesce(t.chars, 0) as chars
 		from (
 			select a.content_id,
 			       min(a.filename) as filename,
@@ -96,25 +86,11 @@ func (s *Store) ListBlobs(ctx context.Context, o ListBlobsOpts) ([]BlobRef, erro
 		join contents c on c.id = b.content_id
 		left join texts t on t.content_id = b.content_id`
 	if len(o.Statuses) > 0 {
-		sql += " where coalesce(t.status, '" + StatusPending + "') = any(" + next(o.Statuses) + ")"
+		sql += " where coalesce(t.status, '" + StatusPending + "') = any(" + a.next(o.Statuses) + ")"
 	}
-	sql += " order by c.size_bytes desc, c.blake3 limit " + next(o.Limit)
+	sql += " order by c.size_bytes desc, c.blake3 limit nullif(" + a.next(o.Limit) + "::bigint, 0)"
 
-	rows, err := s.pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []BlobRef{}
-	for rows.Next() {
-		var b BlobRef
-		if err := rows.Scan(&b.BLAKE3, &b.Filename, &b.MimeType, &b.SizeBytes, &b.Messages,
-			&b.Status, &b.Extractor, &b.Chars); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return collect[BlobRef](ctx, s.pool, sql, a...)
 }
 
 // PutBlobText records one extraction outcome for a content the archive or a
@@ -126,7 +102,7 @@ func (s *Store) PutBlobText(ctx context.Context, bt BlobText) error {
 	}
 	text, status := CleanText(bt.Text), bt.Status
 	if len(text) > extract.MaxChars {
-		text = truncateRunes(text, extract.MaxChars)
+		text = extract.TruncateRunes(text, extract.MaxChars)
 		if status == string(extract.StatusOK) {
 			status = string(extract.StatusTruncated)
 		}
@@ -167,32 +143,10 @@ func (s *Store) changeText(ctx context.Context, d content.Digest, write func(pgx
 	})
 }
 
-// truncateRunes cuts on a rune boundary. Plain byte-slicing would split a
-// multi-byte character on a text that happens to be exactly the wrong length,
-// and Postgres rejects invalid UTF-8 outright — the cap that exists to keep a
-// row bounded must not be what makes the insert fail. The extractors have
-// their own copy of this: they cap text long before it reaches here, and
-// depending on this package for it would be a cycle.
-func truncateRunes(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	for max > 0 && !utf8.RuneStart(s[max]) {
-		max--
-	}
-	return s[:max]
-}
-
 func (s *Store) GetBlobText(ctx context.Context, d content.Digest) (BlobText, error) {
-	var bt BlobText
-	err := s.pool.QueryRow(ctx, `
+	return one[BlobText](ctx, s.pool, `
 		select c.blake3, t.text, t.extractor, t.status, t.chars, t.extracted_at
-		from texts t join contents c on c.id = t.content_id where c.blake3 = $1`, d,
-	).Scan(&bt.BLAKE3, &bt.Text, &bt.Extractor, &bt.Status, &bt.Chars, &bt.ExtractedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return bt, ErrNotFound
-	}
-	return bt, err
+		from texts t join contents c on c.id = t.content_id where c.blake3 = $1`, d)
 }
 
 // DeleteBlobText drops an extraction result and queues the content to be
@@ -226,9 +180,8 @@ type TextSubject struct {
 // TextSubject returns ErrNotFound when no attachment or library file holds the
 // content any more, so there is nothing that would search its text.
 func (s *Store) TextSubject(ctx context.Context, contentID int64) (TextSubject, error) {
-	var t TextSubject
-	err := s.pool.QueryRow(ctx, `
-		select c.blake3, p.filename, p.mime_type, coalesce(t.status, '`+StatusPending+`')
+	return one[TextSubject](ctx, s.pool, `
+		select c.blake3, p.filename, p.mime_type, coalesce(t.status, '`+StatusPending+`') as status
 		from contents c
 		join lateral (
 			select filename, mime_type from attachments where content_id = c.id
@@ -236,11 +189,7 @@ func (s *Store) TextSubject(ctx context.Context, contentID int64) (TextSubject, 
 			select filename, mime_type from library_files where content_id = c.id
 			limit 1) p on true
 		left join texts t on t.content_id = c.id
-		where c.id = $1`, contentID).Scan(&t.BLAKE3, &t.Filename, &t.MimeType, &t.Status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return t, ErrNotFound
-	}
-	return t, err
+		where c.id = $1`, contentID)
 }
 
 // queueText takes the contents rows that rows just written in tx name, in
@@ -254,25 +203,21 @@ func queueText(ctx context.Context, tx pgx.Tx, contentIDs []int64) error {
 	if _, err := tx.Exec(ctx, `select from contents where id = any($1) order by id for share`, contentIDs); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `
-		select c.id, t.status from contents c left join texts t on t.content_id = c.id
+	unread, err := collect[struct {
+		ID      int64
+		WantOCR bool
+	}](ctx, tx, `
+		select c.id, t.status is not null as want_ocr from contents c left join texts t on t.content_id = c.id
 		where c.id = any($1) and (t.status is null or t.status = 'needs_ocr')`, contentIDs)
 	if err != nil {
 		return err
 	}
-	queued, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (river.JobArgs, error) {
-		var id int64
-		var status *string
-		if err := r.Scan(&id, &status); err != nil {
-			return nil, err
+	queued := make([]river.JobArgs, len(unread))
+	for i, u := range unread {
+		queued[i] = jobs.Text{ContentID: u.ID}
+		if u.WantOCR {
+			queued[i] = jobs.OCR{ContentID: u.ID}
 		}
-		if status == nil {
-			return jobs.Text{ContentID: id}, nil
-		}
-		return jobs.OCR{ContentID: id}, nil
-	})
-	if err != nil {
-		return err
 	}
 	return jobs.Insert(ctx, tx, queued...)
 }
@@ -280,11 +225,9 @@ func queueText(ctx context.Context, tx pgx.Tx, contentIDs []int64) error {
 // KnownAttachment reports whether the archive holds this content, so a
 // caller cannot store text for a digest the archive has never seen.
 func (s *Store) KnownAttachment(ctx context.Context, d content.Digest) (bool, error) {
-	var exists bool
-	err := s.pool.QueryRow(ctx, `select exists (select 1 from contents c where c.blake3 = $1 and (
+	return value[bool](ctx, s.pool, `select exists (select 1 from contents c where c.blake3 = $1 and (
 		exists (select 1 from attachments a where a.content_id = c.id) or
-		exists (select 1 from library_files f where f.content_id = c.id)))`, d).Scan(&exists)
-	return exists, err
+		exists (select 1 from library_files f where f.content_id = c.id)))`, d)
 }
 
 // ExtractionStat is one status and how much content sits in it.
@@ -299,24 +242,11 @@ type ExtractionStat struct {
 // attachments, and how much would OCR add" — the measurement that decides
 // whether running OCR at all is worth it.
 func (s *Store) ExtractionStats(ctx context.Context) ([]ExtractionStat, error) {
-	rows, err := s.pool.Query(ctx, `
+	return collect[ExtractionStat](ctx, s.pool, `
 		select coalesce(t.status, '`+StatusPending+`') as status,
-		       count(*), coalesce(sum(c.size_bytes), 0), coalesce(sum(t.chars), 0)
+		       count(*) as blobs, coalesce(sum(c.size_bytes), 0)::bigint as bytes, coalesce(sum(t.chars), 0)::bigint as chars
 		from (select content_id from attachments union select content_id from library_files) b
 		join contents c on c.id = b.content_id
 		left join texts t on t.content_id = b.content_id
 		group by 1 order by 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ExtractionStat{}
-	for rows.Next() {
-		var st ExtractionStat
-		if err := rows.Scan(&st.Status, &st.Blobs, &st.Bytes, &st.Chars); err != nil {
-			return nil, err
-		}
-		out = append(out, st)
-	}
-	return out, rows.Err()
 }

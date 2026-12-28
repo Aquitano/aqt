@@ -1,9 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// Real entry point. Branches on argv *before* AppKit loads so the same binary
-/// can serve as a Claude hook / Codex notify client (write one line to the agent
-/// socket, exit) without ever spinning up the UI.
+/// Branches on argv before AppKit loads, so the same binary serves as a hook client without starting the UI.
 @main
 enum NotchMain {
     static func main() {
@@ -18,8 +16,6 @@ struct NotchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // The notch itself lives in an AppKit panel (see AppDelegate). This scene
-        // is only the standard Settings window.
         SwiftUI.Settings {
             SettingsView(settings: appDelegate.env.settings)
                 .injectNotchEnvironment(appDelegate.env)

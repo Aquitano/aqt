@@ -10,6 +10,7 @@ import { quotaAlertsOf } from "../quota/alerts";
 import { useQuotaAlertSettings } from "../quota/context";
 import { notifyQuotaAlerts } from "../quota/notifications";
 import { receiptMatchesAlert } from "../quota/storage";
+import { RetryAction } from "./Async";
 
 const ActiveQuotaAlerts = () => {
   const { preferences, dismissed, dismiss, deliveryError, setDeliveryError } =
@@ -76,16 +77,7 @@ const ActiveQuotaAlerts = () => {
           <AlertDescription>
             Warnings will resume when Turnstash can read your current limits.
           </AlertDescription>
-          <AlertAction>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={report.isFetching}
-              onClick={() => void report.refetch()}
-            >
-              {report.isFetching ? "Retrying…" : "Retry"}
-            </Button>
-          </AlertAction>
+          <RetryAction retrying={report.isFetching} onRetry={() => void report.refetch()} />
         </Alert>
       )}
       {alerts.map((alert) => (

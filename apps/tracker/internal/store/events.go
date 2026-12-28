@@ -70,16 +70,12 @@ const spanEndedAtSQL = `ended_at = case
 	when ? = 'idle' then greatest(started_at, ?::timestamptz)
 	else greatest(ended_at, ?::timestamptz) end`
 
-func newEventResult() EventResult {
-	return EventResult{Accepted: map[string]int{}, Dropped: map[string]int{}}
-}
-
 // ApplyEvents stores one batch in a single transaction. Page views go first,
 // then span starts, heartbeats and ends, so an event order that was scrambled
 // on the way here still resolves. Every write is idempotent; a browser span
 // whose page view is unknown is dropped and counted.
 func (s *Store) ApplyEvents(ctx context.Context, deviceID uuid.UUID, ev Events) (EventResult, error) {
-	res := newEventResult()
+	res := EventResult{Accepted: map[string]int{}, Dropped: map[string]int{}}
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		for _, pv := range ev.PageViews {
 			urlID, err := upsertURL(ctx, tx, pv.URL)
@@ -151,10 +147,7 @@ func (s *Store) ApplyEvents(ctx context.Context, deviceID uuid.UUID, ev Events) 
 
 func knownPageViews(ctx context.Context, tx bun.Tx, starts []SpanStartEvent) (map[uuid.UUID]bool, error) {
 	known := map[uuid.UUID]bool{}
-	if len(starts) == 0 {
-		return known, nil
-	}
-	ids := make([]uuid.UUID, 0, len(starts))
+	var ids []uuid.UUID
 	for _, sp := range starts {
 		if sp.PageViewID != uuid.Nil {
 			ids = append(ids, sp.PageViewID)

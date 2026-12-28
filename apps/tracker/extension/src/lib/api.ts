@@ -7,8 +7,6 @@ import type { ForgetTarget } from "./privacy.ts";
 import type { Result } from "./result.ts";
 import { RulesResponse, type Rule } from "./rules.ts";
 
-export type { Result } from "./result.ts";
-
 const HealthReply = type({ ok: "boolean", db: "boolean" });
 const BatchReply = type({ accepted: "number", dropped: "number" });
 const CaptureReply = type({ capture_id: "string", raw_hash: "string", deduplicated: "boolean" });

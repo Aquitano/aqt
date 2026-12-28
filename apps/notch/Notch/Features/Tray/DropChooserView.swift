@@ -1,11 +1,7 @@
 import NotchCore
 import SwiftUI
 
-/// Shown inside the expanded notch while a file drag is in progress: two side-by-side
-/// drop fields. The left one stages the files on the shelf; the right one shares the
-/// drop straight away via the configured method (AirDrop / Blip). The fields are
-/// pure visuals — `state.activeDropZone` drives the highlight and the root
-/// `NotchDropDelegate` routes the actual drop by cursor position.
+/// The fields only draw: `NotchDropDelegate` routes the drop by cursor position.
 struct DropChooserView: View {
     @Environment(NotchState.self) private var state
     @Environment(Settings.self) private var settings
@@ -15,7 +11,7 @@ struct DropChooserView: View {
             zone(
                 .keep,
                 title: keepTitle,
-                subtitle: keepSubtitle,
+                subtitle: "Add to Shelf",
                 systemImage: "tray.and.arrow.down.fill"
             )
             zone(
@@ -29,18 +25,11 @@ struct DropChooserView: View {
     }
 
     private var keepTitle: String {
-        if state.isOptionMoveActive {
-            return "Move to Shelf"
-        }
         switch state.activeDropRepresentation {
-        case .webURL: return "Keep Link"
-        case .plainText: return "Keep Text"
-        default: return "Keep"
+        case .webURL: "Keep Link"
+        case .plainText: "Keep Text"
+        default: "Keep"
         }
-    }
-
-    private var keepSubtitle: String {
-        state.isOptionMoveActive ? "Original removed after verification" : "Add to Shelf"
     }
 
     private var shareTitle: String {

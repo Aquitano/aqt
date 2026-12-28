@@ -3,9 +3,7 @@ import EventKit
 import NotchCore
 import SwiftUI
 
-/// First-run welcome: what the notch does, guided permission grants, and the
-/// two most consequential toggles. Everything here is skippable — each feature
-/// keeps its own lazy in-place prompt, so this is a shortcut, not a gate.
+/// Everything here is skippable; each feature keeps its own lazy prompt.
 struct OnboardingView: View {
     @Environment(Settings.self) private var settings
     @Environment(CalendarManager.self) private var calendar

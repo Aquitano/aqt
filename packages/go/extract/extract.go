@@ -217,8 +217,7 @@ func File(ctx context.Context, path, filename, mimeType string, o Options) Resul
 	}
 	f, err := o.Open(path)
 	if err != nil {
-		// As when each reader opened the path itself: the extractor is named, and
-		// a PDF whose text layer cannot be read still gets OCR.
+		// A PDF whose text layer cannot be read still gets OCR.
 		if k == kindPDF && o.OCR {
 			return run("ocr-pdf", o, func() (string, bool, error) { return ocrPDF(ctx, path, o) })
 		}

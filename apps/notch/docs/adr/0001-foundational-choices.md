@@ -19,8 +19,8 @@ Status: accepted (June 2026, from the original build plan)
 
 ## Why
 
-A notch overlay needs non-activating panels, IOKit and CoreAudio run-loop sources,
-ScreenCaptureKit audio and Liquid Glass. Every non-native stack would need a Swift shim
+A notch overlay needs non-activating panels, IOKit and CoreAudio run-loop sources
+and Liquid Glass. Every non-native stack would need a Swift shim
 for all of that, so the shim would be the app. Targeting only the current macOS keeps the
 SwiftUI surface modern and removes an entire class of availability branches.
 

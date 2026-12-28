@@ -1,10 +1,6 @@
 import NotchCore
 import SwiftUI
 
-/// The expanded home dashboard: a compact row of status tiles above a wider row
-/// of info panels, both driven by the ordered `Settings.widgetLayout`. Purely a
-/// display surface: which widgets show, and in what order, is decided in the
-/// Settings window's Widgets tab, so the home tab carries no editing chrome.
 struct WidgetGridView: View {
     @Environment(Settings.self) private var settings
     @Environment(BluetoothBatteryManager.self) private var bluetooth
@@ -32,8 +28,6 @@ struct WidgetGridView: View {
         }
     }
 
-    // MARK: - Live widgets
-
     @ViewBuilder
     private var liveGrid: some View {
         let status = visibleKinds(in: .status)
@@ -60,8 +54,6 @@ struct WidgetGridView: View {
         settings.widgetLayout(for: displayKey).filter { $0.row == row && isAvailable($0) }
     }
 
-    /// Hardware-bound tiles stay in the layout but only render when the machine
-    /// actually has something to show.
     private func isAvailable(_ kind: WidgetKind) -> Bool {
         switch kind {
         case .battery: battery.hasBattery
@@ -86,12 +78,7 @@ struct WidgetGridView: View {
 
     private var emptyHint: some View {
         Button {
-            Haptics.tap(.levelChange)
-            // Settings replaces the notch as the active surface; collapse first
-            // and activate, as the shoulder tabs do, or the window stays buried.
-            state.collapseImmediately()
-            NSApp.activate(ignoringOtherApps: true)
-            openSettings()
+            openSettings.collapsing(state)
         } label: {
             VStack(spacing: 6) {
                 PixelIcon(

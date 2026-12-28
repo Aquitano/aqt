@@ -1,13 +1,10 @@
 import Foundation
 
-/// Newline frame emitted by the pinned mediaremote-adapter bridge.
 package struct MediaAdapterEnvelope: Decodable {
     package let type: String
     package let payload: MediaAdapterPayload?
 }
 
-/// The bridge reports media times in microseconds. Keeping the wire model
-/// separate makes protocol drift testable without launching the private bridge.
 package struct MediaAdapterPayload: Decodable {
     package let title: String?
     package let artist: String?
@@ -15,8 +12,6 @@ package struct MediaAdapterPayload: Decodable {
     package let isPlaying: Bool?
     package let durationMicros: Double?
     package let elapsedTimeMicros: Double?
-    package let applicationName: String?
-    package let bundleIdentifier: String?
     package let artworkDataBase64: String?
     package let timestampEpochMicros: Double?
     package let playbackRate: Double?
@@ -42,9 +37,7 @@ package struct MediaAdapterPayload: Decodable {
             album: album ?? "",
             duration: max(0, (durationMicros ?? 0) / 1_000_000),
             elapsed: elapsed,
-            isPlaying: playing,
-            bundleIdentifier: bundleIdentifier,
-            appName: applicationName
+            isPlaying: playing
         )
     }
 }

@@ -1,10 +1,10 @@
 package eml
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/aquitano/aqt/apps/bank/internal/importer/importtest"
 )
 
 func TestMailTreePreservesFolderIdentity(t *testing.T) {
@@ -18,19 +18,13 @@ func TestMailTreePreservesFolderIdentity(t *testing.T) {
 				want = []string{"Work", "Work/Receipts"}
 			}
 			for _, relative := range paths {
-				name := filepath.Join(root, filepath.FromSlash(relative))
-				if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(name, []byte("fixture"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				importtest.Write(t, root, relative, "fixture")
 			}
 			var got []string
 			err := WalkMailTree(root, layout, func(_, _, mailbox string) error {
 				got = append(got, mailbox)
 				return nil
-			}, nil)
+			}, func(string, string) {})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -2,8 +2,6 @@ import Foundation
 import IOKit.ps
 import NotchCore
 
-/// Battery + power state from IOKit, updated by a run-loop source (no polling).
-/// Emits charging / low-battery / low-power activities on state transitions.
 @MainActor
 @Observable
 final class BatteryManager {

@@ -143,35 +143,17 @@ func (s *sink) Library(batch library.ImportBatch) error {
 	if err := s.flush(); err != nil {
 		return err
 	}
+	if len(batch.Pages) > 0 {
+		return fmt.Errorf("pages are published through Pages, not a library batch")
+	}
 	if err := batch.Validate(); err != nil {
 		return err
 	}
 	if err := s.checkFiles(batch.Files); err != nil {
 		return err
 	}
-	at := func(p *library.Provenance) { p.RawInput = s.rawID }
-	for i := range batch.Items {
-		at(&batch.Items[i].Provenance)
-		for j := range batch.Items[i].Evidence {
-			at(&batch.Items[i].Evidence[j])
-		}
-	}
-	for i := range batch.Activity {
-		at(&batch.Activity[i].Provenance)
-		for j := range batch.Activity[i].Evidence {
-			at(&batch.Activity[i].Evidence[j])
-		}
-	}
-	for i := range batch.Collections {
-		if snapshot := batch.Collections[i].Snapshot; snapshot != nil {
-			at(&snapshot.Provenance)
-		}
-	}
-	for i := range batch.Files {
-		at(&batch.Files[i].Provenance)
-	}
-	if len(batch.Pages) > 0 {
-		return fmt.Errorf("pages are published through Pages, not a library batch")
+	for p := range batch.Provenances() {
+		p.RawInput = s.rawID
 	}
 	result, err := s.t.Store.ImportLibrary(s.ctx, batch)
 	if err != nil {
@@ -237,7 +219,7 @@ func (s *sink) checkFiles(files []library.File) error {
 // everything else as the archive's.
 func libraryFailure(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.Is(err, library.ErrConflict) || errors.Is(err, library.ErrInvalid) ||
+	if errors.Is(err, library.ErrConflict) || errors.Is(err, fail.ErrInvalid) ||
 		(errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23") || pgErr.Code == "54000")) {
 		return err
 	}

@@ -2,8 +2,6 @@ package linkedin
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/aquitano/aqt/apps/bank/internal/importer"
@@ -18,15 +16,12 @@ var kind = importer.Register(Source{}, "LinkedIn messages")
 func TestImportKeepsConversationsApartAndReportsEmptyRows(t *testing.T) {
 	ctx := context.Background()
 	st, dsn := storetest.NewNamed(t)
-	path := filepath.Join(t.TempDir(), "messages.csv")
 	input := `CONVERSATION ID,CONVERSATION TITLE,FROM,TO,DATE,SUBJECT,CONTENT
 conv-one,Same title,Alice,Me,2024-01-01 12:00:00 UTC,,hello
 conv-two,Same title,Alice,Me,sometime,,hello
 conv-two,Same title,Me,Alice,2024-01-01 12:05:00 UTC,,
 `
-	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := importtest.Write(t, t.TempDir(), "messages.csv", input)
 	got := importtest.MustImport(t, importtest.On(t, st, kind), "linkedin", path, nil)
 	if got.Report.Inserted != 2 || got.Report.Issues[ingest.Skipped] != 1 {
 		t.Fatalf("report = %+v, want two messages and the empty row skipped", got.Report)

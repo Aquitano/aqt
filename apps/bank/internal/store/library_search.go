@@ -3,10 +3,7 @@ package store
 import (
 	"context"
 	"slices"
-	"strconv"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/aquitano/aqt/apps/bank/internal/search"
 )
@@ -37,7 +34,10 @@ var (
 		fields: filenameField}
 )
 
-// libraryFilters are f's filters a library table has, all of them fields of
+var libraryLists = map[string]LibraryList{ItemList.table: ItemList, ActivityList.table: ActivityList,
+	CollectionList.table: CollectionList, PageList.table: PageList, LibraryFileList.table: LibraryFileList}
+
+// filters are f's filters a library table has, all of them fields of
 // its BM25 index. ok is false when the table cannot apply a filter that is set.
 func (l LibraryList) filters(f search.Filters, a *args) (where string, ok bool) {
 	if f.MessageScoped() || (f.Dated() && !l.dated) || !f.Wants(l.kind) {
@@ -90,49 +90,32 @@ func utcDay(t time.Time) time.Time {
 // SearchLibrary ranks one library list's records. It returns an empty list
 // when the list cannot apply a filter f sets.
 func (s *Store) SearchLibrary(ctx context.Context, l LibraryList, q search.Query, f search.Filters, n int) (search.List, error) {
-	return s.searchLibrary(ctx, l, q, f, n, nil)
+	return s.searchLibrary(ctx, l, q, f, n, "")
 }
 
-// searchLibrary also applies extra, a predicate over r, when it is set.
-func (s *Store) searchLibrary(ctx context.Context, l LibraryList, q search.Query, f search.Filters, n int, extra func(*args) string) (search.List, error) {
-	list := search.List{Name: l.name, Kind: l.kind}
+// searchLibrary also keeps to the records linked to itemID, when it is set.
+func (s *Store) searchLibrary(ctx context.Context, l LibraryList, q search.Query, f search.Filters, n int, itemID string) (search.List, error) {
 	var a args
 	where, ok := l.filters(f, &a)
 	if !ok {
-		return list, nil
+		return search.List{Name: l.name, Kind: l.kind}, nil
 	}
-	cond := "r.seq @@@ " + q.Clause(l.fields, a.next) + where
-	if extra != nil {
-		cond += extra(&a)
+	if itemID != "" {
+		where += " and " + libraryItemFilter(l.table, a.next(itemID))
 	}
-	kind, snippet, at, precision, content := "''", "''", "null::timestamptz", "''", "0::bigint"
+	columns := "r.id as ref, r.source, r." + l.title + " as title"
 	if l.kinds != nil {
-		kind = "r.kind"
+		columns += ", r.kind as type"
 	}
 	if l.snippet != "" {
-		snippet = "coalesce(paradedb.snippet(r." + l.snippet + ", '', '', " + strconv.Itoa(snippetChars) + "), '')"
+		columns += ", " + snippetOf("r."+l.snippet)
 	}
 	if l.dated {
-		at, precision = "r.occurred_at", "r.occurred_precision"
+		columns += ", r.occurred_at as at, r.occurred_precision = 'day' as day_only"
 	}
 	if l.kind == search.KindFile {
-		content = "r.content_id"
+		columns = "r.content_id, r.source, r." + l.title + " as title"
 	}
-	var err error
-	list.Hits, list.Matches, err = s.ranked(ctx,
-		`select r.id, `+kind+`, r.`+l.title+`, r.source, `+snippet+`, `+at+`, `+precision+`, `+content+`
-		from `+l.table+` r where `+cond+` order by paradedb.score(r.seq) desc, r.seq limit `+strconv.Itoa(n),
-		`select count(*) from `+l.table+` r where `+cond, a,
-		func(row pgx.CollectableRow) (search.SearchHit, error) {
-			h := search.SearchHit{Kind: l.kind}
-			var id, engine, dated string
-			err := row.Scan(&id, &h.Type, &h.Title, &h.Source, &engine, &h.At, &dated, &h.ContentID)
-			h.Ref, h.Key, h.DayOnly = id, id, dated == "day"
-			h.Snippet = Snippet(engine, "", "")
-			if l.kind == search.KindFile {
-				h.Ref, h.Key = "", search.ContentKey(h.ContentID)
-			}
-			return h, err
-		})
-	return list, err
+	return s.ranked(ctx, rankedList{name: l.name, kind: l.kind, columns: columns, from: l.table + " r",
+		cond: "r.seq @@@ " + q.Clause(l.fields, a.next) + where, key: "r.seq"}, &a, n)
 }

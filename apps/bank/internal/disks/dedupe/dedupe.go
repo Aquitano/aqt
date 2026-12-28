@@ -22,9 +22,8 @@ import (
 // copies. Scans exclude it, so its files never count as copies again.
 const Quarantine = ".bank-quarantine"
 
-type Recorder interface {
-	RecordDedupeMove(context.Context, store.DedupeMove) error
-}
+// Record tells the catalogue about a move that was made.
+type Record func(context.Context, store.DedupeMove) error
 
 type Move struct {
 	Ref         string `json:"ref"`
@@ -54,7 +53,7 @@ type Result struct {
 // detached or no longer match their digest moves nothing. Neither does a disk
 // that several known volumes claim, such as two clones whose USB bridge
 // reports no serial: a kept and an extra entry could name the same file.
-func Apply(ctx context.Context, rec Recorder, groups []store.DedupeGroup, mounts map[string]disk.Volume, run string) (Result, error) {
+func Apply(ctx context.Context, record Record, groups []store.DedupeGroup, mounts map[string]disk.Volume, run string) (Result, error) {
 	res := Result{Moved: []Move{}, Skipped: []Skip{}}
 	roots := view.Roots(mounts)
 	attached, shared := unambiguous(mounts)
@@ -91,7 +90,7 @@ func Apply(ctx context.Context, rec Recorder, groups []store.DedupeGroup, mounts
 				skip(extra, reason)
 				continue
 			}
-			m, reason, err := setAside(ctx, rec, g, kept, extra, attached[extra.VolumeID], run)
+			m, reason, err := setAside(ctx, record, g, kept, extra, attached[extra.VolumeID], run)
 			if err != nil {
 				return res, err
 			}
@@ -129,7 +128,7 @@ const keptChanged = "the kept copy changed or went away during the run"
 // setAside moves one extra copy into the quarantine. A reason means the copy
 // stayed in place; an error means the run must stop, and says where the copy
 // is when it could not go back.
-func setAside(ctx context.Context, rec Recorder, g store.DedupeGroup, kept *keptCopy, extra store.Hit, mount disk.Volume, run string) (Move, string, error) {
+func setAside(ctx context.Context, record Record, g store.DedupeGroup, kept *keptCopy, extra store.Hit, mount disk.Volume, run string) (Move, string, error) {
 	rel, err := local(extra.Path)
 	if err != nil {
 		return Move{}, err.Error(), nil
@@ -138,7 +137,7 @@ func setAside(ctx context.Context, rec Recorder, g store.DedupeGroup, kept *kept
 		return Move{}, "its disk changed since the run started", nil
 	}
 	root := mount.Root
-	digest, hashed, err := disk.HashOrdinaryInfo(ctx, root, rel)
+	digest, _, hashed, err := disk.HashOrdinary(ctx, root, rel)
 	if ctx.Err() != nil {
 		return Move{}, "", ctx.Err()
 	}
@@ -170,7 +169,7 @@ func setAside(ctx context.Context, rec Recorder, g store.DedupeGroup, kept *kept
 		}
 		return Move{}, "changed while it was being set aside", nil
 	}
-	if err := rec.RecordDedupeMove(ctx, store.DedupeMove{EntryID: extra.ID, KeptEntryID: kept.hit.ID, MovedTo: to}); err != nil {
+	if err := record(ctx, store.DedupeMove{EntryID: extra.ID, KeptEntryID: kept.hit.ID, MovedTo: to}); err != nil {
 		// An unrecorded move would leave the catalogue unable to say where the
 		// copy went, so the copy goes back unless its path was taken meanwhile.
 		err = fmt.Errorf("record the move of %s: %w", extra.Path, err)
@@ -222,7 +221,7 @@ func verifiedCopy(ctx context.Context, kept []store.Hit, digest content.Digest, 
 		if err != nil {
 			continue
 		}
-		got, info, err := disk.HashOrdinaryInfo(ctx, m.Root, rel)
+		got, _, info, err := disk.HashOrdinary(ctx, m.Root, rel)
 		if err == nil && got == digest {
 			return &keptCopy{hit: h, mount: m, rel: rel, info: info}, ""
 		}
@@ -246,7 +245,7 @@ func stillHashed(ctx context.Context, root, rel string, hashed fs.FileInfo, dige
 	if stableIDs {
 		return false
 	}
-	got, _, err := disk.HashOrdinary(ctx, root, rel)
+	got, _, _, err := disk.HashOrdinary(ctx, root, rel)
 	if err != nil || got != digest {
 		return false
 	}

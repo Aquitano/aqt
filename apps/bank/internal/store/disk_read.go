@@ -1,20 +1,17 @@
 package store
 
 import (
-	"github.com/aquitano/aqt/apps/bank/internal/search"
-
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aquitano/aqt/apps/bank/internal/content"
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
-	"github.com/jackc/pgx/v5"
+	"github.com/aquitano/aqt/apps/bank/internal/search"
 )
 
 // refHeadBytes is how much of a BLAKE3 digest a printed ref keeps: 16 hex
@@ -56,7 +53,10 @@ func (e *AmbiguousRefError) Error() string {
 func (s *Store) resolveRef(ctx context.Context, cited ref.Content) (int64, error) {
 	prefix := cited.Hex()
 	head, _ := hex.DecodeString(prefix[:2*refHeadBytes])
-	rows, err := s.pool.Query(ctx, `select c.id, encode(c.blake3, 'hex'), c.size_bytes, coalesce(v.label, ''), coalesce(p.path, '')
+	matches, err := collect[struct {
+		ID int64
+		RefCandidate
+	}](ctx, s.pool, `select c.id, encode(c.blake3, 'hex') as ref, c.size_bytes as size, coalesce(v.label, '') as volume, coalesce(p.path, '') as path
 		from contents c
 		left join lateral (select e.volume_id, e.path from entry_versions ver join entries e on e.id = ver.entry_id
 			where ver.content_id = c.id
@@ -64,30 +64,18 @@ func (s *Store) resolveRef(ctx context.Context, cited ref.Content) (int64, error
 		left join volumes v on v.id = p.volume_id
 		where substr(c.blake3, 1, 8) = $1 and starts_with(encode(c.blake3, 'hex'), $2)
 		order by c.id`, head, prefix)
-	if err != nil {
-		return 0, err
-	}
-	type match struct {
-		id int64
-		RefCandidate
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (match, error) {
-		var m match
-		err := row.Scan(&m.id, &m.Ref, &m.Size, &m.Volume, &m.Path)
-		return m, err
-	})
 	switch {
 	case err != nil:
 		return 0, err
-	case len(found) == 0:
+	case len(matches) == 0:
 		return 0, fmt.Errorf("ref %s: %w", cited, ErrNotFound)
-	case len(found) == 1:
-		return found[0].id, nil
+	case len(matches) == 1:
+		return matches[0].ID, nil
 	}
 	ambiguous := &AmbiguousRefError{Ref: cited.String()}
-	for i, m := range found {
+	for i, m := range matches {
 		n := len(prefix)
-		for j, other := range found {
+		for j, other := range matches {
 			if i != j {
 				n = max(n, commonPrefix(m.Ref, other.Ref)+1)
 			}
@@ -106,22 +94,18 @@ func commonPrefix(a, b string) int {
 	return n
 }
 
-type contentLookup struct {
-	entryID   int64
-	contentID int64
-}
-
+// contentLookupWhere selects content c by the $1 and $2 lookupContent returns.
 const contentLookupWhere = `(($1::bigint <> 0 and c.id = (select content_id from entries where id = $1))
  or ($1::bigint = 0 and c.id = $2))`
 
-func (s *Store) newContentLookup(ctx context.Context, entryID int64, cited ref.Content) (contentLookup, error) {
-	lookup := contentLookup{entryID: entryID}
+// lookupContent names a content by an entry that holds it, or by its ref when
+// entryID is zero.
+func (s *Store) lookupContent(ctx context.Context, entryID int64, cited ref.Content) (args, error) {
 	if entryID != 0 {
-		return lookup, nil
+		return args{entryID, 0}, nil
 	}
-	var err error
-	lookup.contentID, err = s.resolveRef(ctx, cited)
-	return lookup, err
+	contentID, err := s.resolveRef(ctx, cited)
+	return args{0, contentID}, err
 }
 
 // Hit is one entry as search, show and dupes print it.
@@ -147,26 +131,12 @@ const (
 	VersionPrevious = "previous"
 )
 
-func versionOf(previous bool) string {
-	if previous {
-		return VersionPrevious
-	}
-	return VersionCurrent
-}
-
-const hitColumns = `e.id, e.volume_id::text, v.label, e.kind, e.path, e.size_bytes, e.modified_at,
-	e.missing_scan is not null as missing, coalesce(` + refSQL + `, '')`
+const hitColumns = `e.id, e.volume_id::text as volume_id, v.label as volume, e.kind, e.path, e.size_bytes as size, e.modified_at as modified,
+	e.missing_scan is not null as missing, coalesce(` + refSQL + `, '') as ref`
 
 const hitJoins = ` join volumes v on v.id = e.volume_id left join contents c on c.id = e.content_id`
 
 const hitFrom = ` from entries e` + hitJoins
-
-func scanHit(row pgx.Row, extra ...any) (Hit, error) {
-	var h Hit
-	dest := append([]any{&h.ID, &h.VolumeID, &h.Volume, &h.Kind, &h.Path, &h.Size, &h.Modified, &h.Missing, &h.Ref}, extra...)
-	err := row.Scan(dest...)
-	return h, err
-}
 
 type SearchOptions struct {
 	Query string
@@ -195,47 +165,28 @@ func (s *Store) Search(ctx context.Context, o SearchOptions) ([]Hit, error) {
 	}
 	q.where = append(q.where, q.entryFilters(copiesOf(o, false))...)
 	// Limit before the joins so ParadeDB can select the page inside the index.
-	rows, err := s.pool.Query(ctx, `select `+hitColumns+`, e.score from (
+	return collect[Hit](ctx, s.pool, `select `+hitColumns+`, e.score from (
 		select e.id, e.volume_id, e.kind, e.path, e.size_bytes, e.modified_at, e.missing_scan, e.content_id,
 		`+q.score+` as score from entries e`+
 		q.tail(o)+`) e`+hitJoins+` order by e.score desc, `+q.ties, q.args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Hit, error) {
-		var score float32
-		h, err := scanHit(r, &score)
-		h.Score = float64(score)
-		return h, err
-	})
 }
 
 // diskSearch holds what entries and members share: the words, the ext and kind
 // filters, the order and the page. Both BM25 indexes share the name and path
 // search fields; only the entry index also includes volume, kind and ext filters.
 type diskSearch struct {
-	args         []any
+	args
 	where        []string
 	score, order string
 	ties         string
 }
 
-// InvalidSearchError rejects options no search can run with.
-type InvalidSearchError struct {
-	Reason string
-}
-
-func (e *InvalidSearchError) Error() string { return e.Reason }
-
 func (s *Store) newSearch(o SearchOptions, alias string) (*diskSearch, error) {
 	switch {
 	case strings.TrimSpace(o.Query) == "" && o.VolumeID == "" && o.Ext == "" && o.Kind == "" && o.Under == "":
-		return nil, &InvalidSearchError{"search needs words or a filter"}
+		return nil, fail.Invalidf("search needs words or a filter")
 	case o.Under != "" && o.VolumeID == "":
-		return nil, &InvalidSearchError{"--under needs a volume"}
-	}
-	if err := page.Check(page.Limit(o.Limit), o.Offset); err != nil {
-		return nil, err
+		return nil, fail.Invalidf("--under needs a volume")
 	}
 	q := &diskSearch{score: "0::real", ties: alias + `.path collate "C", ` + alias + ".id"}
 	q.order = q.ties
@@ -260,11 +211,6 @@ func (s *Store) newSearch(o SearchOptions, alias string) (*diskSearch, error) {
 	return q, nil
 }
 
-func (q *diskSearch) next(v any) string {
-	q.args = append(q.args, v)
-	return "$" + strconv.Itoa(len(q.args))
-}
-
 func (q *diskSearch) tail(o SearchOptions) string {
 	return ` where ` + strings.Join(q.where, " and ") + ` order by ` + q.order +
 		` limit ` + q.next(page.Limit(o.Limit)) + ` offset ` + q.next(o.Offset)
@@ -274,6 +220,7 @@ func (q *diskSearch) tail(o SearchOptions) string {
 // archive lives, present copies first.
 type MemberHit struct {
 	ID        int64      `json:"id"`
+	ArchiveID int64      `json:"-"`
 	Kind      string     `json:"kind"`
 	Path      string     `json:"path"`
 	Size      int64      `json:"size"`
@@ -296,42 +243,27 @@ func (s *Store) SearchMembers(ctx context.Context, o SearchOptions) ([]MemberHit
 	if o.Ext != "" {
 		q.where = append(q.where, "m.ext = "+q.next(searchExt(o.Ext)))
 	}
-	rows, err := s.pool.Query(ctx, `select m.id, m.kind, m.path, m.size_bytes, m.modified_at, m.crc32, m.encrypted,
-		m.archive_id, `+q.score+` from members m`+q.tail(o), q.args...)
+	hits, err := collect[MemberHit](ctx, s.pool, `select m.id, m.archive_id, m.kind, m.path, m.size_bytes as size, m.modified_at as modified,
+		coalesce(lpad(to_hex(m.crc32), 8, '0'), '') as crc32, m.encrypted, `+q.score+` as score from members m`+q.tail(o), q.args...)
 	if err != nil {
 		return nil, err
 	}
-	var archiveIDs []int64
-	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (MemberHit, error) {
-		var h MemberHit
-		var crc *int64
-		var archiveID int64
-		var score float32
-		err := r.Scan(&h.ID, &h.Kind, &h.Path, &h.Size, &h.Modified, &crc, &h.Encrypted, &archiveID, &score)
-		if crc != nil {
-			h.CRC32 = fmt.Sprintf("%08x", *crc)
-		}
-		h.Score = float64(score)
-		archiveIDs = append(archiveIDs, archiveID)
-		return h, err
-	})
-	if err != nil {
-		return nil, err
+	ids := make([]int64, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ArchiveID
 	}
-	places, err := s.occurrencesMany(ctx, archiveIDs, 0, false, copiesOf(o, true))
-	if err != nil {
-		return nil, err
+	places, err := s.occurrences(ctx, ids, 0, false, copiesOf(o, true))
+	for i, h := range hits {
+		hits[i].Archive = places[h.ArchiveID]
 	}
-	for i, id := range archiveIDs {
-		hits[i].Archive = places[id]
-	}
-	return hits, nil
+	return hits, err
 }
 
 // EntryDetail is everything known about one entry, plus the other places its
 // content lives.
 type EntryDetail struct {
 	Hit
+	ContentID  *int64         `json:"-"`
 	Name       string         `json:"name"`
 	FileID     *int64         `json:"file_id,omitempty"`
 	Created    *time.Time     `json:"created,omitempty"`
@@ -362,53 +294,32 @@ type ArchiveInfo struct {
 }
 
 func (s *Store) Entry(ctx context.Context, id int64) (EntryDetail, error) {
-	var d EntryDetail
-	var contentID *int64
-	h, err := scanHit(s.pool.QueryRow(ctx, `select `+hitColumns+`, e.name, e.file_id, e.created_at, e.accessed_at,
-		       e.changed_at, e.attributes, e.hash_state, e.git_remote, e.content_id,
-		       (select started_at from scans where id = e.first_scan), (select started_at from scans where id = e.updated_scan),
-		       (select started_at from scans where id = e.listed_scan), (select started_at from scans where id = e.missing_scan)`+
-		hitFrom+` where e.id = $1`, id),
-		&d.Name, &d.FileID, &d.Created, &d.Accessed, &d.Changed, &d.Attributes, &d.HashState, &d.GitRemote, &contentID,
-		&d.FirstSeen, &d.Updated, &d.Listed, &d.MissingAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return d, fmt.Errorf("entry %d: %w", id, ErrNotFound)
-	}
+	d, err := one[EntryDetail](ctx, s.pool, `select `+hitColumns+`, e.content_id, e.name, e.file_id, e.created_at as created, e.accessed_at as accessed,
+		       e.changed_at as changed, e.attributes, e.hash_state, e.git_remote,
+		       (select started_at from scans where id = e.first_scan) as first_seen, (select started_at from scans where id = e.updated_scan) as updated,
+		       (select started_at from scans where id = e.listed_scan) as listed, (select started_at from scans where id = e.missing_scan) as missing_at,
+		       (select json_build_object('format', a.format, 'status', a.status, 'detail', a.detail, 'members', a.members)
+		        from archives a where a.content_id = e.content_id) as archive`+hitFrom+` where e.id = $1`, id)
 	if err != nil {
-		return d, err
+		return d, fmt.Errorf("entry %d: %w", id, err)
 	}
-	d.Hit = h
 	if d.Versions, err = s.versions(ctx, id); err != nil {
 		return d, err
 	}
-	if d.SetAside, err = s.dedupeMove(ctx, id); err != nil {
+	d.SetAside, err = optional(one[DedupeMove](ctx, s.pool, `select entry_id, kept_entry_id, content_id, moved_to, moved_at from dedupe_moves where entry_id = $1`, id))
+	if err != nil || d.ContentID == nil {
 		return d, err
 	}
-	if contentID == nil {
-		return d, nil
-	}
-	if d.Copies, err = s.occurrences(ctx, *contentID, id, false, copies{}); err != nil {
+	copiesByContent, err := s.occurrences(ctx, []int64{*d.ContentID}, id, false, copies{})
+	if err != nil {
 		return d, err
 	}
-	if d.Text, err = s.textInfo(ctx, *contentID); err != nil {
+	d.Copies = copiesByContent[*d.ContentID]
+	if d.Text, err = optional(one[TextInfo](ctx, s.pool, `select `+textInfoColumns+` from texts t where t.content_id = $1`, *d.ContentID)); err != nil {
 		return d, err
 	}
-	if m, err := s.Metadata(ctx, id, ref.Content{}); err == nil {
-		d.Metadata = &m
-	} else if !errors.Is(err, ErrNotFound) {
-		return d, err
-	}
-	var a ArchiveInfo
-	err = s.pool.QueryRow(ctx, `select format, status, detail, members from archives where content_id = $1`, *contentID).
-		Scan(&a.Format, &a.Status, &a.Detail, &a.Members)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return d, nil
-	case err != nil:
-		return d, err
-	}
-	d.Archive = &a
-	return d, nil
+	d.Metadata, err = optional(s.Metadata(ctx, id, ref.Content{}))
+	return d, err
 }
 
 // EntryVersion is one content an entry held, from the scan that first saw it
@@ -426,21 +337,12 @@ type EntryVersion struct {
 
 // versions lists an entry's contents, newest first.
 func (s *Store) versions(ctx context.Context, entryID int64) ([]EntryVersion, error) {
-	rows, err := s.pool.Query(ctx, `select `+refSQL+`, ver.size_bytes, ver.modified_at, ver.replaced_scan is not null,
-		ver.first_scan, f.started_at, ver.replaced_scan, r.started_at
+	return collect[EntryVersion](ctx, s.pool, `select `+refSQL+` as ref, ver.size_bytes as size, ver.modified_at as modified,
+		case when ver.replaced_scan is null then '`+VersionCurrent+`' else '`+VersionPrevious+`' end as version,
+		ver.first_scan, f.started_at as first_seen, ver.replaced_scan, r.started_at as replaced
 		from entry_versions ver join contents c on c.id = ver.content_id join scans f on f.id = ver.first_scan
 		left join scans r on r.id = ver.replaced_scan
 		where ver.entry_id = $1 order by ver.id desc`, entryID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (EntryVersion, error) {
-		var v EntryVersion
-		var previous bool
-		err := r.Scan(&v.Ref, &v.Size, &v.Modified, &previous, &v.FirstScan, &v.FirstSeen, &v.ReplacedScan, &v.Replaced)
-		v.Version = versionOf(previous)
-		return v, err
-	})
 }
 
 // ContentDetail is one unique content and every place it lives.
@@ -454,18 +356,17 @@ type ContentDetail struct {
 
 // Content resolves a ref, the citation form.
 func (s *Store) Content(ctx context.Context, cited ref.Content) (ContentDetail, error) {
-	var d ContentDetail
-	lookup, err := s.newContentLookup(ctx, 0, cited)
+	contentID, err := s.resolveRef(ctx, cited)
+	if err != nil {
+		return ContentDetail{}, err
+	}
+	d, err := one[ContentDetail](ctx, s.pool, `select c.blake3, c.size_bytes as size, c.first_seen, `+refSQL+` as ref
+		from contents c where c.id = $1`, contentID)
 	if err != nil {
 		return d, err
 	}
-	err = s.pool.QueryRow(ctx, `select c.blake3, c.size_bytes, c.first_seen, `+refSQL+`
-		from contents c where c.id = $1`, lookup.contentID).
-		Scan(&d.BLAKE3, &d.Size, &d.FirstSeen, &d.Ref)
-	if err != nil {
-		return d, err
-	}
-	d.Occurrences, err = s.occurrences(ctx, lookup.contentID, 0, false, copies{previous: true})
+	places, err := s.occurrences(ctx, []int64{contentID}, 0, false, copies{previous: true})
+	d.Occurrences = places[contentID]
 	return d, err
 }
 
@@ -494,84 +395,60 @@ func copiesOf(o SearchOptions, self bool) copies {
 	return c
 }
 
-// occurrences lists where a content lives, present copies first, then the
+// occurrences lists where each content lives, present copies first, then the
 // entries that held it before. presentOnly drops missing ones; c narrows them
 // further.
-func (s *Store) occurrences(ctx context.Context, contentID, except int64, presentOnly bool, c copies) ([]Hit, error) {
-	places, err := s.occurrencesMany(ctx, []int64{contentID}, except, presentOnly, c)
-	return places[contentID], err
-}
-
-func (s *Store) occurrencesMany(ctx context.Context, ids []int64, except int64, presentOnly bool, c copies) (map[int64][]Hit, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	q := &diskSearch{args: []any{ids, except, presentOnly, c.previous}}
-	where := []string{"e.id <> $2", "(not $3 or e.missing_scan is null)"}
-	where = append(where, q.entryFilters(c)...)
+func (s *Store) occurrences(ctx context.Context, ids []int64, except int64, presentOnly bool, c copies) (map[int64][]Hit, error) {
+	q := &diskSearch{args: args{ids, except, presentOnly, c.previous}}
+	where := append([]string{"e.id <> $2", "(not $3 or e.missing_scan is null)"}, q.entryFilters(c)...)
 	// A previous place is the entry where it is now, with the size, time and
-	// ref of its latest version that held the selected content.
-	rows, err := s.pool.Query(ctx, `select places.* from (select distinct unnest($1::bigint[]) as id) selected
-		cross join lateral (select `+hitColumns+`, e.previous, selected.id as content_id from (
+	// ref of its latest version that held the selected content. The versions
+	// sort current before previous.
+	found, err := collect[struct {
+		Hit
+		ContentID int64
+	}](ctx, s.pool, `select places.* from (select distinct unnest($1::bigint[]) as id) selected
+		cross join lateral (select `+hitColumns+`, e.version, selected.id as content_id from (
 			select e.id, e.volume_id, e.kind, e.path, e.ext, e.size_bytes, e.modified_at, e.missing_scan, e.content_id,
-			       false as previous
+			       '`+VersionCurrent+`' as version
 			from entries e where e.content_id = selected.id
 			union all
 			(select distinct on (e.id) e.id, e.volume_id, e.kind, e.path, e.ext, ver.size_bytes, ver.modified_at,
-			        e.missing_scan, ver.content_id, true
+			        e.missing_scan, ver.content_id, '`+VersionPrevious+`'
 			 from entry_versions ver join entries e on e.id = ver.entry_id
 			 where $4 and ver.content_id = selected.id and e.content_id is distinct from selected.id
 			 order by e.id, ver.id desc)
 		) e`+hitJoins+`
 		where `+strings.Join(where, " and ")+`
-		order by e.previous, e.missing_scan is not null, v.label, e.path collate "C", e.id limit 100) places
-		order by places.content_id, places.previous, places.missing, places.label, places.path collate "C", places.id`, q.args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+		order by e.version, e.missing_scan is not null, v.label, e.path collate "C", e.id limit 100) places
+		order by places.content_id, places.version, places.missing, places.volume, places.path collate "C", places.id`, q.args...)
 	places := make(map[int64][]Hit)
-	for rows.Next() {
-		var id int64
-		var previous bool
-		h, err := scanHit(rows, &previous, &id)
-		if err != nil {
-			return nil, err
-		}
-		h.Version = versionOf(previous)
-		places[id] = append(places[id], h)
+	for _, p := range found {
+		places[p.ContentID] = append(places[p.ContentID], p.Hit)
 	}
-	return places, rows.Err()
+	return places, err
 }
 
 // CurrentPlaces lists the entries that hold each content now, present ones
 // first, for many contents in one query.
 func (s *Store) CurrentPlaces(ctx context.Context, digests []content.Digest) (map[content.Digest][]Hit, error) {
-	keys := make([][]byte, len(digests))
-	for i := range digests {
-		keys[i] = digests[i][:]
-	}
-	rows, err := s.pool.Query(ctx, `select places.*, c.blake3 from contents c
-		cross join lateral (select `+hitColumns+` from entries e join volumes v on v.id = e.volume_id
-			where e.content_id = c.id
-			order by e.missing_scan is not null, v.label, e.path collate "C", e.id limit 100) places
-		where c.blake3 = any($1::bytea[])
-		order by c.blake3, places.missing, places.label, places.path collate "C", places.id`, keys)
+	contents, err := collect[struct {
+		ID     int64
+		BLAKE3 content.Digest
+	}](ctx, s.pool, `select id, blake3 from contents where blake3 = any($1::bytea[])`, digests)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	places := make(map[content.Digest][]Hit)
-	for rows.Next() {
-		var digest content.Digest
-		h, err := scanHit(rows, &digest)
-		if err != nil {
-			return nil, err
-		}
-		h.Version = VersionCurrent
-		places[digest] = append(places[digest], h)
+	ids := make([]int64, len(contents))
+	for i, c := range contents {
+		ids[i] = c.ID
 	}
-	return places, rows.Err()
+	byID, err := s.occurrences(ctx, ids, 0, false, copies{})
+	places := make(map[content.Digest][]Hit, len(contents))
+	for _, c := range contents {
+		places[c.BLAKE3] = byID[c.ID]
+	}
+	return places, err
 }
 
 // ScanInfo is one scan as `bank disk scans`, `bank disk volumes` and `bank disk skips`
@@ -589,50 +466,35 @@ type ScanInfo struct {
 	ScanCounts
 }
 
-const scanColumns = `id, volume_id::text, (select label from volumes v where v.id = scans.volume_id), root, status,
-	started_at, finished_at, error, walk_ms, hash_ms, archives_ms, text_ms, listed, written, missing,
-	skipped, hashed, hashed_bytes, duplicates, archives, members, texts, text_chars, metadata, metadata_ms`
-
-func scanScanInfo(row pgx.Row) (ScanInfo, error) {
-	var si ScanInfo
-	var walk, hash, archives, text, metadataMS int64
-	err := row.Scan(&si.ID, &si.VolumeID, &si.Volume, &si.Root, &si.Status, &si.Started, &si.Finished, &si.Error,
-		&walk, &hash, &archives, &text, &si.Listed, &si.Written, &si.Missing, &si.Skipped, &si.Hashed, &si.HashedBytes,
-		&si.Duplicates, &si.Archives, &si.Members, &si.Texts, &si.TextChars, &si.Metadata, &metadataMS)
-	si.Phases = PhaseTimes{Walk: time.Duration(walk) * time.Millisecond, Hash: time.Duration(hash) * time.Millisecond,
-		Archives: time.Duration(archives) * time.Millisecond, Text: time.Duration(text) * time.Millisecond, Metadata: time.Duration(metadataMS) * time.Millisecond}
-	return si, err
-}
+const scanSQL = `select id, volume_id::text as volume_id, (select label from volumes v where v.id = scans.volume_id) as volume, root, status,
+	started_at as started, finished_at as finished, error, listed, written, missing,
+	skipped, hashed, hashed_bytes, duplicates, archives, members, texts, text_chars, metadata,
+	json_build_object('walk', walk_ms * 1000000, 'hash', hash_ms * 1000000, 'archives', archives_ms * 1000000,
+		'text', text_ms * 1000000, 'metadata', metadata_ms * 1000000) as phases from scans`
 
 // Scans is the scan history, newest first, of one volume when volumeID is set.
 func (s *Store) Scans(ctx context.Context, volumeID string, limit int) ([]ScanInfo, error) {
-	if err := page.Check(limit, 0); err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `select `+scanColumns+` from scans
-		where $1 = '' or volume_id::text = $1 order by id desc limit $2`, volumeID, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (ScanInfo, error) { return scanScanInfo(r) })
+	return collect[ScanInfo](ctx, s.pool, scanSQL+` where $1 = '' or volume_id::text = $1 order by id desc limit $2`, volumeID, limit)
 }
 
 // LatestScan is the newest scan, of one volume when volumeID is set.
 func (s *Store) LatestScan(ctx context.Context, volumeID string) (ScanInfo, error) {
-	si, err := scanScanInfo(s.pool.QueryRow(ctx, `select `+scanColumns+` from scans
-		where $1 = '' or volume_id::text = $1 order by id desc limit 1`, volumeID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return si, fmt.Errorf("no scans yet: %w", ErrNotFound)
+	scans, err := s.Scans(ctx, volumeID, 1)
+	if err == nil && len(scans) == 0 {
+		err = fmt.Errorf("no scans yet: %w", ErrNotFound)
 	}
-	return si, err
+	if err != nil {
+		return ScanInfo{}, err
+	}
+	return scans[0], nil
 }
 
 func (s *Store) ScanByID(ctx context.Context, id int64) (ScanInfo, error) {
-	si, err := scanScanInfo(s.pool.QueryRow(ctx, `select `+scanColumns+` from scans where id = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return si, fmt.Errorf("scan %d: %w", id, ErrNotFound)
+	si, err := one[ScanInfo](ctx, s.pool, scanSQL+` where id = $1`, id)
+	if err != nil {
+		return si, fmt.Errorf("scan %d: %w", id, err)
 	}
-	return si, err
+	return si, nil
 }
 
 // VolumeSummary is one volume with what the catalogue holds for it.
@@ -649,59 +511,31 @@ type VolumeSummary struct {
 
 // KnownVolumes lists every volume the catalogue has seen.
 func (s *Store) KnownVolumes(ctx context.Context) ([]Volume, error) {
-	rows, err := s.pool.Query(ctx, `select `+volumeColumns+` from volumes order by label, first_seen`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Volume, error) { return scanVolume(r) })
+	return collect[Volume](ctx, s.pool, `select `+volumeColumns+` from volumes order by label, first_seen`)
 }
 
 func (s *Store) Volumes(ctx context.Context) ([]VolumeSummary, error) {
-	vols, err := s.KnownVolumes(ctx)
+	vols, err := collect[VolumeSummary](ctx, s.pool, `
+		select `+volumeColumns+`, coalesce(e.entries, 0) as entries, coalesce(e.files, 0) as files, coalesce(e.bytes, 0)::bigint as bytes,
+		       coalesce(e.hashed, 0) as hashed, coalesce(e.pending, 0) as pending, coalesce(e.missing, 0) as missing
+		from volumes left join (
+			select volume_id, count(*) filter (where missing_scan is null) as entries,
+			       count(*) filter (where kind = 'file' and missing_scan is null) as files,
+			       sum(size_bytes) filter (where kind = 'file' and missing_scan is null) as bytes,
+			       count(*) filter (where hash_state = 'done' and missing_scan is null) as hashed,
+			       count(*) filter (where hash_state in ('pending', 'failed') and missing_scan is null) as pending,
+			       count(*) filter (where missing_scan is not null) as missing
+			from entries group by volume_id) e on e.volume_id = volumes.id
+		order by label, first_seen`)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]VolumeSummary, len(vols))
-	index := map[string]int{}
-	for i, v := range vols {
-		out[i].Volume = v
-		index[v.ID] = i
-	}
-	rows, err := s.pool.Query(ctx, `
-		select volume_id::text, count(*) filter (where missing_scan is null),
-		       count(*) filter (where kind = 'file' and missing_scan is null),
-		       coalesce(sum(size_bytes) filter (where kind = 'file' and missing_scan is null), 0),
-		       count(*) filter (where hash_state = 'done' and missing_scan is null),
-		       count(*) filter (where hash_state in ('pending', 'failed') and missing_scan is null),
-		       count(*) filter (where missing_scan is not null)
-		from entries group by volume_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var vs VolumeSummary
-		if err := rows.Scan(&id, &vs.Entries, &vs.Files, &vs.Bytes, &vs.Hashed, &vs.Pending, &vs.Missing); err != nil {
-			return nil, err
-		}
-		if i, ok := index[id]; ok {
-			vs.Volume = out[i].Volume
-			out[i] = vs
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range out {
-		si, err := s.LatestScan(ctx, out[i].ID)
-		if err == nil {
-			out[i].LastScan = &si
-		} else if !errors.Is(err, ErrNotFound) {
+	for i := range vols {
+		if vols[i].LastScan, err = optional(s.LatestScan(ctx, vols[i].ID)); err != nil {
 			return nil, err
 		}
 	}
-	return out, nil
+	return vols, nil
 }
 
 // Dupe is one content stored in more than one place.
@@ -718,51 +552,40 @@ type Dupe struct {
 // sameVolume counts only copies that share a volume: copies on two backup
 // disks are usually the point, copies on one disk rarely are.
 func (s *Store) Dupes(ctx context.Context, minSize int64, sameVolume bool, limit int) ([]Dupe, int64, error) {
-	if err := page.Check(limit, 0); err != nil {
-		return nil, 0, err
-	}
 	group, volume := `c.id`, `null::text`
 	if sameVolume {
 		group, volume = `c.id, e.volume_id`, `e.volume_id::text`
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := collect[struct {
+		Dupe
+		ID      int64
+		Total   int64
+		Volumes []string
+	}](ctx, s.pool, `
 		with d as (
 			select c.id, `+refSQL+` as ref, c.size_bytes, `+volume+` as volume_id, count(*) as copies
 			from entries e join contents c on c.id = e.content_id
 			where e.missing_scan is null and c.size_bytes >= $1
 			group by `+group+` having count(*) > 1
 		)
-		select id, ref, size_bytes, sum(copies)::bigint, sum((copies - 1) * size_bytes)::bigint,
-		       sum(sum((copies - 1) * size_bytes)) over ()::bigint,
-		       array_agg(volume_id) filter (where volume_id is not null)
+		select id, ref, size_bytes as size, sum(copies)::bigint as copies, sum((copies - 1) * size_bytes)::bigint as wasted,
+		       sum(sum((copies - 1) * size_bytes)) over ()::bigint as total,
+		       array_agg(volume_id) filter (where volume_id is not null) as volumes
 		from d group by id, ref, size_bytes
-		order by 5 desc, id limit $2`, minSize, limit)
-	if err != nil {
-		return nil, 0, err
-	}
-	var ids []int64
-	var volumes [][]string
-	var total int64
-	dupes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Dupe, error) {
-		var d Dupe
-		var id int64
-		var vols []string
-		err := r.Scan(&id, &d.Ref, &d.Size, &d.Copies, &d.Wasted, &total, &vols)
-		ids = append(ids, id)
-		volumes = append(volumes, vols)
-		return d, err
-	})
+		order by wasted desc, id limit $2`, minSize, limit)
 	if err != nil {
 		return nil, 0, err
 	}
 	// Places are the copies the count is about: present ones, and with
 	// sameVolume only on the volumes holding more than one.
-	for i, id := range ids {
-		places, err := s.occurrences(ctx, id, 0, true, copies{volumes: volumes[i]})
+	dupes, total := make([]Dupe, len(rows)), int64(0)
+	for i, r := range rows {
+		places, err := s.occurrences(ctx, []int64{r.ID}, 0, true, copies{volumes: r.Volumes})
 		if err != nil {
 			return nil, 0, err
 		}
-		dupes[i].Places = places
+		dupes[i], total = r.Dupe, r.Total
+		dupes[i].Places = places[r.ID]
 	}
 	return dupes, total, nil
 }
@@ -783,35 +606,16 @@ type Skip struct {
 }
 
 func (s *Store) SkipGroups(ctx context.Context, scanID int64) ([]SkipGroup, error) {
-	rows, err := s.pool.Query(ctx, `
-		select reason, rule, count(*), min(path) from skips where scan_id = $1
+	return collect[SkipGroup](ctx, s.pool, `
+		select reason, rule, count(*) as count, min(path) as example from skips where scan_id = $1
 		group by reason, rule order by count(*) desc, reason, rule`, scanID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SkipGroup, error) {
-		var g SkipGroup
-		err := r.Scan(&g.Reason, &g.Rule, &g.Count, &g.Example)
-		return g, err
-	})
 }
 
 func (s *Store) Skips(ctx context.Context, scanID int64, reason, rule string, limit int) ([]Skip, error) {
-	if err := page.Check(limit, 0); err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `
+	return collect[Skip](ctx, s.pool, `
 		select path, reason, rule, detail from skips
 		where scan_id = $1 and ($2 = '' or reason = $2) and ($3 = '' or rule = $3)
 		order by path collate "C" limit $4`, scanID, reason, rule, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Skip, error) {
-		var sk Skip
-		err := r.Scan(&sk.Path, &sk.Reason, &sk.Rule, &sk.Detail)
-		return sk, err
-	})
 }
 
 // Totals is the whole catalogue in numbers.
@@ -833,44 +637,23 @@ type Totals struct {
 }
 
 func (s *Store) Totals(ctx context.Context) (Totals, error) {
-	var t Totals
 	// Entries, files and bytes count what is present; missing entries have
 	// their own number. A content, and its listing or text, counts while a
 	// present entry still has it.
-	err := s.pool.QueryRow(ctx, `
-		with live as (select distinct content_id from entries where content_id is not null and missing_scan is null)
-		select (select count(*) from volumes),
-		       count(*) filter (where missing_scan is null), count(*) filter (where kind = 'file' and missing_scan is null),
-		       coalesce(sum(size_bytes) filter (where kind = 'file' and missing_scan is null), 0),
-		       (select count(*) from live),
-		       (select coalesce(sum(c.size_bytes), 0) from contents c join live l on l.content_id = c.id),
-		       count(*) filter (where hash_state in ('pending', 'failed') and missing_scan is null),
-		       count(*) filter (where missing_scan is not null),
-		       (select count(*) from archives a join live l using (content_id) where a.status <> 'not_archive'),
-		       (select coalesce(sum(a.members), 0)::bigint from archives a join live l using (content_id)),
-		       (select count(*) from metadata m join live l using (content_id))
-		from entries`).Scan(&t.Volumes, &t.Entries, &t.Files, &t.Bytes, &t.Contents, &t.ContentBytes, &t.Pending, &t.Missing,
-		&t.Archives, &t.Members, &t.Metadata)
-	if err != nil {
-		return t, err
-	}
-	rows, err := s.pool.Query(ctx, `
-		select t.status, count(*), coalesce(sum(t.chars), 0)::bigint from texts t
-		where exists (select 1 from entries e where e.content_id = t.content_id and e.missing_scan is null)
-		group by t.status`)
-	if err != nil {
-		return t, err
-	}
-	defer rows.Close()
-	t.Texts = map[string]int64{}
-	for rows.Next() {
-		var status string
-		var n, chars int64
-		if err := rows.Scan(&status, &n, &chars); err != nil {
-			return t, err
-		}
-		t.Texts[status] = n
-		t.TextChars += chars
-	}
-	return t, rows.Err()
+	return one[Totals](ctx, s.pool, `
+		with live as (select distinct content_id from entries where content_id is not null and missing_scan is null),
+		     read as (select t.status, count(*) as n, coalesce(sum(t.chars), 0)::bigint as chars from texts t join live l using (content_id) group by t.status)
+		select (select count(*) from volumes) as volumes,
+		       count(*) filter (where missing_scan is null) as entries, count(*) filter (where kind = 'file' and missing_scan is null) as files,
+		       coalesce(sum(size_bytes) filter (where kind = 'file' and missing_scan is null), 0)::bigint as bytes,
+		       (select count(*) from live) as contents,
+		       (select coalesce(sum(c.size_bytes), 0)::bigint from contents c join live l on l.content_id = c.id) as content_bytes,
+		       count(*) filter (where hash_state in ('pending', 'failed') and missing_scan is null) as pending,
+		       count(*) filter (where missing_scan is not null) as missing,
+		       (select count(*) from archives a join live l using (content_id) where a.status <> 'not_archive') as archives,
+		       (select coalesce(sum(a.members), 0)::bigint from archives a join live l using (content_id)) as members,
+		       (select coalesce(json_object_agg(status, n), '{}') from read) as texts,
+		       (select coalesce(sum(chars), 0)::bigint from read) as text_chars,
+		       (select count(*) from metadata m join live l using (content_id)) as metadata
+		from entries`)
 }

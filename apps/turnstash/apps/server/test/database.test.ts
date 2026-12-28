@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { MachineAuth } from "@aqt/turnstash-api";
 import { sha256Hex } from "@aqt/turnstash-core";
 import { BunHttpServer } from "@effect/platform-bun";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   Cause,
   ConfigProvider,
@@ -24,7 +24,7 @@ import { Db, DbLive, inTransaction, PgLive } from "../src/db/client.ts";
 import { failureSummary } from "../src/db/errors.ts";
 import { machines } from "../src/db/schema.ts";
 import { databaseFailure } from "../src/http-errors.ts";
-import { runTest, testDatabaseUrl } from "./support.ts";
+import { dbTest, insertMachines, rowCount, testDatabaseUrl } from "./support.ts";
 
 const database = (timeout: string) =>
   DbLive.pipe(
@@ -41,43 +41,32 @@ const database = (timeout: string) =>
     ),
   );
 
-test("transaction helpers provide the transaction Db and roll back writes made through it", async () => {
-  await runTest(
-    Effect.gen(function* () {
-      const db = yield* Db;
-      const id = crypto.randomUUID();
-      const result = yield* inTransaction(
-        Effect.gen(function* () {
-          const tx = yield* Db;
-          expect(tx).not.toBe(db);
-          yield* tx.insert(machines).values({
-            id,
-            name: "transaction-test",
-            os: "linux",
-            arch: "x64",
-            tokenHash: sha256Hex(id),
-          });
-          return yield* Effect.fail("rollback");
-        }),
-      ).pipe(Effect.result);
-      expect(result).toEqual(Result.fail("rollback"));
-      expect(yield* db.select().from(machines).where(eq(machines.id, id))).toEqual([]);
-    }),
-  );
-});
+dbTest(
+  "transaction helpers provide the transaction Db and roll back writes made through it",
+  function* () {
+    const db = yield* Db;
+    const result = yield* inTransaction(
+      Effect.gen(function* () {
+        expect(yield* Db).not.toBe(db);
+        yield* insertMachines;
+        return yield* Effect.fail("rollback");
+      }),
+    ).pipe(Effect.result);
+    expect(result).toEqual(Result.fail("rollback"));
+    expect(yield* rowCount(machines)).toBe(0);
+  },
+);
 
 test("database deadlines cancel slow statements and leave connections usable", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Db;
-      const result = yield* db.execute(sql`select pg_sleep(0.25)`).pipe(Effect.result);
-      expect(Result.isFailure(result)).toBe(true);
-      if (Result.isFailure(result))
-        expect(failureSummary(result.failure)).toMatchObject({
-          reason: "StatementTimeoutError",
-          sqlState: "57014",
-          operation: "query",
-        });
+      const failure = yield* db.execute(sql`select pg_sleep(0.25)`).pipe(Effect.flip);
+      expect(failureSummary(failure)).toMatchObject({
+        reason: "StatementTimeoutError",
+        sqlState: "57014",
+        operation: "query",
+      });
       const response = yield* db.execute(sql`select pg_sleep(0.25)`).pipe(databaseFailure);
       expect(response).toMatchObject({ status: 503 });
       const rows = yield* db.execute<{ timeout: string; value: number }>(

@@ -2,12 +2,8 @@ import AppKit
 import NotchCore
 import SwiftUI
 
-/// The expanded panel's tab switcher plus the gear, rendered either inside the
-/// blob (glass strip on black) or as the detached floating capsule below it —
-/// same buttons, same selection pill, one source for both placements.
 struct NotchTabStrip: View {
-    /// Detached capsule below the blob: draws its own glass and a soft shadow
-    /// because it sits over the desktop, not over the black pill.
+    /// Needs its own glass and shadow because it sits over the desktop.
     var floating = false
 
     @Environment(NotchState.self) private var state
@@ -19,7 +15,7 @@ struct NotchTabStrip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(visibleTabs) { tab in
+            ForEach(settings.openableTabs) { tab in
                 tabButton(tab)
             }
             gearButton
@@ -27,10 +23,6 @@ struct NotchTabStrip: View {
         .padding(4)
         .glassEffect(.regular, in: .capsule)
         .shadow(color: .black.opacity(floating ? 0.35 : 0), radius: 12, y: 4)
-    }
-
-    private var visibleTabs: [NotchState.ExpandedTab] {
-        settings.notch.tabLayout.filter { $0 != .agents || settings.agents.enabled }
     }
 
     private func tabButton(_ tab: NotchState.ExpandedTab) -> some View {
@@ -46,9 +38,6 @@ struct NotchTabStrip: View {
             )
             .frame(width: 46, height: 32)
             .background {
-                // One shared pill that slides between tabs as the selection
-                // moves. A capsule so its curvature matches the capsule strip
-                // around it instead of reading as a rounded-rect inside a pill.
                 if selected {
                     Capsule(style: .continuous)
                         .fill(.white.opacity(0.18))
@@ -62,18 +51,9 @@ struct NotchTabStrip: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// Opens the standard Settings window (all settings live there).
     private var gearButton: some View {
         Button {
-            Haptics.tap(.levelChange)
-            // Settings replaces the notch as the active surface. Collapse before
-            // activating its window instead of waiting for a hover-exit event.
-            state.collapseImmediately()
-            // An accessory app isn't frontmost when the notch panel is clicked, so
-            // openSettings() alone leaves the window buried or unshown. Activate
-            // first to reliably surface it (mirrors the status-item menu path).
-            NSApp.activate(ignoringOtherApps: true)
-            openSettings()
+            openSettings.collapsing(state)
         } label: {
             PixelIcon(
                 systemName: "gearshape",
@@ -85,5 +65,16 @@ struct NotchTabStrip: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Settings")
+    }
+}
+
+extension OpenSettingsAction {
+    /// Collapses first and activates the app; without both, the window opens buried behind the panel or the frontmost
+    /// app.
+    func collapsing(_ state: NotchState) {
+        Haptics.tap(.levelChange)
+        state.collapseImmediately()
+        NSApp.activate(ignoringOtherApps: true)
+        self()
     }
 }

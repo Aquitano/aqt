@@ -16,7 +16,7 @@ import {
 import { Skeleton } from "@aqt/ui/components/skeleton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImagePlus, Trash2, Upload } from "lucide-react";
-import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useState, type ChangeEvent, type DragEvent } from "react";
 import { toast } from "sonner";
 
 import { photoUrl, resizePhoto } from "@/lib/image";
@@ -30,7 +30,7 @@ import { PHOTO_DRAG_TYPE } from "./EditablePage";
 import { photoElementFor, targetPage, type PhotoRef } from "./place";
 import { useEditor } from "./store";
 
-type Upload = { key: string; name: string; status: "processing" | "uploading" };
+type PendingUpload = { key: string; name: string };
 
 /** Right-hand sheet: upload photos and place them on the open spread. */
 export function PhotoLibrary() {
@@ -43,9 +43,8 @@ export function PhotoLibrary() {
   const select = useEditor((state) => state.select);
   const queryClient = useQueryClient();
   const photos = useQuery({ ...photosQuery(), enabled: open });
-  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const remove = useMutation({
     mutationFn: async (photoId: string) => rejectFailures(photoFns.remove({ data: { photoId } })),
@@ -74,7 +73,7 @@ export function PhotoLibrary() {
     await Promise.all(
       list.map(async (file) => {
         const key = `${file.name}-${Date.now()}-${Math.random()}`;
-        setUploads((prev) => [...prev, { key, name: file.name, status: "processing" }]);
+        setUploads((prev) => [...prev, { key, name: file.name }]);
         try {
           const resized = await resizePhoto(file).catch(() => {
             throw new Error(
@@ -83,9 +82,6 @@ export function PhotoLibrary() {
                 : `Could not read ${file.name}`,
             );
           });
-          setUploads((prev) =>
-            prev.map((u) => (u.key === key ? { ...u, status: "uploading" } : u)),
-          );
           const photo = await rejectFailures(
             photoFns.create({ data: { width: resized.width, height: resized.height } }),
           );
@@ -144,7 +140,6 @@ export function PhotoLibrary() {
             <Upload className="size-5" />
             <span>Drop photos here or click to choose</span>
             <input
-              ref={inputRef}
               type="file"
               accept="image/*,.heic"
               multiple

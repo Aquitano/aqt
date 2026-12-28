@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 
+import { readStored, writeStored } from "../storage";
 import type { QuotaAlert, QuotaAlertPreferences } from "./alerts";
 
 export const preferencesKey = "turnstash_quota_alerts_v1";
@@ -42,32 +43,13 @@ export const defaultPreferences: QuotaAlertPreferences = {
   unused: false,
   desktop: false,
 };
-let memoryPreferences = defaultPreferences;
-let preferencesWriteFailed = false;
 const memoryReceipts = new Map<string, ReadonlyArray<typeof Receipt.Type>>();
 
-export const readPreferences = (): QuotaAlertPreferences => {
-  if (preferencesWriteFailed) return memoryPreferences;
-  try {
-    memoryPreferences = Option.getOrElse(
-      decodePreferences(localStorage.getItem(preferencesKey)),
-      () => defaultPreferences,
-    );
-  } catch {
-    return memoryPreferences;
-  }
-  return memoryPreferences;
-};
+export const readPreferences = (): QuotaAlertPreferences =>
+  Option.getOrElse(decodePreferences(readStored(preferencesKey)), () => defaultPreferences);
 
-export const savePreferences = (preferences: QuotaAlertPreferences) => {
-  memoryPreferences = preferences;
-  try {
-    localStorage.setItem(preferencesKey, JSON.stringify(preferences));
-    preferencesWriteFailed = false;
-  } catch {
-    preferencesWriteFailed = true;
-  }
-};
+export const savePreferences = (preferences: QuotaAlertPreferences) =>
+  writeStored(preferencesKey, JSON.stringify(preferences));
 
 export const readReceipts = (key: string, nowMs: number) => {
   let receipts = memoryReceipts.get(key) ?? [];

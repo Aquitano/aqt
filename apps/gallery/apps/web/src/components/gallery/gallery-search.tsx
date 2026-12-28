@@ -2,7 +2,7 @@ import { Kbd } from "@aqt/ui/components/kbd";
 import { Search } from "lucide-react";
 import { useRef } from "react";
 
-import { useHotkeys } from "@/hooks/use-hotkeys";
+import { useHotkey } from "@/hooks/use-hotkey";
 
 export function GallerySearch({
   value,
@@ -14,16 +14,7 @@ export function GallerySearch({
   placeholder?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-
-  useHotkeys([
-    { combo: "/", handler: () => inputRef.current?.focus() },
-    {
-      combo: "escape",
-      handler: () => inputRef.current?.blur(),
-      enableOnFormTags: true,
-      preventDefault: false,
-    },
-  ]);
+  useHotkey("/", () => inputRef.current?.focus());
 
   return (
     <div className="relative w-full">
@@ -35,6 +26,9 @@ export function GallerySearch({
         ref={inputRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") event.currentTarget.blur();
+        }}
         placeholder={placeholder}
         type="search"
         aria-label="Search"

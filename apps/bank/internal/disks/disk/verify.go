@@ -22,36 +22,24 @@ func OpenOrdinary(root, rel string) (*os.File, error) {
 	return openOrdinary(root, filepath.Clean(rel))
 }
 
-func HashOrdinary(ctx context.Context, root, rel string) (content.Digest, int64, error) {
+// HashOrdinary returns the digest of root/rel, how many bytes it read, and the
+// file as it was opened before hashing, so a caller can recognize the same
+// file, unwritten since, at another path.
+func HashOrdinary(ctx context.Context, root, rel string) (content.Digest, int64, fs.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
-		return content.Digest{}, 0, err
+		return content.Digest{}, 0, nil, err
 	}
 	f, err := OpenOrdinary(root, rel)
 	if err != nil {
-		return content.Digest{}, 0, err
-	}
-	defer f.Close()
-	return content.Hash(ctx, f)
-}
-
-// HashOrdinaryInfo is HashOrdinary that also returns the file as it was opened
-// before hashing, so a caller can recognize the same file, unwritten since,
-// at another path.
-func HashOrdinaryInfo(ctx context.Context, root, rel string) (content.Digest, fs.FileInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return content.Digest{}, nil, err
-	}
-	f, err := OpenOrdinary(root, rel)
-	if err != nil {
-		return content.Digest{}, nil, err
+		return content.Digest{}, 0, nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return content.Digest{}, nil, err
+		return content.Digest{}, 0, nil, err
 	}
-	d, _, err := content.Hash(ctx, f)
-	return d, info, err
+	d, n, err := content.Hash(ctx, f)
+	return d, n, info, err
 }
 
 // Folders checks that each folder of rel below root is an ordinary folder,

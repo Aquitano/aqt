@@ -76,7 +76,7 @@ func TestRefIsStableAndAddressable(t *testing.T) {
 	})
 
 	t.Run("lookup by ref", func(t *testing.T) {
-		d, err := st.GetMessageDetailByRef(ctx, golden)
+		d, err := st.GetMessageByRef(ctx, golden)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestRefIsStableAndAddressable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.GetMessageDetailByRef(ctx, absent); !errors.Is(err, store.ErrNotFound) {
+		if _, err := st.GetMessageByRef(ctx, absent); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("err = %v, want ErrNotFound", err)
 		}
 	})
@@ -99,8 +99,8 @@ func TestRefIsStableAndAddressable(t *testing.T) {
 		collider := msg(goldenSource, "collider", store.Message{Body: "not the gmail message"})
 		taken := ref.ForMessage(collider.Source, "", collider.ExternalID).String()
 		storetest.Exec(t, dsn, `update messages set ref = $1 where source = 'gmail'`, taken)
-		for _, batch := range [][]store.Message{{collider}, {collider, msg(goldenSource, "bystander", store.Message{})}} {
-			_, err := st.InsertMessages(ctx, batch)
+		for _, batch := range [][]store.Record{{{Message: collider}}, {{Message: collider}, {Message: msg(goldenSource, "bystander", store.Message{})}}} {
+			_, err := st.WriteMessages(ctx, batch)
 			if err == nil || !strings.Contains(err.Error(), "message ref collision") {
 				t.Fatalf("inserting %d messages: err = %v, want a ref collision", len(batch), err)
 			}
@@ -126,7 +126,7 @@ func TestRefIsStableAndAddressable(t *testing.T) {
 		})); err != nil {
 			t.Fatal(err)
 		}
-		d, err := rebuilt.GetMessageDetailByRef(ctx, golden)
+		d, err := rebuilt.GetMessageByRef(ctx, golden)
 		if err != nil {
 			t.Fatal(err)
 		}

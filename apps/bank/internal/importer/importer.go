@@ -78,13 +78,8 @@ func decodeOptions[O any](raw json.RawMessage) (O, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&o); err != nil {
+	if err := ingest.DecodeStrict(bytes.NewReader(raw), &o); err != nil {
 		return o, fail.Invalidf("options: %v", err)
-	}
-	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		return o, fail.Invalidf("options must be one JSON object")
 	}
 	if n, ok := any(&o).(ingest.Normalizer); ok {
 		if err := n.Normalize(); err != nil {

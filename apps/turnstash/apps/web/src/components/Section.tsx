@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { ReactNode } from "react";
 
 export const surface =
@@ -11,17 +10,15 @@ export const Section = ({
   note,
   description,
   action,
-  className,
   children,
 }: {
   readonly title: ReactNode;
   readonly note?: ReactNode;
   readonly description?: ReactNode;
   readonly action?: ReactNode;
-  readonly className?: string;
   readonly children: ReactNode;
 }) => (
-  <section className={cn(surface, "p-4 sm:p-5", className)}>
+  <section className={`${surface} p-4 sm:p-5`}>
     <div className="mb-3 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">

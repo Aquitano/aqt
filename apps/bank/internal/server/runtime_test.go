@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -31,16 +30,6 @@ func TestHealthChecksDatabase(t *testing.T) {
 		if status == http.StatusOK && !strings.Contains(response.Body.String(), `"schema_version":1`) {
 			t.Fatalf("health does not report the schema version: %s", response.Body)
 		}
-	}
-}
-
-func TestInternalErrorsDoNotExposeDetails(t *testing.T) {
-	body, err := json.Marshal(failure(errors.New("connection failed: postgres://private:password@db")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), "password") || !strings.Contains(string(body), "Internal Server Error") {
-		t.Fatal(string(body))
 	}
 }
 

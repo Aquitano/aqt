@@ -216,8 +216,6 @@ public struct ConfigError: Error, Equatable, Sendable {
     }
 }
 
-// MARK: - Apps named in the config
-
 /// An installed or running app and the names a config may call it by.
 public struct AppRecord: Equatable, Sendable {
     public let bundleID: String
@@ -273,8 +271,6 @@ public extension Config {
         }?.bundleID
     }
 }
-
-// MARK: - Decoding helpers
 
 private struct AnyKey: CodingKey {
     let stringValue: String

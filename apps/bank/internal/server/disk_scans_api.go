@@ -24,25 +24,20 @@ keepDiskScanAlive every keepalive_seconds while it sends nothing else. A scan th
 sends nothing for idle_seconds is recorded as interrupted, and a new scan of the
 volume replaces one that has sent nothing for two keepalive intervals.`
 
-func scanOp(o httpapi.Operation) httpapi.Operation {
-	o.Tag, o.Writes = diskTag, true
-	return o
-}
-
 var (
-	ResolveDiskVolume = httpapi.Op[VolumeInput, store.Volume]{Operation: scanOp(httpapi.Operation{ID: "resolveDiskVolume", Method: http.MethodPost, Path: "/v1/disk/volumes/resolve",
+	ResolveDiskVolume = httpapi.Op[VolumeInput, store.Volume]{Operation: diskWriteOp(httpapi.Operation{ID: "resolveDiskVolume", Method: http.MethodPost, Path: "/v1/disk/volumes/resolve",
 		Summary: "Find or record the volume a mounted disk is",
 		Description: "Matches the fingerprint against known volumes. A fingerprint that resembles a known volume " +
 			"without matching it answers AmbiguousVolume: retry with volume_id if the disk is one of the " +
 			"candidates, or new_volume if it is another disk.",
 		Errors: []httpapi.Kind{errDiskNotFound, AmbiguousVolume}})}
 
-	StartDiskScan = httpapi.Op[StartInput, session.StartedScan]{Operation: scanOp(httpapi.Operation{ID: "startDiskScan", Method: http.MethodPost, Path: "/v1/disk/scans",
+	StartDiskScan = httpapi.Op[StartInput, session.StartedScan]{Operation: diskWriteOp(httpapi.Operation{ID: "startDiskScan", Method: http.MethodPost, Path: "/v1/disk/scans",
 		Summary:     "Start a scan of a folder of a volume",
 		Description: scanProtocol,
 		Errors:      []httpapi.Kind{errDiskNotFound, errScanRunning}})}
 
-	WriteDiskScan = httpapi.Op[BatchInput, session.BatchResult]{Operation: scanOp(httpapi.Operation{ID: "writeDiskScan", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/batches",
+	WriteDiskScan = httpapi.Op[BatchInput, session.BatchResult]{Operation: diskWriteOp(httpapi.Operation{ID: "writeDiskScan", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/batches",
 		Summary: "Apply a batch of a scan's work",
 		Description: "Applies the operations in order and commits them before answering. Batches are numbered " +
 			"from 1; sending the last batch again returns its answer without applying it twice. When a " +
@@ -51,43 +46,51 @@ var (
 			"the scan as failed.",
 		Errors: []httpapi.Kind{errDiskNotFound}})}
 
-	KeepDiskScanAlive = httpapi.Op[ScanIDInput, struct{}]{Operation: scanOp(httpapi.Operation{ID: "keepDiskScanAlive", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/keepalive",
+	KeepDiskScanAlive = httpapi.Op[ScanIDInput, struct{}]{Operation: diskWriteOp(httpapi.Operation{ID: "keepDiskScanAlive", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/keepalive",
 		Summary: "Keep a scan open while it reads a large file",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	ListDiskScanHashWork = httpapi.Op[WorkInput, session.Work[session.HashWork]]{Operation: scanOp(httpapi.Operation{ID: "listDiskScanHashWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/hashes",
+	ListDiskScanHashWork = httpapi.Op[WorkInput, session.Work[session.HashWork]]{Operation: diskWriteOp(httpapi.Operation{ID: "listDiskScanHashWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/hashes",
 		Summary: "List files below the scan root whose digest is unknown, in path order",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
-	ListDiskScanArchiveWork = httpapi.Op[WorkInput, session.Work[store.PendingArchive]]{Operation: scanOp(httpapi.Operation{ID: "listDiskScanArchiveWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/archives",
+	ListDiskScanArchiveWork = httpapi.Op[WorkInput, session.Work[store.PendingArchive]]{Operation: diskWriteOp(httpapi.Operation{ID: "listDiskScanArchiveWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/archives",
 		Summary: "List archives below the scan root without a listing at their folder's depth, in path order",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
-	ListDiskScanTextWork = httpapi.Op[WorkInput, session.Work[store.PendingText]]{Operation: scanOp(httpapi.Operation{ID: "listDiskScanTextWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/texts",
+	ListDiskScanTextWork = httpapi.Op[WorkInput, session.Work[store.PendingText]]{Operation: diskWriteOp(httpapi.Operation{ID: "listDiskScanTextWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/texts",
 		Summary: "List documents below the scan root whose content has no text, in path order",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
-	ListDiskScanMetadataWork = httpapi.Op[WorkInput, session.Work[session.MetadataWork]]{Operation: scanOp(httpapi.Operation{ID: "listDiskScanMetadataWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/metadata",
+	ListDiskScanMetadataWork = httpapi.Op[WorkInput, session.Work[session.MetadataWork]]{Operation: diskWriteOp(httpapi.Operation{ID: "listDiskScanMetadataWork", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/work/metadata",
 		Summary: "List files below the scan root whose content has no embedded metadata, in path order",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	CheckDiskScanListing = httpapi.Op[ListingInput, session.ListingNeeded]{Operation: scanOp(httpapi.Operation{ID: "checkDiskScanListing", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/listings/check",
+	CheckDiskScanListing = httpapi.Op[ListingInput, session.ListingNeeded]{Operation: diskWriteOp(httpapi.Operation{ID: "checkDiskScanListing", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/listings/check",
 		Summary: "Say whether a content still needs an archive listing at a depth",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 
-	GetDiskScanArchivePart = httpapi.Op[PartInput, store.Stamp]{Operation: scanOp(httpapi.Operation{ID: "getDiskScanArchivePart", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/archive-part",
+	GetDiskScanArchivePart = httpapi.Op[PartInput, store.Stamp]{Operation: diskWriteOp(httpapi.Operation{ID: "getDiskScanArchivePart", Method: http.MethodPost, Path: "/v1/disk/scans/{id}/archive-part",
 		Summary: "Show how the catalogue saw a multipart archive's sibling volume",
 		Errors:  []httpapi.Kind{errDiskNotFound}})}
 )
 
 func (s *diskAPI) registerScans(api huma.API) {
-	httpapi.Register(api, ResolveDiskVolume, s.resolveVolume)
-	httpapi.Register(api, StartDiskScan, s.startScan)
-	httpapi.Register(api, WriteDiskScan, s.writeScan, maxBody(MaxBatchBytes))
-	httpapi.RegisterEmpty(api, KeepDiskScanAlive, s.keepAlive)
-	httpapi.Register(api, ListDiskScanHashWork, s.hashWork, maxBody(8<<20))
-	httpapi.Register(api, ListDiskScanArchiveWork, s.archiveWork, maxBody(8<<20))
-	httpapi.Register(api, ListDiskScanTextWork, s.textWork, maxBody(8<<20))
-	httpapi.Register(api, ListDiskScanMetadataWork, s.metadataWork, maxBody(8<<20))
-	httpapi.Register(api, CheckDiskScanListing, s.checkListing)
-	httpapi.Register(api, GetDiskScanArchivePart, s.archivePart)
+	serve(api, ResolveDiskVolume, func(ctx context.Context, in *VolumeInput) (store.Volume, error) {
+		return s.sessions.Resolve(ctx, in.Body)
+	})
+	serve(api, StartDiskScan, func(ctx context.Context, in *StartInput) (session.StartedScan, error) {
+		return s.sessions.Start(ctx, in.Body)
+	})
+	serve(api, WriteDiskScan, ofScan(s.sessions.Apply), maxBody(MaxBatchBytes))
+	serveEmpty(api, KeepDiskScanAlive, func(_ context.Context, in *ScanIDInput) error { return s.sessions.Touch(in.ID) })
+	serve(api, ListDiskScanHashWork, ofScan(s.sessions.Hashes), maxBody(8<<20))
+	serve(api, ListDiskScanArchiveWork, ofScan(s.sessions.Archives), maxBody(8<<20))
+	serve(api, ListDiskScanTextWork, ofScan(s.sessions.Texts), maxBody(8<<20))
+	serve(api, ListDiskScanMetadataWork, ofScan(s.sessions.Metadata), maxBody(8<<20))
+	serve(api, CheckDiskScanListing, ofScan(s.sessions.NeedsListing))
+	serve(api, GetDiskScanArchivePart, ofScan(s.sessions.ArchivePart))
+}
+
+func ofScan[B, O any](do func(context.Context, int64, B) (O, error)) func(context.Context, *ScanInput[B]) (O, error) {
+	return func(ctx context.Context, in *ScanInput[B]) (O, error) { return do(ctx, in.ID, in.Body) }
 }
 
 func maxBody(n int64) func(*huma.Operation) {
@@ -100,73 +103,23 @@ type VolumeInput struct {
 	Body session.VolumeRequest
 }
 
-func (s *diskAPI) resolveVolume(ctx context.Context, in *VolumeInput) (*body[store.Volume], error) {
-	return diskReply(s.sessions.Resolve(ctx, in.Body))
-}
-
 type StartInput struct {
 	Body session.ScanStart
-}
-
-func (s *diskAPI) startScan(ctx context.Context, in *StartInput) (*body[session.StartedScan], error) {
-	return diskReply(s.sessions.Start(ctx, in.Body))
-}
-
-type BatchInput struct {
-	ID   int64 `path:"id" minimum:"1"`
-	Body session.Batch
-}
-
-func (s *diskAPI) writeScan(ctx context.Context, in *BatchInput) (*body[session.BatchResult], error) {
-	return diskReply(s.sessions.Apply(ctx, in.ID, in.Body))
 }
 
 type ScanIDInput struct {
 	ID int64 `path:"id" minimum:"1"`
 }
 
-func (s *diskAPI) keepAlive(_ context.Context, in *ScanIDInput) error {
-	if err := s.sessions.Touch(in.ID); err != nil {
-		return diskFailure(err)
-	}
-	return nil
-}
-
-type WorkInput struct {
+// ScanInput is a request about one open scan.
+type ScanInput[B any] struct {
 	ID   int64 `path:"id" minimum:"1"`
-	Body session.WorkRequest
+	Body B
 }
 
-func (s *diskAPI) hashWork(ctx context.Context, in *WorkInput) (*body[session.Work[session.HashWork]], error) {
-	return diskReply(s.sessions.Hashes(ctx, in.ID, in.Body))
-}
-
-func (s *diskAPI) archiveWork(ctx context.Context, in *WorkInput) (*body[session.Work[store.PendingArchive]], error) {
-	return diskReply(s.sessions.Archives(ctx, in.ID, in.Body))
-}
-
-func (s *diskAPI) textWork(ctx context.Context, in *WorkInput) (*body[session.Work[store.PendingText]], error) {
-	return diskReply(s.sessions.Texts(ctx, in.ID, in.Body))
-}
-
-func (s *diskAPI) metadataWork(ctx context.Context, in *WorkInput) (*body[session.Work[session.MetadataWork]], error) {
-	return diskReply(s.sessions.Metadata(ctx, in.ID, in.Body))
-}
-
-type ListingInput struct {
-	ID   int64 `path:"id" minimum:"1"`
-	Body session.ListingCheck
-}
-
-func (s *diskAPI) checkListing(ctx context.Context, in *ListingInput) (*body[session.ListingNeeded], error) {
-	return diskReply(s.sessions.NeedsListing(ctx, in.ID, in.Body))
-}
-
-type PartInput struct {
-	ID   int64 `path:"id" minimum:"1"`
-	Body session.ArchivePartRequest
-}
-
-func (s *diskAPI) archivePart(ctx context.Context, in *PartInput) (*body[store.Stamp], error) {
-	return diskReply(s.sessions.ArchivePart(ctx, in.ID, in.Body))
-}
+type (
+	BatchInput   = ScanInput[session.Batch]
+	WorkInput    = ScanInput[session.WorkRequest]
+	ListingInput = ScanInput[session.ListingCheck]
+	PartInput    = ScanInput[session.ArchivePartRequest]
+)

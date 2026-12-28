@@ -23,19 +23,12 @@ import (
 )
 
 // Error is every error body. _tag names the failure so agent code can branch
-// on it, message says what happened, and recovery, where the caller can act,
-// says what to do next. A kind may add fields of its own.
+// on it and message says what happened. A kind may add fields of its own.
 type Error struct {
-	status   int
-	Tag      string
-	Message  string
-	Recovery *Recovery
-	extra    map[string]any
-}
-
-type Recovery struct {
-	Action       string `json:"action"`
-	Instructions string `json:"instructions"`
+	status  int
+	Tag     string
+	Message string
+	extra   map[string]any
 }
 
 func (e *Error) Error() string  { return e.Message }
@@ -50,16 +43,8 @@ func (e *Error) With(field string, value any) *Error {
 	return e
 }
 
-func (e *Error) Recover(action, instructions string) *Error {
-	e.Recovery = &Recovery{Action: action, Instructions: instructions}
-	return e
-}
-
 func (e *Error) MarshalJSON() ([]byte, error) {
 	fields := map[string]any{"_tag": e.Tag, "message": e.Message}
-	if e.Recovery != nil {
-		fields["recovery"] = e.Recovery
-	}
 	maps.Copy(fields, e.extra)
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -139,14 +124,6 @@ func (k Kind) schema(registry huma.Registry) *huma.Schema {
 		Properties: map[string]*huma.Schema{
 			"_tag":    {Type: "string", Enum: []any{k.Tag}},
 			"message": {Type: "string"},
-			"recovery": {
-				Type:     "object",
-				Required: []string{"action", "instructions"},
-				Properties: map[string]*huma.Schema{
-					"action":       {Type: "string", Description: "What to do, in a few words."},
-					"instructions": {Type: "string", Description: "How to do it."},
-				},
-			},
 		},
 	}
 	for name, t := range k.Extra {
@@ -225,11 +202,6 @@ func RequireToken(api huma.API, store tokens.Store, mintCommand string) func(hum
 // the last Register: every operation declares its errors.
 func Finish(api huma.API) {
 	delete(api.OpenAPI().Components.Schemas.Map(), "Error")
-}
-
-// Body is a JSON response.
-type Body[T any] struct {
-	Body T
 }
 
 // Config is the Huma configuration of the API. mintCommand is what the owner

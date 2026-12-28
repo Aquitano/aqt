@@ -3,8 +3,7 @@ import CoreLocation
 import MapKit
 import NotchCore
 
-/// Weather from Open-Meteo (no key, no account). Location via CoreLocation;
-/// fetched on location update and when the unit preference changes.
+/// Open-Meteo needs no key or account.
 @MainActor
 @Observable
 final class WeatherManager: NSObject, CLLocationManagerDelegate {
@@ -31,10 +30,7 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
 
     func start() {
         authorization = manager.authorizationStatus
-        // Fetch when we already have permission, but don't prompt at launch: that
-        // stacks a dialog on top of the Focus prompt and reads as a freeze (the
-        // reason CalendarManager defers). The widget's "Enable Location" affordance
-        // requests access on demand instead.
+        // No prompt at launch: stacked permission dialogs read as a freeze. The widget's button asks.
         if Self.hasLocationAccess(authorization) {
             manager.requestLocation()
         }
@@ -44,9 +40,7 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
             Task { await self.fetch(for: location) }
         }
 
-        // Weather is otherwise a one-shot at launch: without a cadence the widget
-        // presents the launch-time temperature as current forever. Coarse (15 min);
-        // .common so it also fires while the run loop is tracking.
+        // Without a cadence the widget shows the launch-time temperature as current.
         cadenceTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15 * 60))
@@ -55,9 +49,7 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Re-fetch for the last known location, or retry the location request if an
-    /// earlier fix never landed. Driven by the cadence timer and by panel open, so
-    /// a single transient CoreLocation failure isn't terminal.
+    /// Retries the location request when an earlier fix never landed.
     func refresh() {
         if let location = lastLocation {
             Task { await fetch(for: location) }
@@ -66,11 +58,8 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Surface the location prompt on demand (the widget's "Enable" button).
-    /// Accessory apps can't present the system prompt while backgrounded, so bring
-    /// the app forward first — mirrors `CalendarManager.requestAccess`. Once the
-    /// user has denied, macOS won't prompt again, so open the Location Services
-    /// pane instead of silently doing nothing.
+    /// Accessory apps can't present the prompt while backgrounded, so activate first. After a denial macOS won't
+    /// prompt again, so open the pane.
     func requestAccess() {
         NSApp.activate(ignoringOtherApps: true)
         switch manager.authorizationStatus {
@@ -86,8 +75,6 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
             manager.requestLocation()
         }
     }
-
-    // MARK: - CLLocationManagerDelegate
 
     /// CLLocationManager delivers callbacks on the thread that created it (main,
     /// since init runs on the main actor), so asserting isolation is safe and lets
@@ -115,8 +102,6 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
         Log.widgets.error("Location error: \(error.localizedDescription)")
     }
 
-    // MARK: - Fetch
-
     private func fetch(for location: CLLocation) async {
         fetchGeneration += 1
         let generation = fetchGeneration
@@ -125,7 +110,7 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
         components.queryItems = [
             .init(name: "latitude", value: String(location.coordinate.latitude)),
             .init(name: "longitude", value: String(location.coordinate.longitude)),
-            .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,is_day"),
+            .init(name: "current", value: "temperature_2m,weather_code,is_day"),
             .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min"),
             .init(name: "timezone", value: "auto"),
             .init(name: "forecast_days", value: "5"),
@@ -151,8 +136,7 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Reverse-geocode to a city label via MapKit (CLGeocoder is deprecated as of
-    /// macOS 26). Best-effort: the widget just omits the name when this fails.
+    /// CLGeocoder is deprecated as of macOS 26.
     private func cityName(for location: CLLocation) async -> String? {
         guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
         do {
@@ -190,16 +174,12 @@ final class WeatherManager: NSObject, CLLocationManagerDelegate {
                 date: date,
                 high: daily.temperature_2m_max[index],
                 low: daily.temperature_2m_min[index],
-                weatherCode: code,
                 symbolName: WMO.symbol(for: code, isDay: true)
             )
         }
 
         snapshot = WeatherSnapshot(
             temperature: response.current.temperature_2m,
-            apparentTemperature: response.current.apparent_temperature,
-            weatherCode: response.current.weather_code,
-            isDay: isDay,
             symbolName: WMO.symbol(for: response.current.weather_code, isDay: isDay),
             conditionText: WMO.text(for: response.current.weather_code),
             locationName: placeName,
@@ -219,7 +199,6 @@ private struct OpenMeteoResponse: Decodable {
 
     struct Current: Decodable {
         let temperature_2m: Double
-        let apparent_temperature: Double?
         let weather_code: Int
         let is_day: Int
     }
@@ -232,7 +211,6 @@ private struct OpenMeteoResponse: Decodable {
     }
 }
 
-/// WMO weather-code → semantic pixel-icon keys + text (no Apple condition enum).
 enum WMO {
     static func symbol(for code: Int, isDay: Bool) -> String {
         switch code {

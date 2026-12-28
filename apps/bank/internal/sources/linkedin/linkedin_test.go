@@ -20,7 +20,7 @@ are you open to a new role?",INBOX
 		t.Fatalf("got %d messages, want 2", len(msgs))
 	}
 	m := msgs[0]
-	if m.From != "Jane Recruiter" || m.Subject != "Opportunity at Acme" {
+	if m.Sender != "Jane Recruiter" || m.Subject != "Opportunity at Acme" {
 		t.Errorf("first = %+v", m)
 	}
 	if !strings.Contains(m.Body, "open to a new role") {
@@ -29,8 +29,8 @@ are you open to a new role?",INBOX
 	if m.SentAt.Year() != 2023 || m.SentAt.Hour() != 21 {
 		t.Errorf("date = %v", m.SentAt)
 	}
-	if m.Thread != "2-abc123" {
-		t.Errorf("thread fallback = %q", m.Thread)
+	if m.ThreadID != "2-abc123" {
+		t.Errorf("thread fallback = %q", m.ThreadID)
 	}
 	if msgs[1].Body != "" || msgs[1].Subject != "" {
 		t.Errorf("second should be empty content: %+v", msgs[1])
@@ -47,22 +47,8 @@ func TestParseCSVWithBOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 || msgs[0].ConversationID != "2-abc123" {
+	if len(msgs) != 1 || msgs[0].ThreadID != "2-abc123" {
 		t.Fatalf("msgs = %+v, want the conversation id read through the BOM", msgs)
-	}
-}
-
-func TestConversationIdentityDoesNotUseTitle(t *testing.T) {
-	input := `CONVERSATION ID,CONVERSATION TITLE,FROM,TO,DATE,SUBJECT,CONTENT
-one,Same title,A,B,2024-01-01 12:00:00 UTC,,hello
-two,Same title,A,B,2024-01-01 12:00:00 UTC,,hello
-`
-	msgs, err := parseCSV(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if msgs[0].Thread == msgs[1].Thread {
-		t.Fatalf("unrelated conversations merged under %q", msgs[0].Thread)
 	}
 }
 

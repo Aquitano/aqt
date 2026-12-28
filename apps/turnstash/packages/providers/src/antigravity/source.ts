@@ -8,6 +8,7 @@ import {
 import { Effect, FileSystem, Path } from "effect";
 
 import { joinFrom } from "../roots.ts";
+import { listDirectory } from "../walk.ts";
 
 const appDirectories = ["antigravity-cli", "antigravity", "antigravity-ide"] as const;
 
@@ -31,17 +32,10 @@ export const antigravitySource: SourceProvider = {
   discover: Effect.fn("Antigravity.discover")(function* (root: SourceRoot) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const entries = yield* fs
-      .readDirectory(path.join(root.path, "conversations"))
-      .pipe(
-        Effect.catchReason("PlatformError", "NotFound", () =>
-          Effect.succeed<ReadonlyArray<string>>([]),
-        ),
-      );
+    const entries = yield* listDirectory(path.join(root.path, "conversations"));
     const descriptors: Array<SourceDescriptor> = [];
-    for (const entry of entries
-      .filter((name) => name.endsWith(".db") && !isExcludedPath(name))
-      .sort()) {
+    for (const entry of entries) {
+      if (!entry.endsWith(".db") || isExcludedPath(entry)) continue;
       const conversationId = entry.slice(0, -3);
       const relativePath = `conversations/${entry}`;
       descriptors.push({

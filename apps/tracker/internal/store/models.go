@@ -8,16 +8,6 @@ import (
 	"github.com/uptrace/bun"
 )
 
-type URL struct {
-	bun.BaseModel `bun:"table:urls"`
-
-	ID            int64     `bun:"id,pk,autoincrement"`
-	URLHash       []byte    `bun:"url_hash"`
-	NormalizedURL string    `bun:"normalized_url"`
-	Host          string    `bun:"host"`
-	CreatedAt     time.Time `bun:"created_at,nullzero,default:now()"`
-}
-
 type PageView struct {
 	bun.BaseModel `bun:"table:page_views"`
 

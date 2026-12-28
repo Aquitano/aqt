@@ -106,18 +106,9 @@ type importInboxCmd struct {
 	JSON bool `help:"JSON output."`
 }
 
-func (c *importInboxCmd) Run(ctx context.Context) error {
-	if err := onTheBox("import inbox", "reads the server's own drop zone"); err != nil {
-		return err
-	}
-	d, closeStore, err := openLocal(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeStore()
-
+func (c *importInboxCmd) Run(ctx context.Context, a *localArchive) error {
 	inboxDir := filepath.Join(dataDir(), "inbox")
-	res, sweepErr := importer.SweepInbox(ctx, *d, inboxDir)
+	res, sweepErr := importer.SweepInbox(ctx, a.Target, inboxDir)
 	if c.JSON {
 		if err := printJSON(res); err != nil {
 			return err
@@ -128,7 +119,7 @@ func (c *importInboxCmd) Run(ctx context.Context) error {
 		fmt.Fprintf(os.Stderr, "bank: %s\n", warning)
 	}
 	if len(res.Files) == 0 {
-		fmt.Printf("inbox is empty (%s/<%s>/)\n", inboxDir, strings.Join(d.Kinds.Names(), "|"))
+		fmt.Printf("inbox is empty (%s/<%s>/)\n", inboxDir, strings.Join(a.Kinds.Names(), "|"))
 		return sweepErr
 	}
 	for _, f := range res.Files {
@@ -154,22 +145,14 @@ type reimportCmd struct {
 	JSON  bool     `help:"JSON output."`
 }
 
-func (c *reimportCmd) Run(ctx context.Context) error {
-	if err := onTheBox("reimport", "replays the server's own raw inputs"); err != nil {
-		return err
-	}
-	d, closeStore, err := openLocal(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeStore()
+func (c *reimportCmd) Run(ctx context.Context, a *localArchive) error {
 	type replayed struct {
 		store.RawInput
 		Problem string `json:"problem,omitempty"`
 	}
 	out := []replayed{}
 	failed := 0
-	err = importer.Replay(ctx, *d, c.Kinds, func(raw store.RawInput, err error) {
+	err := importer.Replay(ctx, a.Target, c.Kinds, func(raw store.RawInput, err error) {
 		r := replayed{RawInput: raw}
 		if err != nil {
 			failed++

@@ -1,10 +1,10 @@
 import { env } from "@aqt/gallery-env/web";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
 import { useVisitAnalytics } from "@/components/museum/analytics";
-import { exhibitionToContent, type GalleryContent } from "@/components/museum/types";
+import { MuseumNotice } from "@/components/museum/notice";
 import { useTRPC } from "@/utils/trpc";
 
 import "@/components/museum/museum.css";
@@ -20,7 +20,7 @@ export const Route = createFileRoute("/museum/$slug")({
     return typeof artwork === "string" && artwork.length > 0 ? { artwork } : {};
   },
   notFoundComponent: () => (
-    <FullScreenMessage title="No such hall" body="This exhibition doesn't exist." />
+    <MuseumNotice title="No such hall" body="This exhibition doesn't exist." />
   ),
   // Fetch just the meta fields server-side so crawlers see a rich preview.
   // Resilient by design: a miss/error degrades to the generic title rather
@@ -60,40 +60,6 @@ export const Route = createFileRoute("/museum/$slug")({
   },
 });
 
-function FullScreenMessage({
-  title,
-  body,
-  retry,
-}: {
-  title: string;
-  body: string;
-  retry?: () => void;
-}) {
-  return (
-    <div className="flex h-screen flex-col items-center justify-center bg-[#0b0a09] px-6 text-center text-white">
-      <p className="font-museum text-4xl text-[#e8e2d5]">{title}</p>
-      <p className="mt-4 max-w-md text-sm leading-relaxed text-white/50">{body}</p>
-      <div className="mt-8 flex items-center gap-4">
-        {retry ? (
-          <button
-            type="button"
-            onClick={retry}
-            className="rounded-full border border-[#cbb87f]/50 px-7 py-3 text-[12px] tracking-[0.26em] text-[#e9dcb4] uppercase transition-colors hover:bg-[#cbb87f]/15"
-          >
-            Try again
-          </button>
-        ) : null}
-        <Link
-          to="/museum"
-          className="rounded-full border border-white/20 px-7 py-3 text-[12px] tracking-[0.26em] text-white/70 uppercase transition-colors hover:border-white/50 hover:text-white"
-        >
-          Back to the lobby
-        </Link>
-      </div>
-    </div>
-  );
-}
-
 function LoadingScreen() {
   return (
     <div className="flex h-screen flex-col items-center justify-center bg-[#0b0a09]">
@@ -111,8 +77,7 @@ function GalleryPage() {
   const trpc = useTRPC();
 
   // 3D canvas is client-only; render after mount to keep SSR happy.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const hydrated = useHydrated();
 
   // A published exhibition's content is fixed for the length of a visit, and
   // the world layout is rebuilt whenever this query data changes identity — so
@@ -123,47 +88,33 @@ function GalleryPage() {
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-  // Rebuild the gallery content only when the underlying query data changes —
-  // not on every render. MuseumExperience derives the (expensive) world layout
-  // from this object's identity, so a fresh object each render would rebuild
-  // the whole scene graph.
-  const content = useMemo<GalleryContent | null>(
-    () => (query.data ? exhibitionToContent(query.data) : null),
-    [query.data],
-  );
-
   // Anonymous visit counters, only for genuine public views: published, and
   // not the owner previewing their own exhibition (which the payload flags).
-  useVisitAnalytics(
-    "exhibition",
-    query.data?.id ?? null,
-    Boolean(query.data?.isPublished && !query.data.isOwner),
-  );
+  const exhibition = query.data;
+  useVisitAnalytics(exhibition?.isPublished && !exhibition.isOwner ? exhibition.id : null);
 
-  if (!mounted || query.isPending) {
+  if (!hydrated || query.isPending) {
     return <LoadingScreen />;
   }
 
   if (query.isError) {
     return (
-      <FullScreenMessage
+      <MuseumNotice
         title="The lights went out"
         body="We couldn't load this exhibition from the collection service. Check your connection and try again."
-        retry={() => query.refetch()}
+        onRetry={() => void query.refetch()}
       />
     );
   }
 
-  if (!content) {
+  if (!exhibition) {
     return (
-      <FullScreenMessage
+      <MuseumNotice
         title="No such hall"
         body="This exhibition doesn't exist — or hasn't been published yet."
       />
     );
   }
-
-  const isDraftPreview = query.data ? !query.data.isPublished : false;
 
   return (
     <Suspense fallback={<LoadingScreen />}>
@@ -174,14 +125,18 @@ function GalleryPage() {
       >
         View in 2D
       </Link>
-      <MuseumExperience key={content.id} content={content} deepLinkArtworkId={deepLinkArtworkId} />
-      {isDraftPreview ? (
+      <MuseumExperience
+        key={exhibition.id}
+        content={exhibition}
+        deepLinkArtworkId={deepLinkArtworkId}
+      />
+      {exhibition.isPublished ? null : (
         <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center pt-4">
           <span className="rounded-full border border-[#cbb87f]/40 bg-black/60 px-5 py-2 text-[11px] tracking-[0.24em] text-[#e9dcb4] uppercase backdrop-blur">
             Draft preview — only you can see this exhibition
           </span>
         </div>
-      ) : null}
+      )}
     </Suspense>
   );
 }

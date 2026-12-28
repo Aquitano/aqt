@@ -133,7 +133,7 @@ export function Book({
   const sheets: SheetSpec[] = phone
     ? [
         {
-          front: <CoverFace cover={cover} title={title} side="front" />,
+          front: <CoverFace cover={cover} title={title} />,
           back: <Endpaper cover={cover} side="left" />,
           cover: true,
         },
@@ -146,7 +146,7 @@ export function Book({
       ]
     : [
         {
-          front: <CoverFace cover={cover} title={title} side="front" />,
+          front: <CoverFace cover={cover} title={title} />,
           back: <Endpaper cover={cover} side="left" />,
           cover: true,
         },

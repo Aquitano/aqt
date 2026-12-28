@@ -19,13 +19,3 @@
 [data-slot="sheet-overlay"]:has(~ [data-modeless]) {
   display: none;
 }
-
-html,
-body,
-#app {
-  min-height: 100%;
-}
-
-body {
-  margin: 0;
-}

@@ -40,12 +40,7 @@ function PrintRoute() {
     <main data-print-root className="flex flex-col items-start">
       <style>{PRINT_CSS}</style>
       <div data-print-page="cover" style={{ width: PAGE_UNITS, height: PAGE_UNITS }}>
-        <CoverFace
-          cover={album.cover}
-          title={album.title}
-          side="front"
-          style={{ borderRadius: 0 }}
-        />
+        <CoverFace cover={album.cover} title={album.title} style={{ borderRadius: 0 }} />
       </div>
       {spreads.map((spread) => (
         <div key={spread.id} data-print-page="spread" className="flex">

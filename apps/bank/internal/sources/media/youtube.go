@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -11,8 +12,9 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,15 +25,14 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/library"
 )
 
-const maxYouTubeFile = 512 << 20
+const maxYouTubeBytes = 512 << 20
 
 func youtubeDataFile(name string) bool {
-	lower := strings.ToLower(filepath.ToSlash(name))
-	base := filepath.Base(lower)
-	if strings.HasSuffix(base, "watch-history.json") || strings.HasSuffix(base, "watch-history.html") {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, "watch-history.json") || strings.HasSuffix(lower, "watch-history.html") {
 		return true
 	}
-	ext := filepath.Ext(lower)
+	ext := path.Ext(lower)
 	return (ext == ".csv" || ext == ".json") && (strings.Contains(lower, "playlist") || strings.Contains(lower, "library") || strings.Contains(lower, "songs"))
 }
 
@@ -45,195 +46,107 @@ type YouTubeOptions struct {
 }
 
 func (o *YouTubeOptions) Normalize() error {
-	if o.Source == "" {
-		o.Source = "youtube"
-	}
+	o.Source = cmp.Or(o.Source, "youtube")
 	return ingest.ValidSource(o.Source)
 }
 
 func (YouTube) Kind() string { return "youtube-media" }
 
+// readYouTubeInputs reads the files the import uses, up to budget bytes of
+// them together.
 func readYouTubeInputs(raw ingest.Raw, budget int64) ([]Input, error) {
 	exp, err := ingest.OpenExport(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer exp.Close()
-	inputs := []Input{}
-	tooLarge := func(name string, size int64) error {
-		if size > maxYouTubeFile {
-			return fmt.Errorf("YouTube input %s exceeds 512 MiB", name)
-		}
-		if size > budget {
-			return fmt.Errorf("selected YouTube inputs exceed the total byte limit at %s", name)
-		}
-		return nil
-	}
+	var inputs []Input
 	read := func(name string, r io.Reader) error {
-		limit := min(int64(maxYouTubeFile), budget)
-		data, err := io.ReadAll(io.LimitReader(r, limit+1))
+		data, err := io.ReadAll(io.LimitReader(r, budget+1))
 		if err != nil {
 			return err
 		}
-		if err := tooLarge(name, int64(len(data))); err != nil {
-			return err
+		if budget -= int64(len(data)); budget < 0 {
+			return fmt.Errorf("YouTube inputs exceed the total byte limit at %s", name)
 		}
-		budget -= int64(len(data))
 		inputs = append(inputs, Input{Name: name, Bytes: data})
 		return nil
 	}
 	if exp.FS == nil {
-		var input *os.File
-		if input, err = raw.Open(); err != nil {
+		var file *os.File
+		if file, err = raw.Open(); err != nil {
 			return nil, err
 		}
-		defer input.Close()
-		err = read(raw.Name, input)
-	} else {
-		err = fs.WalkDir(exp.FS, ".", func(name string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				return err
-			case d.Type()&fs.ModeSymlink != 0:
-				return nil
-			case d.IsDir() && name != "." && strings.HasPrefix(d.Name(), "."):
-				return fs.SkipDir
-			case d.IsDir() || !youtubeDataFile(name):
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			if err := tooLarge(name, info.Size()); err != nil {
-				return err
-			}
-			input, err := exp.FS.Open(name)
-			if err != nil {
-				return err
-			}
-			defer input.Close()
-			return read(name, input)
-		})
+		defer file.Close()
+		err = read(raw.Name, file)
+		return inputs, err
 	}
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(inputs, func(i, j int) bool { return inputs[i].Name < inputs[j].Name })
-	if len(inputs) == 0 {
-		return nil, fmt.Errorf("no YouTube watch history, playlist or music library files found")
-	}
-	return inputs, nil
+	err = fs.WalkDir(exp.FS, ".", func(name string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && name != "." && strings.HasPrefix(d.Name(), "."):
+			return fs.SkipDir
+		case !d.Type().IsRegular() || !youtubeDataFile(name):
+			return nil
+		}
+		file, err := exp.FS.Open(name)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return read(name, file)
+	})
+	return inputs, err
 }
 
-func (y YouTube) Parse(_ context.Context, raw ingest.Raw, opts YouTubeOptions, out ingest.Emitter) error {
-	inputs, err := readYouTubeInputs(raw, maxYouTubeFile)
+// youtubeExport collects the records of one import. Several files name the same
+// video, so items holds where each one is in the batch.
+type youtubeExport struct {
+	opts  YouTubeOptions
+	out   ingest.Emitter
+	batch library.ImportBatch
+	items map[string]int
+}
+
+func (YouTube) Parse(_ context.Context, raw ingest.Raw, opts YouTubeOptions, out ingest.Emitter) error {
+	inputs, err := readYouTubeInputs(raw, maxYouTubeBytes)
 	if err != nil {
 		return err
 	}
-	batch := emptyBatch()
-	seen := map[string]int{}
-	addItem := func(item library.Item) {
-		index, exists := seen[item.ID]
-		if !exists {
-			seen[item.ID] = len(batch.Items)
-			batch.Items = append(batch.Items, item)
-			return
-		}
-		existing := &batch.Items[index]
-		if item.Title != item.ProviderID || existing.Title == existing.ProviderID {
-			existing.Title = item.Title
-		}
-		if item.URL != "" {
-			existing.URL = item.URL
-		}
-		if len(item.Creators) > 0 {
-			existing.Creators = item.Creators
-		}
-		if item.Album != "" {
-			existing.Album = item.Album
-		}
-		existing.Evidence = append(existing.Evidence, existing.Provenance)
-		existing.Provenance = item.Provenance
-	}
-	jsonHistory := false
-	for _, input := range inputs {
-		if youtubeHistoryJSON(input) {
-			jsonHistory = true
-		}
-	}
+	x := youtubeExport{opts: opts, out: out, batch: library.ImportBatch{Version: 1}, items: map[string]int{}}
+	jsonHistory := slices.ContainsFunc(inputs, youtubeHistoryJSON)
 	for _, input := range inputs {
 		lower := strings.ToLower(input.Name)
-		if youtubeHistoryJSON(input) || strings.HasSuffix(lower, "watch-history.html") {
-			if jsonHistory && strings.HasSuffix(lower, "watch-history.html") {
-				continue
+		var err error
+		switch {
+		case youtubeHistoryJSON(input):
+			err = x.history(input, parseJSON)
+		case strings.HasSuffix(lower, "watch-history.html"):
+			if !jsonHistory {
+				err = x.history(input, func(r io.Reader) ([]watch, int, int, error) { return parseHTML(r, time.Local) })
 			}
-			history, err := ParseHistory(input.Bytes, input.Name)
-			if err != nil {
-				return fmt.Errorf("%s: %w", input.Name, err)
-			}
-			for range history.Ads {
-				out.Issue(ingest.Issuef(ingest.Dropped, "%s: advertisement", input.Name))
-			}
-			for range history.Skipped {
-				out.Issue(ingest.Issuef(ingest.Skipped, "%s: unreadable history record", input.Name))
-			}
-			for i, event := range history.Events {
-				native := event.VideoID
-				external := "video:" + native
-				if native == "" {
-					external = "unavailable-title:" + fieldhash.Hex(event.Title)
-				}
-				id := identity(opts.Source, opts.Account, external)
-				itemID := library.StableID("item", id)
-				prov := provenance(input.Name, fmt.Sprintf("history record %d", i+1))
-				item := library.Item{Identity: id, ID: itemID, Kind: "video", Title: event.Title, URL: event.URL, Creators: []string{}, FileIDs: []string{}, Provenance: prov}
-				if native != "" {
-					item.Provider = "youtube"
-					item.ProviderID = native
-				}
-				if event.Channel != "" {
-					item.Creators = []string{event.Channel}
-				}
-				addItem(item)
-				activityIdentity := identity(opts.Source, opts.Account, event.ExternalID)
-				batch.Activity = append(batch.Activity, library.Activity{Identity: activityIdentity, ID: library.StableID("activity", activityIdentity), ItemID: itemID, Kind: "watch", Title: event.Title, Occurred: library.Date{Value: event.WatchedAt.Format(time.RFC3339Nano), Precision: "instant"}, Provenance: prov})
-			}
-			continue
-		}
-		var collections []library.Collection
-		var items []library.Item
-		switch strings.ToLower(filepath.Ext(input.Name)) {
-		case ".csv":
-			items, collections, err = parseYouTubeCSV(input, opts, out)
-		case ".json":
-			items, collections, err = parseYouTubeCollectionJSON(input, opts)
-		default:
-			continue
+		case strings.HasSuffix(lower, ".csv"):
+			err = x.collectionCSV(input)
+		case strings.HasSuffix(lower, ".json"):
+			err = x.collectionJSON(input)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", input.Name, err)
 		}
-		if len(collections) == 0 {
-			out.Issue(ingest.Issuef(ingest.Skipped, "%s: no supported collection columns", input.Name))
-			continue
-		}
-		for _, item := range items {
-			addItem(item)
-		}
-		batch.Collections = append(batch.Collections, collections...)
 	}
-	if len(batch.Activity)+len(batch.Collections) == 0 {
-		return fmt.Errorf("no usable YouTube history or collections found")
+	if len(x.batch.Activity)+len(x.batch.Collections) == 0 {
+		return errors.New("no usable YouTube history or collections found")
 	}
-	return emitBatch(out, y.Kind(), batch)
+	return out.Library(x.batch)
 }
 
 func youtubeHistoryJSON(input Input) bool {
-	if !strings.EqualFold(filepath.Ext(input.Name), ".json") {
+	lower := strings.ToLower(input.Name)
+	if !strings.HasSuffix(lower, ".json") {
 		return false
 	}
-	if strings.HasSuffix(strings.ToLower(input.Name), "watch-history.json") {
+	if strings.HasSuffix(lower, "watch-history.json") {
 		return true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(input.Bytes))
@@ -251,19 +164,138 @@ func youtubeHistoryJSON(input Input) bool {
 	return len(first.Time) > 0 && (len(first.TitleURL) > 0 || len(first.Header) > 0)
 }
 
-func youtubeMusicFile(name string) bool {
-	base := strings.ToLower(filepath.Base(name))
-	return base == "music-library-songs.csv" || base == "music-library-songs.json"
+func (x *youtubeExport) identity(external string) library.Identity {
+	return library.Identity{Source: x.opts.Source, Account: x.opts.Account, ExternalID: external}
 }
 
-func allocateMissingPositions(entries []library.Entry) error {
-	used := map[int]bool{}
-	for _, entry := range entries {
-		if entry.Position == -1 {
-			continue
+// addItem files item under its video id, or under fallback when the export
+// names none, and returns the item's id. A later record of the same item fills
+// in what earlier ones lacked and keeps their provenance as evidence.
+func (x *youtubeExport) addItem(item library.Item, video, creator, fallback string) string {
+	external := fallback
+	if video != "" {
+		external = item.Kind + ":" + video
+		item.Provider, item.ProviderID = "youtube", video
+		item.URL = cmp.Or(item.URL, "https://www.youtube.com/watch?v="+url.QueryEscape(video))
+	}
+	if creator != "" {
+		item.Creators = []string{creator}
+	}
+	item.Title = cmp.Or(item.Title, video, "Untitled exported entry")
+	item.Identity = x.identity(external)
+	item.ID = library.StableID("item", item.Identity)
+	index, exists := x.items[item.ID]
+	if !exists {
+		x.items[item.ID] = len(x.batch.Items)
+		x.batch.Items = append(x.batch.Items, item)
+		return item.ID
+	}
+	existing := &x.batch.Items[index]
+	if item.Title != item.ProviderID || existing.Title == existing.ProviderID {
+		existing.Title = item.Title
+	}
+	existing.URL = cmp.Or(item.URL, existing.URL)
+	existing.Album = cmp.Or(item.Album, existing.Album)
+	if len(item.Creators) > 0 {
+		existing.Creators = item.Creators
+	}
+	existing.Evidence = append(existing.Evidence, existing.Provenance)
+	existing.Provenance = item.Provenance
+	return item.ID
+}
+
+func (x *youtubeExport) history(input Input, parse func(io.Reader) ([]watch, int, int, error)) error {
+	watches, ads, skipped, err := parse(bytes.NewReader(input.Bytes))
+	if err != nil {
+		return err
+	}
+	for range ads {
+		x.out.Issue(ingest.Issuef(ingest.Dropped, "%s: advertisement", input.Name))
+	}
+	for range skipped {
+		x.out.Issue(ingest.Issuef(ingest.Skipped, "%s: unreadable history record", input.Name))
+	}
+	seen := map[string]int{}
+	for i, w := range watches {
+		at := provenance(input.Name, "history record %d", i+1)
+		itemID := x.addItem(library.Item{Kind: "video", Title: w.Title, URL: w.URL, Provenance: at},
+			w.VideoID, w.Channel, "unavailable-title:"+fieldhash.Hex(w.Title))
+		id := x.identity(watchDigest(w, seen))
+		x.batch.Activity = append(x.batch.Activity, library.Activity{
+			Identity: id, ID: library.StableID("activity", id), ItemID: itemID, Kind: "watch", Title: w.Title,
+			Occurred: library.Date{Value: w.WatchedAt.Format(time.RFC3339Nano), Precision: "instant"}, Provenance: at,
+		})
+	}
+	return nil
+}
+
+// collectionFile is a playlist or music library file being read. Its sum names
+// the snapshot, and the entries that carry no id of their own.
+type collectionFile struct {
+	*youtubeExport
+	name  string
+	sum   string
+	music bool
+}
+
+func (x *youtubeExport) collectionFile(input Input) collectionFile {
+	base := strings.ToLower(filepath.Base(input.Name))
+	return collectionFile{
+		youtubeExport: x, name: input.Name, sum: content.Sum(input.Bytes).String(),
+		music: base == "music-library-songs.csv" || base == "music-library-songs.json",
+	}
+}
+
+func (f collectionFile) collection(native, title, description string) library.Collection {
+	title = cmp.Or(title, strings.TrimSuffix(filepath.Base(f.name), filepath.Ext(f.name)))
+	kind, external := "playlist", cmp.Or(native, "playlist-file:"+title)
+	if f.music {
+		kind, external = "library", cmp.Or(native, "music-library")
+	}
+	id := f.identity(external)
+	return library.Collection{
+		Identity: id, ID: library.StableID("collection", id), Kind: kind, Title: title, Description: description,
+		Snapshot: &library.Snapshot{
+			ExternalID: fieldhash.Hex(external, f.sum), Captured: library.Date{Precision: "unknown"},
+			Completeness: "unknown", Provenance: provenance(f.name, "collection export"),
+		},
+	}
+}
+
+// collectionEntry is one row of a collection file. A nil position is one the
+// export does not give.
+type collectionEntry struct {
+	row                                   int
+	video, title, url, creator, album, id string
+	position                              *int
+	added                                 library.Date
+}
+
+func (f collectionFile) addEntry(c *library.Collection, e collectionEntry) error {
+	position := -1
+	if e.position != nil {
+		if position = *e.position; position < 0 {
+			return fmt.Errorf("row %d has an invalid playlist position", e.row)
 		}
-		if entry.Position < 0 || used[entry.Position] {
-			return fmt.Errorf("collection entries require unique nonnegative exported positions")
+	}
+	kind := "video"
+	if f.music {
+		kind = "track"
+	}
+	byRow := fmt.Sprintf("file:%s:row:%d", f.sum, e.row)
+	itemID := f.addItem(library.Item{Kind: kind, Title: e.title, URL: e.url, Album: e.album, Provenance: provenance(f.name, "collection row %d", e.row)},
+		e.video, e.creator, byRow)
+	c.Snapshot.Entries = append(c.Snapshot.Entries, library.Entry{ItemID: itemID, Position: position, ExternalID: cmp.Or(e.id, byRow), Added: e.added})
+	return nil
+}
+
+// fillPositions gives the entries the export left without a position the free
+// ones, in order.
+func fillPositions(entries []library.Entry) error {
+	used := map[int]bool{-1: true}
+	for _, entry := range entries {
+		if entry.Position != -1 && used[entry.Position] {
+			return fmt.Errorf("two collection entries have the position %d", entry.Position)
 		}
 		used[entry.Position] = true
 	}
@@ -281,211 +313,108 @@ func allocateMissingPositions(entries []library.Entry) error {
 	return nil
 }
 
-func youtubeVideoID(value string) string {
-	u, err := url.Parse(value)
-	if err != nil {
-		return ""
-	}
-	if value := u.Query().Get("v"); value != "" {
-		return value
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	if host == "youtu.be" && len(parts) == 1 {
-		return parts[0]
-	}
-	if (host == "youtube.com" || host == "music.youtube.com") && len(parts) == 2 && (parts[0] == "shorts" || parts[0] == "live" || parts[0] == "embed") {
-		return parts[1]
-	}
-	return ""
-}
-
-func collectionFor(input Input, sum string, opts YouTubeOptions, native, title, description string, music bool) library.Collection {
-	kind := "playlist"
-	external := native
-	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(input.Name), filepath.Ext(input.Name))
-	}
-	if music {
-		kind = "library"
-		if external == "" {
-			external = "music-library"
-		}
-	} else if external == "" {
-		external = "playlist-file:" + title
-	}
-	id := identity(opts.Source, opts.Account, external)
-	return library.Collection{Identity: id, ID: library.StableID("collection", id), Kind: kind, Title: title, Description: description, Snapshot: &library.Snapshot{ExternalID: fieldhash.Hex(external, sum), Captured: library.Date{Precision: "unknown"}, Completeness: "unknown", Provenance: provenance(input.Name, "collection export"), Entries: []library.Entry{}}}
-}
-
-func youtubeCollectionItem(input Input, sum string, opts YouTubeOptions, row int, native, title, urlValue, creator, album string, music bool) library.Item {
-	kind := "video"
-	if music {
-		kind = "track"
-	}
-	external := kind + ":" + native
-	if native == "" {
-		external = "file:" + sum + ":row:" + strconv.Itoa(row)
-	}
-	if title == "" {
-		if native != "" {
-			title = native
-		} else {
-			title = "Untitled exported entry"
-		}
-	}
-	id := identity(opts.Source, opts.Account, external)
-	item := library.Item{Identity: id, ID: library.StableID("item", id), Kind: kind, Title: title, URL: urlValue, Album: album, Creators: []string{}, FileIDs: []string{}, Provenance: provenance(input.Name, fmt.Sprintf("collection row %d", row))}
-	if native != "" {
-		item.Provider = "youtube"
-		item.ProviderID = native
-		if item.URL == "" {
-			item.URL = "https://www.youtube.com/watch?v=" + url.QueryEscape(native)
-		}
-	}
-	if creator != "" {
-		item.Creators = []string{creator}
-	}
-	return item
-}
-
-func parseYouTubeCSV(input Input, opts YouTubeOptions, out ingest.Emitter) ([]library.Item, []library.Collection, error) {
+// collectionCSV reads a file that can hold several tables: a playlist's own
+// row under one header, then its videos under another.
+func (x *youtubeExport) collectionCSV(input Input) error {
+	f := x.collectionFile(input)
 	r := csv.NewReader(bytes.NewReader(input.Bytes))
 	r.FieldsPerRecord = -1
-	items := []library.Item{}
-	collections := []library.Collection{}
-	fields := map[string]int{}
-	active := -1
-	collectionIndex := map[string]int{}
-	entrySections := map[int]bool{}
-	music := youtubeMusicFile(input.Name)
-	sum := content.Sum(input.Bytes).String()
-	title := ""
-	native := ""
-	description := ""
-	ensure := func(id, name, desc string) int {
-		key := id
-		if key == "" {
-			key = name
-		}
-		if key == "" {
-			key = filepath.Base(input.Name)
-		}
-		if index, ok := collectionIndex[key]; ok {
-			return index
-		}
-		collectionIndex[key] = len(collections)
-		collections = append(collections, collectionFor(input, sum, opts, id, name, desc, music))
-		return len(collections) - 1
+	type table struct {
+		library.Collection
+		listsEntries bool
 	}
+	var tables []*table
+	byKey := map[string]*table{}
+	open := func(id, title, description string) *table {
+		key := cmp.Or(id, title)
+		if byKey[key] == nil {
+			byKey[key] = &table{Collection: f.collection(id, title, description)}
+			tables = append(tables, byKey[key])
+		}
+		return byKey[key]
+	}
+	var columns ingest.Columns
+	var active *table
 	for row := 1; ; row++ {
 		values, err := r.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("CSV row %d: %w", row, err)
+			return fmt.Errorf("CSV row %d: %w", row, err)
 		}
-		nonempty := false
-		for _, v := range values {
-			if strings.TrimSpace(v) != "" {
-				nonempty = true
-				break
+		header := ingest.ReadColumns(values)
+		tracks := header.Has("trackid") || header.Has("songid") || header.Has("tracktitle") || header.Has("songtitle")
+		entries := tracks || header.Has("videoid")
+		if entries || header.Has("playlistid") {
+			columns = header
+			f.music = f.music || tracks
+			if entries && active == nil && !header.Has("playlistid") {
+				active = open("", "", "")
 			}
-		}
-		if !nonempty {
-			continue
-		}
-		candidate := csvFields(values)
-		isHeader := false
-		entryHeader := false
-		for _, key := range []string{"videoid", "trackid", "songid", "playlistid", "tracktitle", "songtitle"} {
-			if _, ok := candidate[key]; ok {
-				isHeader = true
-				entryHeader = entryHeader || key != "playlistid"
-			}
-		}
-		if isHeader {
-			fields = candidate
-			for _, field := range []string{"trackid", "songid", "tracktitle", "songtitle"} {
-				if _, present := fields[field]; present {
-					music = true
-				}
-			}
-			if music {
-				for i := range collections {
-					collections[i].Kind = "library"
-				}
-			}
-			if entryHeader {
-				if _, perRowPlaylist := fields["playlistid"]; !perRowPlaylist && active < 0 {
-					active = ensure(native, title, description)
-				}
-				if active >= 0 {
-					entrySections[active] = true
-				}
+			if entries && active != nil {
+				active.listsEntries = true
 			}
 			continue
 		}
-		if len(fields) == 0 {
-			continue
-		}
-		video := csvValue(values, fields, "videoid", "trackid", "songid")
-		urlValue := csvValue(values, fields, "videourl", "songurl", "trackurl", "url")
-		if video == "" {
-			video = youtubeVideoID(urlValue)
-		}
-		entryTitle := csvValue(values, fields, "videotitle", "tracktitle", "songtitle")
-		if video == "" && entryTitle == "" {
-			if value := csvValue(values, fields, "playlistid"); value != "" {
-				native = value
-				title = csvValue(values, fields, "playlisttitle", "playlistname", "title", "name")
-				description = csvValue(values, fields, "description")
-				active = ensure(native, title, description)
+		get := func(names ...string) string { return columns.Get(values, names...) }
+		link := get("videourl", "songurl", "trackurl", "url")
+		video := cmp.Or(get("videoid", "trackid", "songid"), videoID(link))
+		title := get("videotitle", "tracktitle", "songtitle")
+		playlist := get("playlistid")
+		if video == "" && title == "" {
+			if playlist != "" {
+				active = open(playlist, get("playlisttitle", "playlistname", "title", "name"), get("description"))
 			}
 			continue
 		}
-		if entryTitle == "" {
-			entryTitle = csvValue(values, fields, "title", "name")
+		if playlist != "" {
+			active = open(playlist, get("playlisttitle", "playlistname"), "")
+		} else if active == nil {
+			active = open("", "", "")
 		}
-		rowPlaylist := csvValue(values, fields, "playlistid")
-		if rowPlaylist != "" {
-			active = ensure(rowPlaylist, csvValue(values, fields, "playlisttitle", "playlistname"), description)
+		entry := collectionEntry{
+			row: row, video: video, title: cmp.Or(title, get("title", "name")), url: link,
+			creator: get("artistname", "artist", "channelname", "channeltitle"), album: get("albumtitle", "album"),
+			id: get("playlistitemid", "entryid"),
 		}
-		if active < 0 {
-			active = ensure(native, title, description)
+		added := get("timeadded", "dateadded", "playlistvideocreationtimestamp", "addedat", "timestamp")
+		if entry.added, err = exportDate(added); err != nil {
+			entry.added = library.Date{Precision: "unknown"}
+			x.out.Issue(ingest.Issuef(ingest.Damaged, "%s: CSV row %d kept with unknown addition date %q", input.Name, row, added))
 		}
-		item := youtubeCollectionItem(input, sum, opts, row, video, entryTitle, urlValue, csvValue(values, fields, "artistname", "artist", "channelname", "channeltitle"), csvValue(values, fields, "albumtitle", "album"), music)
-		items = append(items, item)
-		addedValue := csvValue(values, fields, "timeadded", "dateadded", "playlistvideocreationtimestamp", "addedat", "timestamp")
-		added, err := exportDate(addedValue)
-		if err != nil {
-			added = library.Date{Precision: "unknown"}
-			out.Issue(ingest.Issuef(ingest.Damaged, "%s: CSV row %d kept with unknown addition date %q", input.Name, row, addedValue))
-		}
-		snapshot := collections[active].Snapshot
-		entryID := csvValue(values, fields, "playlistitemid", "entryid")
-		if entryID == "" {
-			entryID = "file:" + sum + ":row:" + strconv.Itoa(row)
-		}
-		position := -1
-		if exportedPosition := csvValue(values, fields, "position", "playlistposition"); exportedPosition != "" {
-			position, err = strconv.Atoi(exportedPosition)
-			if err != nil || position < 0 {
-				return nil, nil, fmt.Errorf("row %d has an invalid playlist position", row)
+		if position := get("position", "playlistposition"); position != "" {
+			n, err := strconv.Atoi(position)
+			if err != nil {
+				return fmt.Errorf("row %d has an invalid playlist position", row)
 			}
+			entry.position = &n
 		}
-		snapshot.Entries = append(snapshot.Entries, library.Entry{ItemID: item.ID, Position: position, ExternalID: entryID, Added: added})
-	}
-	for i := range collections {
-		if err := allocateMissingPositions(collections[i].Snapshot.Entries); err != nil {
-			return nil, nil, err
-		}
-		if len(collections[i].Snapshot.Entries) == 0 && !entrySections[i] {
-			collections[i].Snapshot = nil
+		if err := f.addEntry(&active.Collection, entry); err != nil {
+			return err
 		}
 	}
-	return items, collections, nil
+	if len(tables) == 0 {
+		x.noCollection(input)
+	}
+	for _, t := range tables {
+		if f.music {
+			t.Kind = "library"
+		}
+		if err := fillPositions(t.Snapshot.Entries); err != nil {
+			return err
+		}
+		// A file that only describes a playlist says nothing about what is in it.
+		if len(t.Snapshot.Entries) == 0 && !t.listsEntries {
+			t.Snapshot = nil
+		}
+		x.batch.Collections = append(x.batch.Collections, t.Collection)
+	}
+	return nil
+}
+
+func (x *youtubeExport) noCollection(input Input) {
+	x.out.Issue(ingest.Issuef(ingest.Skipped, "%s: no supported collection columns", input.Name))
 }
 
 type youtubeEntryJSON struct {
@@ -503,6 +432,7 @@ type youtubeEntryJSON struct {
 	Position *int            `json:"position"`
 	Time     json.RawMessage `json:"time"`
 }
+
 type youtubeCollectionJSON struct {
 	Kind         string             `json:"kind"`
 	PlaylistID   string             `json:"playlistId"`
@@ -515,88 +445,53 @@ type youtubeCollectionJSON struct {
 	Captured     library.Date       `json:"captured"`
 }
 
-func parseYouTubeCollectionJSON(input Input, opts YouTubeOptions) ([]library.Item, []library.Collection, error) {
+func (x *youtubeExport) collectionJSON(input Input) error {
 	var payload youtubeCollectionJSON
-	trimmed := bytes.TrimSpace(input.Bytes)
-	if len(trimmed) == 0 {
-		return nil, nil, fmt.Errorf("empty collection JSON")
+	target := any(&payload)
+	if bytes.HasPrefix(bytes.TrimSpace(input.Bytes), []byte("[")) {
+		target = &payload.Items
 	}
-	if trimmed[0] == '[' {
-		if err := json.Unmarshal(trimmed, &payload.Items); err != nil {
-			return nil, nil, err
-		}
-	} else if err := json.Unmarshal(trimmed, &payload); err != nil {
-		return nil, nil, err
-	}
-	if payload.PlaylistID == "" {
-		payload.PlaylistID = payload.ID
+	if err := json.Unmarshal(input.Bytes, target); err != nil {
+		return err
 	}
 	entries := payload.Items
 	if entries == nil {
 		entries = payload.Entries
 	}
 	if entries == nil {
-		return []library.Item{}, []library.Collection{}, nil
+		x.noCollection(input)
+		return nil
 	}
-	music := youtubeMusicFile(input.Name) || payload.Kind == "library"
-	for _, entry := range entries {
-		music = music || entry.TrackID != ""
-	}
-	sum := content.Sum(input.Bytes).String()
-	collection := collectionFor(input, sum, opts, payload.PlaylistID, payload.Title, payload.Description, music)
-	if payload.Completeness != "" {
-		collection.Snapshot.Completeness = payload.Completeness
-	}
-	if payload.Captured.Precision != "" || payload.Captured.Value != "" {
+	f := x.collectionFile(input)
+	f.music = f.music || payload.Kind == "library" || slices.ContainsFunc(entries, func(e youtubeEntryJSON) bool { return e.TrackID != "" })
+	collection := f.collection(cmp.Or(payload.PlaylistID, payload.ID), payload.Title, payload.Description)
+	collection.Snapshot.Completeness = cmp.Or(payload.Completeness, "unknown")
+	if payload.Captured != (library.Date{}) {
 		collection.Snapshot.Captured = payload.Captured
 	}
-	items := []library.Item{}
-	for i, entry := range entries {
-		if len(entry.Time) > 0 {
-			return nil, nil, fmt.Errorf("entry %d contains watch-history time; import it as YouTube watch history", i+1)
+	for i, e := range entries {
+		if len(e.Time) > 0 {
+			return fmt.Errorf("entry %d contains watch-history time; import it as YouTube watch history", i+1)
 		}
-		native := entry.VideoID
-		if native == "" {
-			native = entry.TrackID
+		link := cmp.Or(e.URL, e.TitleURL)
+		video := cmp.Or(e.VideoID, e.TrackID, e.ID, videoID(link))
+		if video == "" && e.Title == "" {
+			return fmt.Errorf("collection entry %d has neither identity nor title", i+1)
 		}
-		if native == "" {
-			native = entry.ID
-		}
-		u := entry.URL
-		if u == "" {
-			u = entry.TitleURL
-		}
-		if native == "" {
-			native = youtubeVideoID(u)
-		}
-		if native == "" && entry.Title == "" {
-			return nil, nil, fmt.Errorf("collection entry %d has neither identity nor title", i+1)
-		}
-		item := youtubeCollectionItem(input, sum, opts, i+1, native, entry.Title, u, entry.Artist, entry.Album, music)
-		items = append(items, item)
-		addedValue := entry.Added
-		if addedValue == "" {
-			addedValue = entry.AddedAt
-		}
-		added, err := exportDate(addedValue)
+		added, err := exportDate(cmp.Or(e.Added, e.AddedAt))
 		if err != nil {
-			return nil, nil, fmt.Errorf("entry %d: %w", i+1, err)
+			return fmt.Errorf("entry %d: %w", i+1, err)
 		}
-		external := entry.EntryID
-		if external == "" {
-			external = "file:" + sum + ":row:" + strconv.Itoa(i+1)
+		if err := f.addEntry(&collection, collectionEntry{
+			row: i + 1, video: video, title: e.Title, url: link, creator: e.Artist, album: e.Album,
+			id: e.EntryID, position: e.Position, added: added,
+		}); err != nil {
+			return err
 		}
-		position := -1
-		if entry.Position != nil {
-			position = *entry.Position
-			if position < 0 {
-				return nil, nil, fmt.Errorf("entry %d has an invalid playlist position", i+1)
-			}
-		}
-		collection.Snapshot.Entries = append(collection.Snapshot.Entries, library.Entry{ItemID: item.ID, Position: position, ExternalID: external, Added: added})
 	}
-	if err := allocateMissingPositions(collection.Snapshot.Entries); err != nil {
-		return nil, nil, err
+	if err := fillPositions(collection.Snapshot.Entries); err != nil {
+		return err
 	}
-	return items, []library.Collection{collection}, nil
+	x.batch.Collections = append(x.batch.Collections, collection)
+	return nil
 }

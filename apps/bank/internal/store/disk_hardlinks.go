@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/aquitano/aqt/apps/bank/internal/disks/disk"
 )
@@ -56,7 +57,7 @@ func (sc *Scan) ReusableLinks(ctx context.Context, pending []Pending) (map[int64
 		return nil, nil
 	}
 	lower, upper := sc.subtree()
-	rows, err := sc.store.pool.Query(ctx, `
+	reusable, err := values[int64](ctx, sc.store.pool, `
 		select e.id from entries e
 		where e.id = any($1) and exists(select 1 from entries known
 			where known.volume_id = e.volume_id and known.physical_file_id = e.physical_file_id
@@ -65,10 +66,6 @@ func (sc *Scan) ReusableLinks(ctx context.Context, pending []Pending) (map[int64
 			  and known.path collate "C" > $2 and ($3 = '' or known.path collate "C" < $3)
 			  and known.size_bytes = e.size_bytes and known.modified_at = e.modified_at and known.changed_at = e.changed_at)`,
 		ids, lower, upper)
-	if err != nil {
-		return nil, err
-	}
-	reusable, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +97,7 @@ func (sc *Scan) ReuseContent(ctx context.Context, p Pending, observed disk.Entry
 	}
 	l := normalize(Listed{Modified: observed.Modified, Changed: observed.Changed}, true)
 	var batch pgx.Batch
+	var reused int64
 	batch.Queue(`
 		update entries e set content_id = known.content_id, hash_state = 'done', hash_trusted = true, updated_scan = $6
 		from entries known
@@ -111,19 +109,14 @@ func (sc *Scan) ReuseContent(ctx context.Context, p Pending, observed disk.Entry
 		  and known.hash_state = 'done' and known.hash_trusted and known.content_id is not null
 		  and known.path collate "C" > $8 and ($9 = '' or known.path collate "C" < $9)
 		  and known.size_bytes = e.size_bytes and known.modified_at = e.modified_at and known.changed_at = e.changed_at`,
-		p.ID, sc.Volume.ID, p.PhysicalFileID, p.Size, l.Modified, sc.ID, l.Changed, lower, upper)
+		p.ID, sc.Volume.ID, p.PhysicalFileID, p.Size, l.Modified, sc.ID, l.Changed, lower, upper).
+		Exec(func(tag pgconn.CommandTag) error {
+			reused = tag.RowsAffected()
+			return nil
+		})
 	sc.queueVersions(&batch, []int64{p.ID})
-	br := tx.SendBatch(ctx, &batch)
-	result, err := br.Exec()
-	if err != nil {
-		br.Close()
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil || reused == 0 {
 		return false, err
-	}
-	if err := br.Close(); err != nil {
-		return false, err
-	}
-	if result.RowsAffected() == 0 {
-		return false, nil
 	}
 	sc.Counts.Duplicates++
 	sc.dirty++

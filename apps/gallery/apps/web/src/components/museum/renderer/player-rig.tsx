@@ -3,11 +3,8 @@ import {
   doorwayWaypoints,
   EYE_HEIGHT,
   type PaintingLayout,
-  PLAYER_RADIUS,
   pickPaintingRay,
-  type RoomLayout3D,
   roomIndexAt,
-  WALL_THICKNESS,
   type WorldLayout,
 } from "@aqt/gallery-layout";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -15,6 +12,15 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 import { type InspectPhase, type MuseumController, useMuseumStore } from "../store";
+import {
+  clampIntoRoom,
+  INSPECT_FIT,
+  pointAlong,
+  polyline,
+  type Pose,
+  TOUR_FIT,
+  viewPose,
+} from "./camera-path";
 
 const WALK_SPEED = 3.4;
 const SPRINT_SPEED = 5.4;
@@ -33,10 +39,6 @@ const PICK_PAD = 0.16;
 const TAP_RANGE = 80;
 
 const INSPECT_SECONDS = 0.95;
-/** Inspect framing leaves the right of the viewport to the info panel. */
-const INSPECT_FIT = { fitH: 0.52, fitV: 0.78, side: 0.16 };
-/** Centered framing (no side panel), a touch fuller than the inspect view. */
-const TOUR_FIT = { fitH: 0.62, fitV: 0.74, side: 0 };
 
 /** Guided-tour tuning. Cruise speed sets the glide pace; the duration of each
  * leg is the path length at that speed, eased and clamped so a short hop never
@@ -56,22 +58,9 @@ const TOUCH_LOOK_SENS = 0.0042;
 const TAP_MOVE_PX = 10;
 const TAP_MS = 350;
 
-const UP = new THREE.Vector3(0, 1, 0);
-const WALK_INSET = WALL_THICKNESS + PLAYER_RADIUS;
-
-type ViewFit = { fitH: number; fitV: number; side: number };
-
-type Pose = { position: THREE.Vector3; quaternion: THREE.Quaternion };
-
-const newPose = (): Pose => ({
-  position: new THREE.Vector3(),
-  quaternion: new THREE.Quaternion(),
-});
-
 type InspectState = {
   phase: InspectPhase;
-  painting: PaintingLayout | null;
-  /** Index of `painting` in `world.paintings`, or -1. */
+  /** Index into `world.paintings`, or -1. */
   index: number;
   t: number;
   from: Pose;
@@ -84,9 +73,7 @@ type TourGlide = {
   t: number;
   duration: number;
   dwell: number;
-  path: THREE.Vector3[];
-  segLens: number[];
-  total: number;
+  path: THREE.CurvePath<THREE.Vector3>;
   finalQuat: THREE.Quaternion;
 };
 
@@ -119,39 +106,6 @@ export type AutopilotPose = {
 
 function easeInOut(t: number) {
   return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-}
-
-/** Point at arc length `s` along a polyline, written into `out`. */
-function samplePath(
-  path: THREE.Vector3[],
-  segLens: number[],
-  total: number,
-  s: number,
-  out: THREE.Vector3,
-): THREE.Vector3 {
-  const first = path[0];
-  const last = path[path.length - 1];
-  if (!first || !last) return out;
-  if (path.length === 1 || s <= 0) return out.copy(first);
-  if (s >= total) return out.copy(last);
-  let acc = 0;
-  for (let i = 0; i < segLens.length; i++) {
-    const len = segLens[i] ?? 0;
-    const a = path[i];
-    const b = path[i + 1];
-    if (acc + len >= s && a && b) {
-      return out.copy(a).lerp(b, len > 0 ? (s - acc) / len : 1);
-    }
-    acc += len;
-  }
-  return out.copy(last);
-}
-
-function clampIntoRoom(room: RoomLayout3D, x: number, z: number) {
-  return {
-    x: THREE.MathUtils.clamp(x, room.minX + WALK_INSET, room.maxX - WALK_INSET),
-    z: THREE.MathUtils.clamp(z, room.minZ + WALK_INSET, room.maxZ - WALK_INSET),
-  };
 }
 
 /** Room whose footprint contains the point, else the one whose footprint is
@@ -193,11 +147,10 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
   const frameTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inspect = useRef<InspectState>({
     phase: "idle",
-    painting: null,
     index: -1,
     t: 0,
-    from: newPose(),
-    to: newPose(),
+    from: { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() },
+    to: { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() },
   });
   const tour = useRef<TourState>({
     active: false,
@@ -213,12 +166,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
       target: new THREE.Vector2(),
       euler: new THREE.Euler(0, 0, 0, "YXZ"),
       forward: new THREE.Vector3(),
-      right: new THREE.Vector3(),
-      p: new THREE.Vector3(),
-      n: new THREE.Vector3(),
-      pos: new THREE.Vector3(),
       ahead: new THREE.Vector3(),
-      lookAt: new THREE.Vector3(),
       quat: new THREE.Quaternion(),
       mat: new THREE.Matrix4(),
     }),
@@ -254,16 +202,17 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
 
   const setWalking = (value: boolean) => {
     walking.current = value;
-    useMuseumStore.getState().setLocked(value);
+    useMuseumStore.setState({ locked: value });
   };
 
   const setHover = (paintingIndex: number) => {
     if (hoveredIndex.current === paintingIndex) return;
     hoveredIndex.current = paintingIndex;
     const painting = world.paintings[paintingIndex];
-    useMuseumStore
-      .getState()
-      .setHovered(painting?.artworkId ?? null, painting ? paintingIndex : null);
+    useMuseumStore.setState({
+      hoveredId: painting?.artworkId ?? null,
+      hoveredIndex: painting ? paintingIndex : null,
+    });
   };
 
   const trackRoom = () => {
@@ -272,7 +221,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     // clearly in the next one.
     if (idx === -1 || idx === roomIndex.current) return;
     roomIndex.current = idx;
-    useMuseumStore.getState().setRoomIndex(idx);
+    useMuseumStore.setState({ roomIndex: idx });
   };
 
   /** Throttled publish of the camera pose for the minimap. */
@@ -281,15 +230,16 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     if (!force && publishAcc.current <= PUBLISH_INTERVAL) return;
     publishAcc.current = 0;
     const yaw = scratch.euler.setFromQuaternion(camera.quaternion, "YXZ").y;
-    const store = useMuseumStore.getState();
-    const p = store.player;
+    const p = useMuseumStore.getState().player;
     if (
       force ||
       Math.abs(p.x - camera.position.x) > 0.05 ||
       Math.abs(p.z - camera.position.z) > 0.05 ||
       Math.abs(p.angle - yaw) > 0.03
     ) {
-      store.setPlayer(camera.position.x, camera.position.z, yaw);
+      useMuseumStore.setState({
+        player: { x: camera.position.x, z: camera.position.z, angle: yaw },
+      });
     }
   };
 
@@ -308,63 +258,18 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     }, wait);
   };
 
-  /** A camera pose framing a painting head-on, written into `out`. `side`
-   * shifts the view sideways (>0 leaves room for the inspect panel; 0 centers
-   * it for the tour); `fitH`/`fitV` are the fractions of the viewport the
-   * canvas fills. The viewpoint stays inside the painting's room. */
-  const computeViewPose = (painting: PaintingLayout, fit: ViewFit, out: Pose) => {
-    const p = scratch.p.set(...painting.position);
-    const n = scratch.n.set(...painting.normal);
-    const persp = camera as THREE.PerspectiveCamera;
-    const tanV = Math.tan(THREE.MathUtils.degToRad(persp.fov) / 2);
-    const tanH = tanV * persp.aspect;
-    const distV = painting.height / 2 / (tanV * fit.fitV);
-    const distH = painting.width / 2 / (tanH * fit.fitH);
-    let dist = Math.max(distV, distH, 1.15) + 0.12;
-
-    const room = world.rooms[painting.roomIndex];
-    if (room) {
-      if (Math.abs(n.x) > 1e-6) {
-        const toWall = n.x > 0 ? room.maxX - WALK_INSET - p.x : p.x - (room.minX + WALK_INSET);
-        dist = Math.min(dist, toWall / Math.abs(n.x));
-      }
-      if (Math.abs(n.z) > 1e-6) {
-        const toWall = n.z > 0 ? room.maxZ - WALK_INSET - p.z : p.z - (room.minZ + WALK_INSET);
-        dist = Math.min(dist, toWall / Math.abs(n.z));
-      }
-      dist = Math.max(dist, PLAYER_RADIUS);
-    }
-
-    const right = scratch.right.copy(n).negate().cross(UP).normalize();
-    const sideShift = fit.side > 0 ? Math.min(2 * dist * tanH * fit.side, painting.width) : 0;
-
-    out.position.copy(p).addScaledVector(n, dist).addScaledVector(right, sideShift);
-    if (room) {
-      const inside = clampIntoRoom(room, out.position.x, out.position.z);
-      out.position.x = inside.x;
-      out.position.z = inside.z;
-    }
-    const lookAt = scratch.lookAt.copy(p).addScaledVector(right, sideShift);
-    out.quaternion.setFromRotationMatrix(scratch.mat.lookAt(out.position, lookAt, UP));
-    return out;
-  };
-
   const setInspectPhase = (phase: InspectPhase) => {
     const ins = inspect.current;
     ins.phase = phase;
-    const idle = phase === "idle";
-    useMuseumStore
-      .getState()
-      .setInspect(
-        idle ? null : (ins.painting?.artworkId ?? null),
-        idle || ins.index < 0 ? null : ins.index,
-        phase,
-      );
+    if (phase === "idle") ins.index = -1;
+    useMuseumStore.setState({
+      inspectId: world.paintings[ins.index]?.artworkId ?? null,
+      inspectIndex: ins.index < 0 ? null : ins.index,
+      inspectPhase: phase,
+    });
   };
 
   const finishReturn = () => {
-    inspect.current.painting = null;
-    inspect.current.index = -1;
     setInspectPhase("idle");
     syncLookFromCamera();
     invalidate();
@@ -382,15 +287,17 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     const t = tour.current;
     const order = world.tourOrder;
     const paintingIndex = order[Math.min(t.index, order.length - 1)];
-    useMuseumStore.getState().setTour({
-      active: t.active,
-      paused: t.paused,
-      index: t.index,
-      total: order.length,
-      artworkId:
-        t.active && paintingIndex !== undefined
-          ? (world.paintings[paintingIndex]?.artworkId ?? null)
-          : null,
+    useMuseumStore.setState({
+      tour: {
+        active: t.active,
+        paused: t.paused,
+        index: t.index,
+        total: order.length,
+        artworkId:
+          t.active && paintingIndex !== undefined
+            ? (world.paintings[paintingIndex]?.artworkId ?? null)
+            : null,
+      },
     });
   };
 
@@ -414,36 +321,25 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     invalidate();
   };
 
-  /** Build the glide to tour painting `index`: a polyline from where the
-   * camera is now, through any doorways between rooms, to the centered view
-   * pose — plus the eased duration for that path length. */
+  /** The glide to a tour stop: from where the camera is now, through any
+   * doorways between rooms, to the centered view of the painting. */
   const buildGlide = (index: number, painting: PaintingLayout): TourGlide => {
-    const finalPose = computeViewPose(painting, TOUR_FIT, newPose());
-    const path: THREE.Vector3[] = [camera.position.clone()];
-    for (const wp of doorwayWaypoints(world, roomIndex.current, painting.roomIndex)) {
-      path.push(new THREE.Vector3(wp.x, wp.y, wp.z));
-    }
-    path.push(finalPose.position);
-
-    const segLens: number[] = [];
-    let total = 0;
-    for (let i = 0; i < path.length - 1; i++) {
-      const a = path[i];
-      const b = path[i + 1];
-      const d = a && b ? a.distanceTo(b) : 0;
-      segLens.push(d);
-      total += d;
-    }
+    const end = viewPose(camera, world, painting, TOUR_FIT);
+    const doorways = doorwayWaypoints(world, roomIndex.current, painting.roomIndex);
+    const path = polyline([
+      camera.position.clone(),
+      ...doorways.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+      end.position,
+    ]);
+    const duration = path.getLength() / TOUR_CRUISE;
     return {
       index,
       phase: "glide",
       t: 0,
-      duration: THREE.MathUtils.clamp(total / TOUR_CRUISE, TOUR_MIN_GLIDE, TOUR_MAX_GLIDE),
+      duration: THREE.MathUtils.clamp(duration, TOUR_MIN_GLIDE, TOUR_MAX_GLIDE),
       dwell: 0,
       path,
-      segLens,
-      total,
-      finalQuat: finalPose.quaternion,
+      finalQuat: end.quaternion,
     };
   };
 
@@ -469,19 +365,18 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
 
     if (!t.paused && g.phase === "glide") {
       g.t = Math.min(g.t + delta, g.duration);
-      const u = easeInOut(g.duration > 0 ? g.t / g.duration : 1);
-      const s = u * g.total;
-      samplePath(g.path, g.segLens, g.total, s, scratch.pos);
-      camera.position.copy(scratch.pos);
+      const total = g.path.getLength();
+      const s = easeInOut(g.t / g.duration) * total;
+      const pos = pointAlong(g.path, s, camera.position);
 
       // Face the way we're travelling, then turn to the painting over the
       // last stretch so we arrive looking straight at it.
-      const remaining = g.total - s;
-      samplePath(g.path, g.segLens, g.total, Math.min(s + TOUR_LOOKAHEAD, g.total), scratch.ahead);
+      const remaining = total - s;
+      const ahead = pointAlong(g.path, s + TOUR_LOOKAHEAD, scratch.ahead);
       let targetQuat = g.finalQuat;
-      if (remaining > 1e-3 && scratch.ahead.distanceToSquared(scratch.pos) > 1e-6) {
+      if (remaining > 1e-3 && ahead.distanceToSquared(pos) > 1e-6) {
         const travelQuat = scratch.quat.setFromRotationMatrix(
-          scratch.mat.lookAt(scratch.pos, scratch.ahead, UP),
+          scratch.mat.lookAt(pos, ahead, camera.up),
         );
         if (remaining <= TOUR_APPROACH) {
           travelQuat.slerp(g.finalQuat, easeInOut(1 - remaining / TOUR_APPROACH));
@@ -496,8 +391,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
       }
     } else if (!t.paused) {
       // Dwell: hold at the painting, finish settling onto it, advance.
-      const end = g.path[g.path.length - 1];
-      if (end) camera.position.copy(end);
+      pointAlong(g.path, Infinity, camera.position);
       camera.quaternion.slerp(g.finalQuat, 1 - Math.exp(-TOUR_TURN_DAMP * delta));
       g.dwell += delta;
       if (g.dwell >= TOUR_DWELL) {
@@ -575,15 +469,14 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     if (ins.phase !== "idle") return;
     const painting = world.paintings[paintingIndex];
     if (!painting) return;
-    useMuseumStore.getState().markEntered();
+    useMuseumStore.setState({ entered: true });
     if (document.pointerLockElement) document.exitPointerLock();
     setHover(-1);
-    ins.painting = painting;
     ins.index = paintingIndex;
     ins.t = 0;
     ins.from.position.copy(camera.position);
     ins.from.quaternion.copy(camera.quaternion);
-    computeViewPose(painting, INSPECT_FIT, ins.to);
+    ins.to = viewPose(camera, world, painting, INSPECT_FIT);
     setInspectPhase("approaching");
     invalidate();
   };
@@ -591,12 +484,12 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
   /** The store's public API carries only an artwork id, so a work hung in more
    * than one room resolves to its first placement. The in-scene picks below
    * know which canvas was actually aimed at and pass the index straight in. */
-  const requestInspectById = (artworkId: string) => {
+  const openInspect = (artworkId: string) => {
     const index = world.paintings.findIndex((p) => p.artworkId === artworkId);
     if (index >= 0) requestInspect(index);
   };
 
-  const requestCloseInspect = (resumeWalk: boolean) => {
+  const closeInspect = (resumeWalk: boolean) => {
     const ins = inspect.current;
     if (ins.phase !== "open" && ins.phase !== "approaching") return;
     setInspectPhase("returning");
@@ -611,8 +504,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
 
   const startTour = () => {
     if (world.tourOrder.length === 0 || tour.current.active) return;
-    const store = useMuseumStore.getState();
-    store.markEntered();
+    useMuseumStore.setState({ entered: true });
     // The pointer has to release so the on-screen tour controls become
     // clickable (and the mouse stops steering the camera mid-glide).
     if (document.pointerLockElement) document.exitPointerLock();
@@ -632,7 +524,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     camera.position.set(inside.x, EYE_HEIGHT, inside.z);
     scratch.velocity.set(0, 0);
     roomIndex.current = idx;
-    useMuseumStore.getState().setRoomIndex(idx);
+    useMuseumStore.setState({ roomIndex: idx });
     publishPose(0, true);
     invalidate();
   };
@@ -640,28 +532,21 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
   // Spawn pose + world mirror. Also the reset point when the world changes
   // under a mounted rig (the dev harness re-generates content in place).
   useEffect(() => {
-    const store = useMuseumStore.getState();
     camera.position.set(world.spawn[0], EYE_HEIGHT, world.spawn[2]);
     look.current = { yaw: world.spawnYaw, pitch: 0 };
     applyLook();
     scratch.velocity.set(0, 0);
     roomIndex.current = Math.max(roomIndexAt(world, world.spawn[0], world.spawn[2]), 0);
     hoveredIndex.current = -1;
-    inspect.current.phase = "idle";
-    inspect.current.painting = null;
-    inspect.current.index = -1;
     tour.current = { active: false, paused: false, index: 0, glide: null };
-    store.setWorld(world);
-    store.setRoomIndex(roomIndex.current);
-    store.setHovered(null, null);
-    store.setInspect(null, null, "idle");
-    store.setTour({
-      active: false,
-      paused: false,
-      index: 0,
-      total: world.tourOrder.length,
-      artworkId: null,
+    useMuseumStore.setState({
+      world,
+      roomIndex: roomIndex.current,
+      hoveredId: null,
+      hoveredIndex: null,
     });
+    setInspectPhase("idle");
+    mirrorTour();
     publishPose(0, true);
     invalidate();
   }, [world, camera, invalidate]);
@@ -675,7 +560,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     };
     applyLook();
     trackRoom();
-    useMuseumStore.getState().markEntered();
+    useMuseumStore.setState({ entered: true });
     setWalking(true);
     publishPose(0, true);
     invalidate();
@@ -683,13 +568,13 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
 
   useEffect(() => {
     const controller: MuseumController = {
-      engage: (touch) => {
+      beginWalk: () => {
         if (autopilot) return;
-        useMuseumStore.getState().markEntered();
-        if (touch) setWalking(true);
+        useMuseumStore.setState({ entered: true });
+        if (useMuseumStore.getState().isTouch) setWalking(true);
         else requestLock();
       },
-      release: () => {
+      pause: () => {
         if (autopilot) return;
         if (document.pointerLockElement) document.exitPointerLock();
         setWalking(false);
@@ -713,17 +598,17 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
         mirrorTour();
         invalidate();
       },
-      requestInspect: requestInspectById,
-      requestCloseInspect,
+      openInspect,
+      closeInspect,
       teleport,
-      setMoveInput: (x, y) => {
+      setMove: (x, y) => {
         move.current.x = x;
         move.current.y = y;
         invalidate();
       },
     };
-    useMuseumStore.getState().setController(controller);
-    return () => useMuseumStore.getState().setController(null);
+    useMuseumStore.setState({ controller });
+    return () => useMuseumStore.setState({ controller: null });
   }, [autopilot, world, camera, gl, invalidate]);
 
   // The Canvas runs frameloop="demand", so the GPU idles unless a frame is
@@ -746,7 +631,7 @@ export function PlayerRig({ world, autopilot }: { world: WorldLayout; autopilot?
     const onLockChange = () => {
       if (autopilot) return;
       const locked = document.pointerLockElement === el;
-      if (locked) useMuseumStore.getState().markEntered();
+      if (locked) useMuseumStore.setState({ entered: true });
       else keys.current = {};
       setWalking(locked);
     };

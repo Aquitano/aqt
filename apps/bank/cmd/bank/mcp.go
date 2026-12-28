@@ -22,12 +22,7 @@ import (
 
 type mcpCmd struct{}
 
-func (mcpCmd) Run(ctx context.Context) error {
-	api, closeAPI, err := connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeAPI()
+func (mcpCmd) Run(ctx context.Context, api *client.Client) error {
 	s, err := newMCPServer(server.Document(sources.All), api)
 	if err != nil {
 		return err
@@ -214,8 +209,7 @@ func parameter(raw json.RawMessage) (string, error) {
 	return string(raw), nil
 }
 
-// failureText is a failure as the API answers it: tagged JSON, with
-// recovery where the caller can act.
+// failureText is a failure as the API answers it: tagged JSON.
 func failureText(err error) string {
 	if answered, ok := errors.AsType[*client.Error](err); ok && answered.Body != nil {
 		return string(answered.Body)

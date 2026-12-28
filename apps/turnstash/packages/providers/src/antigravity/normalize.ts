@@ -2,18 +2,16 @@ import { fileURLToPath } from "node:url";
 
 import {
   isoTimestampOf as isoOf,
-  emptyUsage,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
-  type NormalizedRequest,
   type NormalizedToolExecution,
   type Normalizer,
   OmittedBlob,
-  textOfParts,
 } from "@aqt/turnstash-core";
 import { Option, Schema, SchemaGetter } from "effect";
 
+import { defined, messageOf, usageOf } from "../build.ts";
 import {
   field,
   packedVarints,
@@ -158,14 +156,8 @@ const stepMessages = (
     role: NormalizedMessage["role"],
     parts: ReadonlyArray<MessagePart>,
     suffix = "",
-  ): NormalizedMessage => ({
-    messageKey: `${key}${suffix}`,
-    seq: step.step_index,
-    role,
-    createdAt,
-    parts: [...parts],
-    text: textOfParts(parts),
-  });
+  ): NormalizedMessage =>
+    messageOf({ messageKey: `${key}${suffix}`, seq: step.step_index, role, createdAt, parts });
   switch (step.type) {
     case "USER_INPUT":
       return {
@@ -272,25 +264,24 @@ export const antigravityNormalizer: Normalizer = {
     }
     const messages = drafts.map((message, seq): NormalizedMessage => ({ ...message, seq }));
 
-    const requests: Array<NormalizedRequest> = [...usage.values()].map((entry) => {
+    const requests = [...usage.values()].map((entry) => {
       const answerStep =
         [...entry.steps].reverse().find((index) => steps.get(index)?.type === "PLANNER_RESPONSE") ??
         [...entry.steps].reverse().find((index) => steps.has(index));
       const stepTime =
         answerStep === undefined ? undefined : isoOf(steps.get(answerStep)?.created_at);
-      return {
+      return defined({
         requestKey: entry.requestKey,
-        ...(answerStep === undefined ? {} : { messageKey: `s${answerStep}` }),
+        messageKey: answerStep === undefined ? undefined : `s${answerStep}`,
         modelRaw: entry.modelRaw,
         requestedAt: entry.createdAt ?? stepTime ?? firstTime,
-        usage: {
-          ...emptyUsage,
+        usage: usageOf({
           inputTokens: entry.inputTokens,
           outputTokens: entry.outputTokens,
           reasoningTokens: entry.reasoningTokens,
-        },
+        }),
         usageBasis: "reported",
-      };
+      });
     });
     const times = [
       ...messages.map((message) => message.createdAt),
@@ -299,15 +290,15 @@ export const antigravityNormalizer: Normalizer = {
     const firstUser = transcript.find((step) => step.type === "USER_INPUT");
     const title =
       firstUser?.content === undefined ? undefined : userText(firstUser.content).slice(0, 80);
-    return {
+    return defined({
       conversationKey,
-      ...(title === undefined || title === "" ? {} : { title }),
-      ...(projectPath === undefined ? {} : { projectPath }),
+      title: title || undefined,
+      projectPath,
       startedAt: times[0] ?? firstTime,
       endedAt: times.at(-1) ?? firstTime,
       messages,
       toolExecutions,
       requests,
-    } satisfies NormalizedConversation;
+    }) satisfies NormalizedConversation;
   },
 };

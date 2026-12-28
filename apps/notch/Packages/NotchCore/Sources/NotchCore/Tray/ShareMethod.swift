@@ -8,7 +8,6 @@ package enum ShareMethod: String, CaseIterable, Identifiable, Codable {
         rawValue
     }
 
-    /// Name shown in Settings.
     package var title: String {
         switch self {
         case .airdrop: "AirDrop"
@@ -16,7 +15,6 @@ package enum ShareMethod: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Label on the drop zone.
     package var actionTitle: String {
         switch self {
         case .airdrop: "AirDrop"
@@ -37,6 +35,3 @@ package enum ShareMethod: String, CaseIterable, Identifiable, Codable {
         "blip"
     }
 }
-
-// Where the expanded panel's section switcher renders. Only `.inside` spends a
-// row of the body on itself; the other two draw outside it, so the blob gives

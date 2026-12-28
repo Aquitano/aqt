@@ -1,9 +1,5 @@
-import NotchCore
 import SwiftUI
 
-/// At-a-glance Focus badge for the expanded home surface. Owns its own glass
-/// chrome and tints up when a Focus is active. Lives inside the expanded panel,
-/// so it never renders while the notch is idle.
 struct FocusWidgetView: View {
     @Environment(FocusManager.self) private var focus
 
@@ -18,7 +14,7 @@ struct FocusWidgetView: View {
         .notchCard()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(focus.authorized
-            ? "Focus \(focus.name ?? "") \(focus.isOn ? "on" : "off")"
+            ? "Focus \(focus.isOn ? "on" : "off")"
             : "Focus access needed")
     }
 
@@ -32,7 +28,7 @@ struct FocusWidgetView: View {
 
             Spacer(minLength: 4)
 
-            Text(focus.name ?? "Focus")
+            Text("Focus")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -44,8 +40,7 @@ struct FocusWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// Focus access was never granted (or was denied); without this the tile would
-    /// confidently show "Off" for an unknown state, unfixable from the UI.
+    /// Without the grant the tile would show "Off" for an unknown state.
     private var accessPrompt: some View {
         VStack(alignment: .leading, spacing: 4) {
             PixelIcon(

@@ -94,13 +94,13 @@ are the same. `create_exhibition` makes the first room for you and returns its
 | `delete_room`          | Delete a room (its artworks are kept).                                               |
 | `reorder_rooms`        | Reorder an exhibition's rooms.                                                       |
 | `add_artworks_to_room` | Append artworks to a room (auto-publishes them).                                     |
-| `set_room_artworks`    | Replace/reorder a room's artworks.                                                   |
+| `set_room_artworks`    | Replace/reorder a room's artworks; works that stay keep their placement.             |
 | `set_room_placements`  | Curate the 3D hang: per-artwork wall, along-wall offset, scale, note.                |
 
-Tools that act on a single entity take the entity's own id: `id` for an
+Tools that act on a single entity take its id: `artworkId` for an
 artwork (`get_artwork`, `update_artwork`, `delete_artwork`, `restore_artwork`,
-`purge_artwork`) or an exhibition (`update_exhibition`, `publish_exhibition`,
-`delete_exhibition`, `lint_exhibition`), and `roomId` for a room.
+`purge_artwork`), `exhibitionId` for an exhibition (`update_exhibition`, `publish_exhibition`,
+`delete_exhibition`, `lint_exhibition`) and `roomId` for a room.
 
 Also exposed:
 

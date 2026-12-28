@@ -3,7 +3,6 @@
 package disk
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"lukechampine.com/blake3"
+
+	"github.com/aquitano/aqt/apps/bank/internal/content"
 )
 
 func TestForwardSlashPaths(t *testing.T) {
@@ -30,16 +30,27 @@ func TestForwardSlashPaths(t *testing.T) {
 		t.Fatalf("List = %+v", entries)
 	}
 	path = filepath.ToSlash(path)
-	digest, n, err := Hash(context.Background(), path)
-	if err != nil || n != int64(len(body)) || digest != blake3.Sum256(body) {
-		t.Fatalf("Hash = %x, %d, %v", digest, n, err)
-	}
+	hashOpened(t, path, body)
 	entry, err := Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if entry.Name != "backup.bin" || entry.Size != int64(len(body)) {
 		t.Fatalf("Stat = %+v", entry)
+	}
+}
+
+// hashOpened reads path to its end through Open and checks its bytes.
+func hashOpened(t *testing.T, path string, want []byte) {
+	t.Helper()
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	digest, _, err := content.Hash(t.Context(), f)
+	if err != nil || digest != content.Sum(want) {
+		t.Fatalf("hash of %s = %x, %v", path, digest, err)
 	}
 }
 
@@ -57,7 +68,7 @@ func TestLongPath(t *testing.T) {
 	}
 }
 
-func TestHashKeepsLastAccess(t *testing.T) {
+func TestOpenKeepsLastAccess(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("backup bytes")
 	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -71,10 +82,7 @@ func TestHashKeepsLastAccess(t *testing.T) {
 		}
 	}
 
-	digest, n, err := Hash(context.Background(), filepath.Join(dir, "hashed.bin"))
-	if err != nil || n != int64(len(body)) || digest != blake3.Sum256(body) {
-		t.Fatalf("Hash = %x, %d, %v", digest, n, err)
-	}
+	hashOpened(t, filepath.Join(dir, "hashed.bin"), body)
 	if _, err := os.ReadFile(filepath.Join(dir, "read.bin")); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +102,7 @@ func TestHashKeepsLastAccess(t *testing.T) {
 		t.Skip("this volume does not update last-access times, so there is nothing to preserve")
 	}
 	if !accessed["hashed.bin"].Equal(old) {
-		t.Errorf("hashing moved last access from %s to %s", old, accessed["hashed.bin"])
+		t.Errorf("reading moved last access from %s to %s", old, accessed["hashed.bin"])
 	}
 }
 

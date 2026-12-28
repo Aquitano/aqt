@@ -20,18 +20,17 @@ import {
 import { Field, FieldLabel } from "@aqt/ui/components/field";
 import { Input } from "@aqt/ui/components/input";
 import { Spinner } from "@aqt/ui/components/spinner";
-import { TableBody, TableHeader, TableRow } from "@aqt/ui/components/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { Effect } from "effect";
-import { PencilIcon, Trash2Icon } from "lucide-react";
+import { PencilIcon } from "lucide-react";
 import { useId, useState } from "react";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 
 import { api } from "../api";
 import { Async, RequestFailure } from "../components/Async";
-import { ConfirmAction } from "../components/ConfirmAction";
-import { DataTable, PrimaryTd, Td, Th } from "../components/DataTable";
+import { DeleteButton } from "../components/ConfirmAction";
+import { DataTable } from "../components/DataTable";
 import { LabeledSelect } from "../components/LabeledSelect";
 import { Section } from "../components/Section";
 import { money, usd } from "../format";
@@ -73,13 +72,22 @@ const parseDraft = (draft: PlanDraft) => {
 const LabeledInput = ({
   label,
   className,
+  onChange,
   ...props
-}: Omit<ComponentProps<typeof Input>, "id"> & { readonly label: string }) => {
+}: Omit<ComponentProps<typeof Input>, "id" | "onChange"> & {
+  readonly label: string;
+  readonly onChange: (value: string) => void;
+}) => {
   const id = useId();
   return (
     <Field className={cn(props.type === "date" ? "w-36" : "w-32", className)}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Input id={id} className="h-8" {...props} />
+      <Input
+        id={id}
+        className="h-8"
+        onChange={(event) => onChange(event.target.value)}
+        {...props}
+      />
     </Field>
   );
 };
@@ -138,14 +146,14 @@ const PlanFields = ({
       label="Plan"
       placeholder="Max 20x"
       value={draft.name}
-      onChange={(event) => onChange({ ...draft, name: event.target.value })}
+      onChange={(name) => onChange({ ...draft, name })}
     />
     <LabeledInput
       label="Monthly price"
       inputMode="decimal"
       className="w-27.5"
       value={draft.monthlyPrice}
-      onChange={(event) => onChange({ ...draft, monthlyPrice: event.target.value })}
+      onChange={(monthlyPrice) => onChange({ ...draft, monthlyPrice })}
     />
     <LabeledSelect
       label="Currency"
@@ -215,18 +223,8 @@ const NewPeriod = ({
           onChange={setProvider}
         />
         <PlanFields draft={draft} onChange={setDraft} />
-        <LabeledInput
-          label="Started on"
-          type="date"
-          value={startedOn}
-          onChange={(event) => setStartedOn(event.target.value)}
-        />
-        <LabeledInput
-          label="Ended on"
-          type="date"
-          value={endedOn}
-          onChange={(event) => setEndedOn(event.target.value)}
-        />
+        <LabeledInput label="Started on" type="date" value={startedOn} onChange={setStartedOn} />
+        <LabeledInput label="Ended on" type="date" value={endedOn} onChange={setEndedOn} />
         <Button
           size="sm"
           type="submit"
@@ -349,7 +347,7 @@ const ChangePlanForm = ({
         type="date"
         min={firstDay}
         value={effectiveOn}
-        onChange={(event) => setEffectiveOn(event.target.value)}
+        onChange={setEffectiveOn}
       />
       {next !== null && effectiveOn >= firstDay && (
         <p className="text-xs text-muted-foreground">
@@ -391,7 +389,7 @@ const EndPlanForm = ({
         type="date"
         min={plan.startedOn}
         value={endedOn}
-        onChange={(event) => setEndedOn(event.target.value)}
+        onChange={setEndedOn}
       />
     </DialogForm>
   );
@@ -429,18 +427,8 @@ const EditPeriodForm = ({
         <PlanFields draft={draft} onChange={setDraft} />
       </div>
       <div className="flex flex-wrap items-end gap-2">
-        <LabeledInput
-          label="Started on"
-          type="date"
-          value={startedOn}
-          onChange={(event) => setStartedOn(event.target.value)}
-        />
-        <LabeledInput
-          label="Ended on"
-          type="date"
-          value={endedOn}
-          onChange={(event) => setEndedOn(event.target.value)}
-        />
+        <LabeledInput label="Started on" type="date" value={startedOn} onChange={setStartedOn} />
+        <LabeledInput label="Ended on" type="date" value={endedOn} onChange={setEndedOn} />
       </div>
       <p className="text-xs text-muted-foreground">
         Leave Ended on empty while you still pay for the plan.
@@ -481,6 +469,60 @@ const timeline = (periods: ReadonlyArray<SubscriptionPlan>): ReadonlyArray<Timel
 const dayCount = (from: string, to: string) =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
 
+const PeriodActions = ({
+  plan,
+  deleting,
+  onDelete,
+  onSaved,
+}: {
+  readonly plan: SubscriptionPlan;
+  readonly deleting: boolean;
+  readonly onDelete: () => void;
+  readonly onSaved: () => void;
+}) => {
+  const label = `${plan.name} from ${plan.startedOn}`;
+  return (
+    <div className="flex items-center justify-end gap-1.5">
+      {plan.endedOn === null && (
+        <>
+          <PlanDialog
+            title={`Change ${providerLabels[plan.provider]} plan`}
+            trigger={<Button size="xs" />}
+            label="Change plan"
+            onSaved={onSaved}
+          >
+            {(done) => <ChangePlanForm plan={plan} onSaved={done} />}
+          </PlanDialog>
+          <PlanDialog
+            title={`End ${plan.name}`}
+            trigger={<Button size="xs" variant="outline" />}
+            label="End"
+            onSaved={onSaved}
+          >
+            {(done) => <EndPlanForm plan={plan} onSaved={done} />}
+          </PlanDialog>
+        </>
+      )}
+      <PlanDialog
+        title={`Edit ${label}`}
+        trigger={<Button size="icon-xs" variant="outline" aria-label={`Edit ${label}`} />}
+        label={<PencilIcon />}
+        onSaved={onSaved}
+      >
+        {(done) => <EditPeriodForm plan={plan} onSaved={done} />}
+      </PlanDialog>
+      <DeleteButton
+        label={`Delete ${label}`}
+        deleting={deleting}
+        title={`Delete ${label}?`}
+        description="This removes the saved plan period and changes subscription cost totals. It does not cancel your provider subscription."
+        actionLabel="Delete plan period"
+        onConfirm={onDelete}
+      />
+    </div>
+  );
+};
+
 const ProviderTimeline = ({
   provider,
   periods,
@@ -504,37 +546,20 @@ const ProviderTimeline = ({
       }
     >
       {/* Fixed columns so every provider's timeline lines up with the next one. */}
-      <DataTable className="table-fixed">
-        <TableHeader>
-          <TableRow>
-            <Th>Plan</Th>
-            <Th className="w-[15%]">From</Th>
-            <Th className="w-[15%]">To</Th>
-            <Th numeric className="w-[12%]">
-              Monthly
-            </Th>
-            <Th numeric className="w-52.5">
-              Actions
-            </Th>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {timeline(periods).map((row) => {
-            if (row.kind === "gap")
-              return (
-                <TableRow key={`gap:${row.from}`} className="text-xs text-muted-foreground">
-                  <Td>No plan for {dayCount(row.from, row.to)} days</Td>
-                  <Td>{row.from}</Td>
-                  <Td>{row.to}</Td>
-                  <Td />
-                  <Td />
-                </TableRow>
-              );
-            const label = `${row.plan.name} from ${row.plan.startedOn}`;
-            const deleting = remove.isPending && remove.variables === row.plan.id;
-            return (
-              <TableRow key={row.plan.id}>
-                <PrimaryTd>
+      <DataTable
+        className="table-fixed"
+        rows={timeline(periods)}
+        rowKey={(row) => (row.kind === "gap" ? `gap:${row.from}` : row.plan.id)}
+        rowClassName={(row) => (row.kind === "gap" ? "text-xs text-muted-foreground" : undefined)}
+        columns={[
+          {
+            header: "Plan",
+            primary: true,
+            render: (row) =>
+              row.kind === "gap" ? (
+                `No plan for ${dayCount(row.from, row.to)} days`
+              ) : (
+                <>
                   {row.plan.name}
                   {row.overlaps && (
                     <>
@@ -542,65 +567,42 @@ const ProviderTimeline = ({
                       <Badge variant="destructive">overlaps an earlier period</Badge>
                     </>
                   )}
-                </PrimaryTd>
-                <Td>{row.plan.startedOn}</Td>
-                <Td>{row.plan.endedOn ?? "now"}</Td>
-                <Td numeric>{money(row.plan.monthlyPrice, row.plan.currency)}</Td>
-                <Td numeric>
-                  <div className="flex items-center justify-end gap-1.5">
-                    {row.plan.endedOn === null && (
-                      <>
-                        <PlanDialog
-                          title={`Change ${providerLabels[provider]} plan`}
-                          trigger={<Button size="xs" />}
-                          label="Change plan"
-                          onSaved={onSaved}
-                        >
-                          {(done) => <ChangePlanForm plan={row.plan} onSaved={done} />}
-                        </PlanDialog>
-                        <PlanDialog
-                          title={`End ${row.plan.name}`}
-                          trigger={<Button size="xs" variant="outline" />}
-                          label="End"
-                          onSaved={onSaved}
-                        >
-                          {(done) => <EndPlanForm plan={row.plan} onSaved={done} />}
-                        </PlanDialog>
-                      </>
-                    )}
-                    <PlanDialog
-                      title={`Edit ${label}`}
-                      trigger={
-                        <Button size="icon-xs" variant="outline" aria-label={`Edit ${label}`} />
-                      }
-                      label={<PencilIcon />}
-                      onSaved={onSaved}
-                    >
-                      {(done) => <EditPeriodForm plan={row.plan} onSaved={done} />}
-                    </PlanDialog>
-                    <ConfirmAction
-                      trigger={
-                        <Button
-                          size="icon-xs"
-                          variant="destructive"
-                          aria-label={`Delete ${label}`}
-                        />
-                      }
-                      disabled={deleting}
-                      title={`Delete ${label}?`}
-                      description="This removes the saved plan period and changes subscription cost totals. It does not cancel your provider subscription."
-                      actionLabel="Delete plan period"
-                      onConfirm={() => remove.mutate(row.plan.id)}
-                    >
-                      {deleting ? <Spinner /> : <Trash2Icon />}
-                    </ConfirmAction>
-                  </div>
-                </Td>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </DataTable>
+                </>
+              ),
+          },
+          {
+            header: "From",
+            headerClassName: "w-[15%]",
+            render: (row) => (row.kind === "gap" ? row.from : row.plan.startedOn),
+          },
+          {
+            header: "To",
+            headerClassName: "w-[15%]",
+            render: (row) => (row.kind === "gap" ? row.to : (row.plan.endedOn ?? "now")),
+          },
+          {
+            header: "Monthly",
+            numeric: true,
+            headerClassName: "w-[12%]",
+            render: (row) =>
+              row.kind === "period" && money(row.plan.monthlyPrice, row.plan.currency),
+          },
+          {
+            header: "Actions",
+            numeric: true,
+            headerClassName: "w-52.5",
+            render: (row) =>
+              row.kind === "period" && (
+                <PeriodActions
+                  plan={row.plan}
+                  deleting={remove.isPending && remove.variables === row.plan.id}
+                  onDelete={() => remove.mutate(row.plan.id)}
+                  onSaved={onSaved}
+                />
+              ),
+          },
+        ]}
+      />
       {remove.isError && <RequestFailure error={remove.error} />}
     </Section>
   );

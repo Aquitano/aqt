@@ -2,16 +2,13 @@ package store
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/aquitano/aqt/apps/bank/internal/fail"
 	"github.com/aquitano/aqt/apps/bank/internal/library"
 	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/search"
-	"github.com/jackc/pgx/v5"
 )
 
 const librarySnapshotBase = `(to_jsonb(s)-'collection_id'-'captured_at'-'captured_precision') || jsonb_build_object('captured',bank_library_date(s.captured_at,s.captured_precision))`
@@ -40,28 +37,34 @@ func libraryProjection(table string) string {
 	}
 }
 
-// ParseBoundary reads a date filter: a day, which starts at its midnight in
-// UTC, or an RFC 3339 instant.
+// ParseBoundary reads a date filter: a day, which starts at midnight where the
+// server is, or an RFC 3339 instant. Empty is no filter.
 func ParseBoundary(v string) (time.Time, error) {
-	if at, err := time.Parse("2006-01-02", v); err == nil {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	if at, err := time.ParseInLocation(time.DateOnly, v, time.Local); err == nil {
 		return at, nil
 	}
 	at, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("date filter must be YYYY-MM-DD or RFC3339")
+		return time.Time{}, fail.Invalidf("date filter must be YYYY-MM-DD or RFC3339")
 	}
 	return at.UTC(), nil
 }
 
 func listLibrary[T any](ctx context.Context, s *Store, table string, o library.ListOptions, projections ...string) ([]T, error) {
-	out := []T{}
 	if err := o.Validate(); err != nil {
-		return out, err
+		return nil, err
 	}
 	o.Limit = page.Limit(o.Limit)
-	f, err := libraryFilters(o)
-	if err != nil {
-		return out, err
+	f := search.Filters{Source: o.Source, Account: o.Account, Kind: o.Kind}
+	var err error
+	if f.Since, err = ParseBoundary(o.Since); err != nil {
+		return nil, err
+	}
+	if f.Until, err = ParseBoundary(o.Until); err != nil {
+		return nil, err
 	}
 	var a args
 	clauses := []string{"true"}
@@ -95,7 +98,7 @@ func listLibrary[T any](ctx context.Context, s *Store, table string, o library.L
 	} else {
 		ranked, err := s.rankLibrary(ctx, table, o, f)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		column := "r.id"
 		if table == "library_files" {
@@ -108,24 +111,7 @@ func listLibrary[T any](ctx context.Context, s *Store, table string, o library.L
 	if len(projections) > 0 {
 		projection = projections[0]
 	}
-	query := "select " + projection + " from " + table + " r where " + strings.Join(clauses, " and ") + " order by " + order + window
-	rows, err := s.pool.Query(ctx, query, a...)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var v T
-		if err = rows.Scan(&raw); err != nil {
-			return out, err
-		}
-		if err = json.Unmarshal(raw, &v); err != nil {
-			return out, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return values[T](ctx, s.pool, "select "+projection+" from "+table+" r where "+strings.Join(clauses, " and ")+" order by "+order+window, a...)
 }
 
 func libraryItemFilter(table, item string) string {
@@ -138,24 +124,6 @@ func libraryItemFilter(table, item string) string {
 	return "true"
 }
 
-func libraryFilters(o library.ListOptions) (search.Filters, error) {
-	f := search.Filters{Source: o.Source, Account: o.Account, Kind: o.Kind}
-	for _, boundary := range []struct {
-		value string
-		at    *time.Time
-	}{{o.Since, &f.Since}, {o.Until, &f.Until}} {
-		if boundary.value == "" {
-			continue
-		}
-		at, err := ParseBoundary(boundary.value)
-		if err != nil {
-			return f, err
-		}
-		*boundary.at = at
-	}
-	return f, nil
-}
-
 // rankLibrary ranks a library table's records for a list with a query: the
 // page o asks for, as record ids, or as content ids for files, which match
 // by name or by the text read from them.
@@ -166,64 +134,37 @@ func (s *Store) rankLibrary(ctx context.Context, table string, o library.ListOpt
 	}
 	q.Exact = o.Exact
 	f.Kind = f.Subkind()
-	n := o.Offset + o.Limit
-	item := func(a *args) string {
-		if o.ItemID == "" {
-			return ""
+	list := libraryLists[table]
+	hits, _, err := search.Rank(q, o.Offset, o.Limit, func(q search.Query) ([]search.List, error) {
+		n := o.Offset + o.Limit
+		named, err := s.searchLibrary(ctx, list, q, f, n, o.ItemID)
+		if err != nil || table != "library_files" {
+			return []search.List{named}, err
 		}
-		return " and " + libraryItemFilter(table, a.next(o.ItemID))
-	}
-	hits, _, err := search.Rank(q, o.Offset, o.Limit, func(q search.Query) (lists []search.List, err error) {
-		add := func(list search.List, err error) error {
-			lists = append(lists, list)
-			return err
-		}
-		switch table {
-		case "library_items":
-			err = add(s.searchLibrary(ctx, ItemList, q, f, n, item))
-		case "library_activity":
-			err = add(s.searchLibrary(ctx, ActivityList, q, f, n, item))
-		case "library_collections":
-			err = add(s.searchLibrary(ctx, CollectionList, q, f, n, item))
-		case "library_pages":
-			err = add(s.searchLibrary(ctx, PageList, q, f, n, item))
-		case "library_files":
-			err = errors.Join(add(s.searchLibrary(ctx, LibraryFileList, q, f, n, item)), add(s.searchTexts(ctx, q, search.Filters{}, n, func(a *args) string {
-				where, _ := LibraryFileList.filters(f, a)
-				return " and exists (select 1 from library_files r where r.content_id = t.content_id" + where + item(a) + ")"
-			})))
-		}
-		return lists, err
+		texts, err := s.searchTexts(ctx, q, n, func(a *args) string {
+			where, _ := list.filters(f, a)
+			if o.ItemID != "" {
+				where += " and " + libraryItemFilter(table, a.next(o.ItemID))
+			}
+			return " and exists (select 1 from library_files r where r.content_id = t.content_id" + where + ")"
+		})
+		return []search.List{named, texts}, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if table == "library_files" {
-		ids := make([]int64, len(hits))
-		for i, h := range hits {
-			ids[i] = h.ContentID
-		}
-		return ids, nil
-	}
-	ids := make([]string, len(hits))
+	refs, contents := make([]string, len(hits)), make([]int64, len(hits))
 	for i, h := range hits {
-		ids[i] = h.Ref
+		refs[i], contents[i] = h.Ref, h.ContentID
 	}
-	return ids, nil
+	if table == "library_files" {
+		return contents, nil
+	}
+	return refs, nil
 }
 
 func getLibrary[T any](ctx context.Context, s *Store, table, id string) (T, error) {
-	var v T
-	var raw []byte
-	err := s.pool.QueryRow(ctx, "select "+libraryProjection(table)+" from "+table+" r where r.id=$1", id).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
-	}
-	if err != nil {
-		return v, err
-	}
-	err = json.Unmarshal(raw, &v)
-	return v, err
+	return value[T](ctx, s.pool, "select "+libraryProjection(table)+" from "+table+" r where r.id=$1", id)
 }
 
 func (s *Store) ListLibraryItems(ctx context.Context, o library.ListOptions) ([]library.Item, error) {
@@ -261,81 +202,37 @@ func (s *Store) LibraryPage(ctx context.Context, id string) (library.Page, error
 }
 
 func (s *Store) LibraryCollectionSnapshots(ctx context.Context, id string) ([]library.Snapshot, error) {
-	return collectionSnapshots[library.Snapshot](ctx, s, id, librarySnapshotJSON, library.ListOptions{}, false)
+	return libraryHistory[library.Snapshot](ctx, s, "library_collections", id, `select `+librarySnapshotJSON+` from library_snapshots s where collection_id=$1 order by id desc`)
 }
 
 func (s *Store) LibraryCollectionSnapshotSummaries(ctx context.Context, id string, o library.ListOptions) ([]library.SnapshotSummary, error) {
-	return collectionSnapshots[library.SnapshotSummary](ctx, s, id, librarySnapshotSummaryJSON, o, true)
+	if err := o.Validate(); err != nil {
+		return nil, err
+	}
+	return libraryHistory[library.SnapshotSummary](ctx, s, "library_collections", id, `select `+librarySnapshotSummaryJSON+` from library_snapshots s where collection_id=$1 order by id desc
+		limit $2 offset $3`, page.Limit(o.Limit), o.Offset)
 }
 
-func collectionSnapshots[T any](ctx context.Context, s *Store, id, projection string, o library.ListOptions, paginated bool) ([]T, error) {
-	out := []T{}
-	if err := o.Validate(); err != nil {
-		return out, err
-	}
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `select exists(select 1 from library_collections where id=$1)`, id).Scan(&exists); err != nil {
-		return out, err
-	}
-	if !exists {
-		return out, ErrNotFound
-	}
-	query := `select ` + projection + ` from library_snapshots s where collection_id=$1 order by id desc`
-	args := []any{id}
-	if paginated {
-		o.Limit = page.Limit(o.Limit)
-		query += ` limit $2 offset $3`
-		args = append(args, o.Limit, o.Offset)
-	}
-	rows, err := s.pool.Query(ctx, query, args...)
+// libraryHistory is the JSON column sql selects for the record id of
+// table, or ErrNotFound without that record.
+func libraryHistory[T any](ctx context.Context, s *Store, table, id, sql string, a ...any) ([]T, error) {
+	known, err := value[bool](ctx, s.pool, `select exists(select 1 from `+table+` where id=$1)`, id)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw []byte
-		var v T
-		if err = rows.Scan(&raw); err != nil {
-			return out, err
-		}
-		if err = json.Unmarshal(raw, &v); err != nil {
-			return out, err
-		}
-		out = append(out, v)
+	if !known {
+		return nil, ErrNotFound
 	}
-	return out, rows.Err()
+	return values[T](ctx, s.pool, sql, append([]any{id}, a...)...)
 }
 
 func (s *Store) LibraryCollectionSnapshot(ctx context.Context, collectionID string, snapshotID int64) (library.Snapshot, error) {
-	var snapshot library.Snapshot
-	var raw []byte
-	err := s.pool.QueryRow(ctx, `select `+librarySnapshotJSON+` from library_snapshots s where collection_id=$1 and id=$2`, collectionID, snapshotID).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return snapshot, ErrNotFound
-	}
-	if err != nil {
-		return snapshot, err
-	}
-	err = json.Unmarshal(raw, &snapshot)
-	return snapshot, err
+	return value[library.Snapshot](ctx, s.pool, `select `+librarySnapshotJSON+` from library_snapshots s where collection_id=$1 and id=$2`, collectionID, snapshotID)
 }
 
 func (s *Store) LibraryItemSummaries(ctx context.Context, ids []string) ([]library.ItemSummary, error) {
-	out := []library.ItemSummary{}
 	if err := (library.ItemSummaryRequest{IDs: ids}).Validate(); err != nil {
-		return out, err
+		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `select i.id,i.title,i.kind,i.source from library_items i join (select id,min(position) position from unnest($1::text[]) with ordinality requested(id,position) group by id) requested on requested.id=i.id order by requested.position`, libraryStrings(ids))
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var item library.ItemSummary
-		if err := rows.Scan(&item.ID, &item.Title, &item.Kind, &item.Source); err != nil {
-			return out, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return collect[library.ItemSummary](ctx, s.pool, `select i.id,i.title,i.kind,i.source from library_items i join (select id,min(position) position from unnest($1::text[]) with ordinality requested(id,position) group by id) requested on requested.id=i.id order by requested.position`, nonNil(ids))
 }

@@ -1,10 +1,6 @@
-import NotchCore
 import SwiftUI
 
-/// A drawn battery glyph: outline, terminal nub, a proportional fill, and a bolt
-/// when charging. SF Symbols only ships fixed quarter-step battery glyphs and has
-/// no `battery.<level>.bolt` variant, so drawing it ourselves is both correct and
-/// lets the fill track the real percentage.
+/// SF Symbols only ships quarter-step battery glyphs and has no `battery.<level>.bolt` variant.
 struct BatteryIndicator: View {
     let level: Int // 0...100
     let charging: Bool
@@ -28,9 +24,7 @@ struct BatteryIndicator: View {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(tint)
                     .padding(2)
-                    // The 2pt padding eats 4pt of width, so keep the frame >= 6 to
-                    // leave a visible sliver even at 0% (a bare "+ 4" floored at an
-                    // invisible zero-width fill).
+                    // At least 6: the 2pt padding eats 4pt, and a bare "+ 4" is invisible at 0%.
                     .frame(width: max(6, (width - 4) * fraction + 4))
 
                 if charging {

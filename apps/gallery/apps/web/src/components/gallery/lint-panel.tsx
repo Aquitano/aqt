@@ -1,13 +1,5 @@
 import { Badge } from "@aqt/ui/components/badge";
 import { Button } from "@aqt/ui/components/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@aqt/ui/components/dialog";
 import { cn } from "@aqt/ui/lib/utils";
 import {
   AlertTriangle,
@@ -22,6 +14,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { ConfirmDialog } from "./confirm-dialog";
 import type { LintReport } from "./use-exhibition-curation";
 
 type LintFinding = LintReport["findings"][number];
@@ -168,52 +161,30 @@ export function PublishButton({
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const blockingCount = report?.errorCount ?? 0;
-  const needsConfirm = !isPublished && blockingCount > 0;
-
-  const handleClick = () => {
-    if (needsConfirm) {
-      setConfirmOpen(true);
-      return;
-    }
-    void onToggle();
-  };
-
   return (
     <>
       <Button
         variant={isPublished ? "outline" : "default"}
         disabled={disabled}
-        onClick={handleClick}
+        onClick={() => {
+          if (!isPublished && blockingCount > 0) setConfirmOpen(true);
+          else void onToggle();
+        }}
       >
         {isPublished ? "Unpublish" : "Publish"}
       </Button>
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              Publish with {blockingCount} blocking {blockingCount === 1 ? "issue" : "issues"}?
-            </DialogTitle>
-            <DialogDescription>
-              Some hung artworks won't render, so visitors may see missing works or bare walls. Fix
-              the blocking findings first, or publish anyway.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirmOpen(false)} disabled={disabled}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => {
-                setConfirmOpen(false);
-                void onToggle();
-              }}
-              disabled={disabled}
-            >
-              Publish anyway
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={`Publish with ${blockingCount} blocking ${blockingCount === 1 ? "issue" : "issues"}?`}
+        description="Some hung artworks won't render, so visitors may see missing works or bare walls. Fix the blocking findings first, or publish anyway."
+        confirmLabel="Publish anyway"
+        variant="default"
+        onConfirm={() => {
+          setConfirmOpen(false);
+          void onToggle();
+        }}
+      />
     </>
   );
 }

@@ -118,6 +118,11 @@ const runPush = <A, E>(
     ),
   );
 
+const pushAs = (agentVersion: string) =>
+  Effect.flatMap(apiClientFor("http://turnstash.test", Redacted.make("machine-token")), (client) =>
+    push(client, { machineId, agentVersion }),
+  );
+
 test("a batch whose ack is lost is retried with the same id and applied once", async () => {
   const server = makeServer();
   const image = "data:image/png;base64,c2NyZWVuc2hvdA==";
@@ -155,8 +160,7 @@ test("a batch whose ack is lost is retried with the same id and applied once", a
         now,
       );
       yield* state.claimBatch({ batchId: crypto.randomUUID(), machineId, agentVersion: "old" });
-      const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-      const result = yield* push(client, { machineId, agentVersion: "test" });
+      const result = yield* pushAs("test");
       return {
         ...result,
         pending: yield* state.pendingCount(),
@@ -189,8 +193,7 @@ test("large outboxes are pushed in concurrent batches and every record lands onc
     Effect.gen(function* () {
       const state = yield* AgentState.Service;
       yield* state.commitScan("claude", streamId, { byteOffset: 4 }, keys.map(record), now);
-      const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-      const result = yield* push(client, { machineId, agentVersion: "test" });
+      const result = yield* pushAs("test");
       return { ...result, pending: yield* state.pendingCount() };
     }),
   );
@@ -219,8 +222,7 @@ test("a batch the server refuses is split until the refused record is set aside"
         ["a", "b", "bad", "c", "d"].map(record),
         now,
       );
-      const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-      const result = yield* push(client, { machineId, agentVersion: "test" });
+      const result = yield* pushAs("test");
       return {
         accepted: result.accepted,
         refused: result.refused,
@@ -250,12 +252,11 @@ test("a refused record stays parked for the version that refused it and is resen
     Effect.gen(function* () {
       const state = yield* AgentState.Service;
       yield* state.commitScan("claude", streamId, { byteOffset: 4 }, [record("a")], now);
-      const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-      const refused = yield* push(client, { machineId, agentVersion: "1" });
+      const refused = yield* pushAs("1");
       refuse = false;
-      const sameVersion = yield* push(client, { machineId, agentVersion: "1" });
+      const sameVersion = yield* pushAs("1");
       const parked = (yield* state.rejectedRecords()).length;
-      const upgraded = yield* push(client, { machineId, agentVersion: "2" });
+      const upgraded = yield* pushAs("2");
       return {
         refused: refused.refused,
         sameVersion: [sameVersion.requeued, sameVersion.accepted],
@@ -291,9 +292,8 @@ test("the tombstone cursor follows the server's newest deletion, not the agent c
     fetchImpl,
     Effect.gen(function* () {
       const state = yield* AgentState.Service;
-      const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-      yield* push(client, { machineId, agentVersion: "test" });
-      yield* push(client, { machineId, agentVersion: "test" });
+      yield* pushAs("test");
+      yield* pushAs("test");
       return yield* state.getMeta("tombstones_since");
     }),
   );
@@ -314,15 +314,14 @@ test("replayed tombstones count once while later deletions in the same milliseco
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
         yield* state.setMeta("tombstones_since", cursor);
-        const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
-        const first = yield* push(client, { machineId, agentVersion: "test" });
+        const first = yield* pushAs("test");
         tombstones.push({
           provider: "claude",
           conversationKey: ConversationKey.make("second"),
           deletedAt: cursor,
         });
-        const second = yield* push(client, { machineId, agentVersion: "test" });
-        const replay = yield* push(client, { machineId, agentVersion: "test" });
+        const second = yield* pushAs("test");
+        const replay = yield* pushAs("test");
         return {
           counts: [first.tombstones, second.tombstones, replay.tombstones],
           keys: [...(yield* state.tombstonedKeys("claude"))].sort(),

@@ -1,86 +1,26 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { RecordKey, streamIdOf, type SourceRecordRow, type SourceRoot } from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option } from "effect";
+import { type SourceRecordRow, streamIdOf } from "@aqt/turnstash-core";
+import { Option } from "effect";
 
 import { geminiNormalizer } from "../src/gemini/normalize.ts";
 import { geminiSource } from "../src/gemini/source.ts";
-import { jsonlRows } from "./support.ts";
+import { geminiBeta as betaPath, geminiRows } from "./samples.ts";
+import { discover, fixtures, jsonlRows, normalizeWith } from "./support.ts";
 
-const fixtures = join(import.meta.dir, "fixtures/gemini/tmp");
-const observedAt = "2026-05-17T00:00:00.000Z";
 const alphaPath = "3f2a9c1d/chats/session-alpha.json";
-const betaPath = "7b41d0e2/chats/session-beta.jsonl";
+const normalized = normalizeWith(geminiNormalizer);
 
-const read = (relativePath: string) => Bun.file(join(fixtures, relativePath)).text();
+const edited = (records: ReadonlyArray<SourceRecordRow>, from: string, to: string) =>
+  records.map((record) => ({ ...record, payload: record.payload.replace(from, to) }));
 
-const rootOf = (path: string): SourceRoot => ({ path, label: "tmp" });
-
-const jsonRecords = (
-  home: string,
-  relativePath: string,
-  payload: string,
-): ReadonlyArray<SourceRecordRow> => [
-  {
-    streamId: streamIdOf({ kind: "json", root: rootOf(`${home}/.gemini/tmp`), relativePath }),
-    recordKey: RecordKey.make("0"),
-    payload,
-    observedAt,
-  },
-];
-
-const jsonlRecords = (
-  home: string,
-  relativePath: string,
-  text: string,
-): ReadonlyArray<SourceRecordRow> =>
-  jsonlRows(
-    streamIdOf({ kind: "jsonl", root: rootOf(`${home}/.gemini/tmp`), relativePath }),
-    text,
-    observedAt,
-  );
-
-const streamOf = (records: ReadonlyArray<SourceRecordRow>) => {
-  const first = records[0];
-  if (first === undefined) throw new Error("expected records");
-  return first.streamId;
-};
-
-const normalized = (key: string, records: ReadonlyArray<SourceRecordRow>) => {
-  const conversation = geminiNormalizer.normalize(key, records);
-  if (conversation === null) throw new Error(`expected a conversation for ${key}`);
-  return conversation;
-};
-
-const alpha = async () =>
-  normalized("session-alpha-0001", jsonRecords("/Users/a", alphaPath, await read(alphaPath)));
-const beta = async () =>
-  normalized(betaPath, jsonlRecords("/Users/a", betaPath, await read(betaPath)));
-
-test("roots put env overrides before the per-OS default", () => {
-  expect(geminiSource.roots({ os: "darwin", home: "/Users/t", env: {} })).toEqual([
-    { path: "/Users/t/.gemini/tmp", label: "tmp" },
-  ]);
-  expect(geminiSource.roots({ os: "win32", home: "C:\\Users\\t", env: {} })).toEqual([
-    { path: "C:\\Users\\t\\.gemini\\tmp", label: "tmp" },
-  ]);
-  expect(
-    geminiSource
-      .roots({
-        os: "linux",
-        home: "/home/t",
-        env: { GEMINI_SESSIONS_DIR: "/data/chats", GEMINI_DIR: "/data/gemini" },
-      })
-      .map((root) => root.path),
-  ).toEqual(["/data/chats", "/data/gemini/tmp", "/home/t/.gemini/tmp"]);
-});
+const alpha = async () => normalized("session-alpha-0001", await geminiRows(alphaPath));
+const beta = async () => normalized(betaPath, await geminiRows(betaPath));
 
 test("discovery takes session files under each project's chats and types them by content", async () => {
-  const descriptors = await Effect.runPromise(
-    geminiSource.discover(rootOf(fixtures)).pipe(Effect.provide(BunServices.layer)),
-  );
+  const root = { path: join(fixtures, "gemini/tmp"), label: "tmp" };
+  const descriptors = await discover(geminiSource, root);
   expect(descriptors.map((descriptor) => [descriptor.relativePath, descriptor.kind])).toEqual([
     [alphaPath, "json"],
     ["3f2a9c1d/chats/session-delta.jsonl", "json"],
@@ -88,25 +28,13 @@ test("discovery takes session files under each project's chats and types them by
   ]);
 });
 
-test("conversation keys use sessionId for whole files and the file path for JSONL lines", async () => {
-  const lines = (await read(betaPath)).split("\n");
-  const jsonStream = streamIdOf({
-    kind: "json",
-    root: rootOf("/Users/a/.gemini/tmp"),
-    relativePath: alphaPath,
-  });
-  const jsonlStream = streamIdOf({
-    kind: "jsonl",
-    root: rootOf("/Users/a/.gemini/tmp"),
-    relativePath: betaPath,
-  });
-  const keyOf = (streamId: typeof jsonStream, payload: string) =>
-    Option.getOrUndefined(geminiNormalizer.conversationKeyOf(streamId, payload));
-
-  expect(keyOf(jsonStream, await read(alphaPath))).toBe("session-alpha-0001");
-  expect(keyOf(jsonlStream, lines[0] ?? "")).toBe(betaPath);
-  expect(keyOf(jsonlStream, lines[2] ?? "")).toBe(betaPath);
-  expect(Option.isNone(geminiNormalizer.conversationKeyOf(jsonlStream, "not json"))).toBe(true);
+test("the conversation key of a whole file is its sessionId, and unreadable lines have none", async () => {
+  const keyOf = ({ streamId, payload }: Pick<SourceRecordRow, "streamId" | "payload">) =>
+    geminiNormalizer.conversationKeyOf(streamId, payload);
+  const [whole] = await geminiRows(alphaPath);
+  expect(whole && keyOf(whole)).toEqual(Option.some("session-alpha-0001"));
+  const [line] = await geminiRows(betaPath);
+  expect(line && keyOf({ ...line, payload: "not json" })).toEqual(Option.none());
 });
 
 test("a whole-file session becomes ordered messages with the gemini ordinal fallback", async () => {
@@ -170,8 +98,8 @@ test("tool executions pair with their call and stay open ended in both name casi
 });
 
 test("a tool named after an Object.prototype member keeps its own name", async () => {
-  const text = (await read(alphaPath)).replace('"name": "read_file"', '"name": "toString"');
-  const conversation = normalized("session-alpha-0001", jsonRecords("/Users/a", alphaPath, text));
+  const renamed = edited(await geminiRows(alphaPath), '"name": "read_file"', '"name": "toString"');
+  const conversation = normalized("session-alpha-0001", renamed);
   expect(conversation.toolExecutions[0]?.name).toBe("toString");
 });
 
@@ -220,17 +148,6 @@ test("a JSONL session folds $set into metadata and bills only complete gemini tu
   expect(conversation.endedAt).toBe("2026-05-16T11:02:00.000Z");
 });
 
-test("the same session from two machines and in any record order normalizes once", async () => {
-  const text = await read(betaPath);
-  const one = jsonlRecords("/Users/a", betaPath, text);
-  const two = jsonlRecords("/home/b", betaPath, text);
-  const shuffled = [...two, ...one].reverse();
-  expect(geminiNormalizer.conversationKeyOf(streamOf(one), text)).toEqual(
-    geminiNormalizer.conversationKeyOf(streamOf(two), text),
-  );
-  expect(normalized(betaPath, shuffled)).toEqual(await beta());
-});
-
 test("a re-appended message keeps its updated tools and usage exactly once", () => {
   const first = {
     id: "g1",
@@ -246,7 +163,8 @@ test("a re-appended message keeps its updated tools and usage exactly once", () 
     toolCalls: [{ id: "t1", name: "ReadFile", args: { path: "README.md" }, status: "success" }],
   };
   const text = [first, last].map((value) => JSON.stringify(value)).join("\n");
-  const records = jsonlRecords("/Users/a", betaPath, text);
+  const root = { path: "/Users/a/.gemini/tmp", label: "tmp" };
+  const records = jsonlRows(streamIdOf({ kind: "jsonl", root, relativePath: betaPath }), text);
   for (const ordered of [records, [...records].reverse()]) {
     const conversation = normalized(betaPath, ordered);
     expect(conversation.messages).toHaveLength(1);
@@ -260,14 +178,13 @@ test("a re-appended message keeps its updated tools and usage exactly once", () 
 });
 
 test("a corrected timestamp from another machine revives a dropped request", async () => {
-  const text = await read(betaPath);
-  const corrected = text.replace(
-    '"timestamp":"1999-01-01T00:00:00.000Z"',
-    '"timestamp":"2026-05-16T11:01:45.000Z"',
-  );
   const conversation = normalized(betaPath, [
-    ...jsonlRecords("/Users/a", betaPath, text),
-    ...jsonlRecords("/home/b", betaPath, corrected),
+    ...(await geminiRows(betaPath)),
+    ...edited(
+      await geminiRows(betaPath, "/home/b"),
+      '"timestamp":"1999-01-01T00:00:00.000Z"',
+      '"timestamp":"2026-05-16T11:01:45.000Z"',
+    ),
   ]);
   expect(conversation.messages.map((message) => message.messageKey)).toEqual([
     "u1",

@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/aquitano/aqt/apps/bank/internal/fieldhash"
@@ -54,7 +55,7 @@ func emitClaudeExtras(fsys fs.FS, out ingest.Emitter) (int, error) {
 			out.Issue(ingest.Issuef(ingest.Rejected, "%s: %v", name, err))
 			continue
 		}
-		var msgs []message
+		var msgs []ingest.Message
 		switch kind {
 		case "projects":
 			msgs, err = parseClaudeProject(raw)
@@ -71,7 +72,7 @@ func emitClaudeExtras(fsys fs.FS, out ingest.Emitter) (int, error) {
 			out.Issue(ingest.Issuef(ingest.Rejected, "%s: %v", name, err))
 			continue
 		}
-		if err := emitConversation(out, "claude", name, name, msgs, nil); err != nil {
+		if err := emitConversation(out, "claude", name, name, msgs); err != nil {
 			return 0, err
 		}
 	}
@@ -95,7 +96,7 @@ type claudeProject struct {
 	} `json:"docs"`
 }
 
-func parseClaudeProject(raw []byte) ([]message, error) {
+func parseClaudeProject(raw []byte) ([]ingest.Message, error) {
 	var p claudeProject
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
@@ -105,11 +106,11 @@ func parseClaudeProject(raw []byte) ([]message, error) {
 		// onboarding content, not something the owner wrote or received.
 		return nil, errStarterProject
 	}
-	var out []message
+	var out []ingest.Message
 	if body := strings.TrimSpace(strings.TrimSpace(p.Description) + "\n\n" + strings.TrimSpace(p.PromptTemplate)); body != "" {
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID: p.UUID,
-			Thread:     p.UUID,
+			ThreadID:   p.UUID,
 			Subject:    p.Name,
 			Sender:     "user",
 			Body:       body,
@@ -124,9 +125,9 @@ func parseClaudeProject(raw []byte) ([]message, error) {
 		if d.Filename != "" {
 			subject = p.Name + " — " + d.Filename
 		}
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID: d.UUID,
-			Thread:     p.UUID,
+			ThreadID:   p.UUID,
 			Subject:    subject,
 			Sender:     "user",
 			Body:       d.Content,
@@ -148,7 +149,7 @@ type claudeMemory struct {
 	AccountUUID         string            `json:"account_uuid"`
 }
 
-func parseClaudeMemory(raw []byte) ([]message, error) {
+func parseClaudeMemory(raw []byte) ([]ingest.Message, error) {
 	var m claudeMemory
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
@@ -156,30 +157,24 @@ func parseClaudeMemory(raw []byte) ([]message, error) {
 	version := func(body string) string {
 		return "memory-" + fieldhash.Hex(body)[:16]
 	}
-	var out []message
+	var out []ingest.Message
 	if body := strings.TrimSpace(m.ConversationsMemory); body != "" {
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID: version(body),
-			Thread:     "memory",
+			ThreadID:   "memory",
 			Subject:    "Claude memory",
 			Sender:     "assistant",
 			Body:       body,
 		})
 	}
-	// Sorted so identical input yields identical message order.
-	ids := make([]string, 0, len(m.ProjectMemories))
-	for id := range m.ProjectMemories {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
+	for _, id := range slices.Sorted(maps.Keys(m.ProjectMemories)) {
 		body := strings.TrimSpace(m.ProjectMemories[id])
 		if body == "" {
 			continue
 		}
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID: version(id + "\x00" + body),
-			Thread:     "memory",
+			ThreadID:   "memory",
 			Subject:    "Claude project memory " + id,
 			Sender:     "assistant",
 			Body:       body,
@@ -211,7 +206,7 @@ type claudeDesignChat struct {
 	} `json:"messages"`
 }
 
-func parseClaudeDesignChat(raw []byte) ([]message, error) {
+func parseClaudeDesignChat(raw []byte) ([]ingest.Message, error) {
 	var c claudeDesignChat
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, err
@@ -220,7 +215,7 @@ func parseClaudeDesignChat(raw []byte) ([]message, error) {
 	if c.Project.Name != "" {
 		subject = c.Project.Name + " — " + c.Title
 	}
-	var out []message
+	var out []ingest.Message
 	for _, m := range c.Messages {
 		body := strings.TrimSpace(m.Content.Content)
 		if body == "" {
@@ -239,9 +234,9 @@ func parseClaudeDesignChat(raw []byte) ([]message, error) {
 		if sender == "human" {
 			sender = "user"
 		}
-		out = append(out, message{
+		out = append(out, ingest.Message{
 			ExternalID: m.UUID,
-			Thread:     c.UUID,
+			ThreadID:   c.UUID,
 			Subject:    subject,
 			Sender:     sender,
 			Body:       body,

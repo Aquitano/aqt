@@ -14,11 +14,10 @@ import (
 // an existing row: the insert waits only for a concurrent insert of the same
 // digest, and the select that follows runs on a fresh snapshot that sees it.
 func upsertContent(ctx context.Context, tx pgx.Tx, d content.Digest, size int64) (int64, error) {
-	var id int64
-	err := tx.QueryRow(ctx, `insert into contents (blake3, size_bytes) values ($1, $2)
-		on conflict (blake3) do nothing returning id`, d, size).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select id from contents where blake3 = $1`, d).Scan(&id)
+	id, err := value[int64](ctx, tx, `insert into contents (blake3, size_bytes) values ($1, $2)
+		on conflict (blake3) do nothing returning id`, d, size)
+	if errors.Is(err, ErrNotFound) {
+		return value[int64](ctx, tx, `select id from contents where blake3 = $1`, d)
 	}
 	return id, err
 }
@@ -36,18 +35,6 @@ func insertAttachment(ctx context.Context, tx pgx.Tx, a Attachment) (contentID i
 	return contentID, tag.RowsAffected() == 1, err
 }
 
-// UpsertContent records bytes already in the blob store and returns their
-// contents row.
-func (s *Store) UpsertContent(ctx context.Context, d content.Digest, size int64) (int64, error) {
-	var id int64
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		id, err = upsertContent(ctx, tx, d, size)
-		return err
-	})
-	return id, err
-}
-
 // ArchivePlace is one place the archive holds a content: attached to
 // messages, or as a library file.
 type ArchivePlace struct {
@@ -59,18 +46,10 @@ type ArchivePlace struct {
 // ArchivePlaces lists where the archive holds the bytes with this digest,
 // library files first. It is empty when the archive holds no such bytes.
 func (s *Store) ArchivePlaces(ctx context.Context, d content.Digest) ([]ArchivePlace, error) {
-	rows, err := s.pool.Query(ctx, `
-		select filename, file_id from (
-			select f.filename, f.id as file_id from contents c join library_files f on f.content_id = c.id where c.blake3 = $1
+	return collect[ArchivePlace](ctx, s.pool, `
+		select filename, library_file_id from (
+			select f.filename, f.id as library_file_id from contents c join library_files f on f.content_id = c.id where c.blake3 = $1
 			union
 			select a.filename, '' from contents c join attachments a on a.content_id = c.id where c.blake3 = $1) places
-		order by file_id = '', filename, file_id limit 50`, d)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (ArchivePlace, error) {
-		var p ArchivePlace
-		err := r.Scan(&p.Filename, &p.LibraryFileID)
-		return p, err
-	})
+		order by library_file_id = '', filename, library_file_id limit 50`, d)
 }

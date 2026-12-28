@@ -47,8 +47,6 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[int64]*session
 	closed   bool
-	stop     chan struct{}
-	stopped  chan struct{}
 }
 
 // New keeps sessions on st and spools archive listings that span batches in
@@ -62,6 +60,9 @@ type session struct {
 	sc    *store.Scan
 	spool string
 	seen  atomic.Int64
+	// idle expires the session once no request has restarted it for the
+	// manager's idle time.
+	idle *time.Timer
 	// ended is the status the scan ended with; empty while it is open.
 	ended string
 	seq   int64
@@ -75,17 +76,16 @@ type session struct {
 	// batch needs and has no answer for.
 	answers map[store.Location]bool
 	asked   []store.Location
-	// What the batch being applied changed, undone when it is not applied.
-	listed   []int64
-	partLen  map[int64]int
-	consumed []int64
 
 	spools map[int64]*spool
 }
 
-func (s *session) touch() { s.seen.Store(time.Now().UnixNano()) }
+func (m *Manager) touch(s *session) {
+	s.seen.Store(time.Now().UnixNano())
+	s.idle.Reset(m.idle)
+}
 
-func (s *session) quiet(now time.Time) time.Duration { return now.Sub(time.Unix(0, s.seen.Load())) }
+func (s *session) quiet() time.Duration { return time.Since(time.Unix(0, s.seen.Load())) }
 
 func (m *Manager) Resolve(ctx context.Context, r VolumeRequest) (store.Volume, error) {
 	return m.store.ResolveVolume(ctx, disk.Volume(r.Mounted), r.VolumeID, r.NewVolume)
@@ -107,26 +107,24 @@ func (m *Manager) Start(ctx context.Context, r ScanStart) (StartedScan, error) {
 	if m.closed {
 		return StartedScan{}, errors.New("bank serve is stopping")
 	}
-	m.replaceQuiet(v.ID, time.Now())
+	m.replaceQuiet(v.ID)
 	sc, err := m.store.StartScan(ctx, v, r.Root)
 	if err != nil {
 		return StartedScan{}, err
 	}
 	s := &session{sc: sc, spool: m.spool, folders: map[int64]store.Dir{}, parts: map[int64][]ListedEntry{},
-		answers: map[store.Location]bool{}, partLen: map[int64]int{}, spools: map[int64]*spool{}}
-	s.touch()
-	m.sessions[sc.ID] = s
-	if m.stop == nil {
-		m.stop, m.stopped = make(chan struct{}), make(chan struct{})
-		go m.watch(m.stop, m.stopped)
-		// No scan of this process spooled anything yet, so whatever is there
-		// was left by one that stopped without cleaning up.
-		if leftovers, err := filepath.Glob(filepath.Join(m.spool, "scan-archive-*")); err == nil && m.spool != "" {
-			for _, f := range leftovers {
-				_ = os.Remove(f)
-			}
+		answers: map[store.Location]bool{}, spools: map[int64]*spool{}}
+	s.idle = time.AfterFunc(m.idle, func() { m.expire(s) })
+	m.touch(s)
+	if len(m.sessions) == 0 {
+		// No open scan spools anything, so whatever is there was left by one
+		// that stopped without cleaning up.
+		leftovers, _ := filepath.Glob(filepath.Join(m.spool, "scan-archive-*"))
+		for _, f := range leftovers {
+			_ = os.Remove(f)
 		}
 	}
+	m.sessions[sc.ID] = s
 	return StartedScan{ScanID: sc.ID, IdleSeconds: int(m.idle / time.Second), KeepAliveSeconds: int(m.keepAlive / time.Second)}, nil
 }
 
@@ -134,9 +132,9 @@ func (m *Manager) Start(ctx context.Context, r ScanStart) (StartedScan, error) {
 // keepalives, so a scan restarted after its client crashed or lost the
 // connection is not refused until the session's idle time runs out. A
 // session busy with a request is left alone. The caller holds m.mu.
-func (m *Manager) replaceQuiet(volumeID string, now time.Time) {
+func (m *Manager) replaceQuiet(volumeID string) {
 	for _, s := range m.sessions {
-		quiet := s.quiet(now)
+		quiet := s.quiet()
 		if s.sc.Volume.ID != volumeID || quiet <= 2*m.keepAlive || !s.mu.TryLock() {
 			continue
 		}
@@ -152,7 +150,7 @@ func (m *Manager) replaceQuiet(volumeID string, now time.Time) {
 func (m *Manager) Touch(id int64) error {
 	s, err := m.session(id)
 	if err == nil {
-		s.touch()
+		m.touch(s)
 	}
 	return err
 }
@@ -168,18 +166,19 @@ func (m *Manager) session(id int64) (*session, error) {
 }
 
 // use runs one request of a session's scan, after the requests before it.
-func (m *Manager) use(id int64, request func(*session) error) error {
+func use[T any](m *Manager, id int64, request func(*session) (T, error)) (T, error) {
+	var zero T
 	s, err := m.session(id)
 	if err != nil {
-		return err
+		return zero, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ended != "" {
-		return fmt.Errorf("scan %d is %w: it ended as %s", id, ErrNotOpen, s.ended)
+		return zero, fmt.Errorf("scan %d is %w: it ended as %s", id, ErrNotOpen, s.ended)
 	}
-	s.touch()
-	defer s.touch()
+	m.touch(s)
+	defer m.touch(s)
 	return request(s)
 }
 
@@ -203,8 +202,8 @@ func (m *Manager) Apply(ctx context.Context, id int64, b Batch) (BatchResult, er
 	case b.Seq != s.seq+1:
 		return BatchResult{}, fail.Invalidf("batch %d cannot follow batch %d", b.Seq, s.seq)
 	}
-	s.touch()
-	defer s.touch()
+	m.touch(s)
+	defer m.touch(s)
 	res, err := s.apply(ctx, b)
 	if err != nil {
 		return BatchResult{}, errors.Join(err, s.end("failed", err))
@@ -223,40 +222,24 @@ func (s *session) end(status string, failure error) error {
 	return s.sc.Finish(context.Background(), status, failure)
 }
 
-func (m *Manager) watch(stop <-chan struct{}, stopped chan<- struct{}) {
-	tick := time.NewTicker(max(m.idle/4, time.Second))
-	defer tick.Stop()
-	defer close(stopped)
-	for {
-		select {
-		case <-stop:
-			return
-		case now := <-tick.C:
-			m.expire(now)
-		}
+// expire ends a scan whose client went quiet, as interrupted: the same status
+// a scan killed in process gets from the next scan of its volume. An ended
+// session stays until then too, so a client whose answer to its last batch was
+// lost can ask again. A request in flight restarts the timer when it is done.
+func (m *Manager) expire(s *session) {
+	if !s.mu.TryLock() {
+		return
 	}
-}
-
-// expire ends the scans whose client went quiet, as interrupted: the same
-// status a scan killed in process gets from the next scan of its volume.
-// Ended sessions stay until then too, so a client whose answer to its last
-// batch was lost can ask again.
-func (m *Manager) expire(now time.Time) {
+	defer s.mu.Unlock()
+	if s.quiet() < m.idle {
+		return
+	}
+	if err := s.end("interrupted", fmt.Errorf("the scanning machine sent nothing for %s", m.idle)); err != nil {
+		slog.Error("end an idle scan", "scan", s.sc.ID, "error", err)
+	}
 	m.mu.Lock()
-	sessions := slices.Collect(maps.Values(m.sessions))
-	m.mu.Unlock()
-	for _, s := range sessions {
-		if s.quiet(now) < m.idle || !s.mu.TryLock() {
-			continue
-		}
-		if err := s.end("interrupted", fmt.Errorf("the scanning machine sent nothing for %s", m.idle)); err != nil {
-			slog.Error("end an idle scan", "scan", s.sc.ID, "error", err)
-		}
-		m.mu.Lock()
-		delete(m.sessions, s.sc.ID)
-		m.mu.Unlock()
-		s.mu.Unlock()
-	}
+	defer m.mu.Unlock()
+	delete(m.sessions, s.sc.ID)
 }
 
 // Close ends every open scan as interrupted, after the requests in flight.
@@ -266,16 +249,11 @@ func (m *Manager) Close() error {
 	m.closed = true
 	sessions := slices.Collect(maps.Values(m.sessions))
 	clear(m.sessions)
-	stop, stopped := m.stop, m.stopped
-	m.stop = nil
 	m.mu.Unlock()
-	if stop != nil {
-		close(stop)
-		<-stopped
-	}
 	var errs []error
 	for _, s := range sessions {
 		s.mu.Lock()
+		s.idle.Stop()
 		errs = append(errs, s.end("interrupted", errors.New("bank serve stopped")))
 		s.mu.Unlock()
 	}

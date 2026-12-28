@@ -11,10 +11,11 @@ import {
   TaskCategory,
   ToolStatus,
   UnpricedReason,
+  Usage,
   UsageBasis,
   Uuid,
 } from "@aqt/turnstash-core";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 
 export const Iso = IsoTimestamp;
 export const Money = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
@@ -25,10 +26,10 @@ export const PageLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum
 
 export const BookmarkNote = Schema.String.check(Schema.isMaxLength(1000));
 const MessageKey = NulFreeString.check(Schema.isNonEmpty());
+const WholeConversation = Schema.Struct({ kind: Schema.Literal("conversation") });
 export const BookmarkTarget = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("conversation") }),
-  Schema.Struct({ kind: Schema.Literal("message"), messageKey: MessageKey }),
-  Schema.Struct({ kind: Schema.Literal("turn"), messageKey: MessageKey }),
+  WholeConversation,
+  Schema.Struct({ kind: Schema.Literals(["message", "turn"]), messageKey: MessageKey }),
 ]);
 export type BookmarkTarget = typeof BookmarkTarget.Type;
 export const BookmarkInput = Schema.Struct({
@@ -54,13 +55,9 @@ export const BookmarkPage = Schema.Struct({
   nextCursor: Schema.NullOr(Uuid),
 });
 export const ExportSelection = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("conversation") }),
+  WholeConversation,
   Schema.Struct({
-    kind: Schema.Literal("messages"),
-    messageKeys: Schema.Array(MessageKey).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("turns"),
+    kind: Schema.Literals(["messages", "turns"]),
     messageKeys: Schema.Array(MessageKey).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   }),
 ]);
@@ -125,19 +122,19 @@ export const StatsFilter = Schema.Struct({
 });
 export type StatsFilter = typeof StatsFilter.Type;
 
-export const TokenTotals = Schema.Struct({
-  inputTokens: Schema.Natural,
-  cacheReadTokens: Schema.Natural,
-  cacheWriteTokens: Schema.Natural,
-  outputTokens: Schema.Natural,
-  reasoningTokens: Schema.Natural,
-});
+const tokenTotals = Struct.pick(Usage.fields, [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+]);
+const spend = { requests: Schema.Natural, costUsd: Money };
 
 export const Overall = Schema.Struct({
-  ...TokenTotals.fields,
-  costUsd: Money,
+  ...tokenTotals,
+  ...spend,
+  reasoningTokens: Schema.Natural,
   unpricedRequests: Schema.Natural,
-  requests: Schema.Natural,
   conversations: Schema.Natural,
   messages: Schema.Natural,
 });
@@ -146,20 +143,15 @@ export type Overall = typeof Overall.Type;
 export const ModelRow = Schema.Struct({
   modelId: Schema.String,
   route: Schema.NullOr(RouteId),
-  requests: Schema.Natural,
-  costUsd: Money,
-  inputTokens: Schema.Natural,
-  outputTokens: Schema.Natural,
-  cacheReadTokens: Schema.Natural,
-  cacheWriteTokens: Schema.Natural,
+  ...spend,
+  ...tokenTotals,
 });
 export type ModelRow = typeof ModelRow.Type;
 
 export const ProviderRow = Schema.Struct({
   provider: ProviderId,
-  requests: Schema.Natural,
+  ...spend,
   conversations: Schema.Natural,
-  costUsd: Money,
   inputTokens: Schema.Natural,
   outputTokens: Schema.Natural,
 });
@@ -168,9 +160,8 @@ export type ProviderRow = typeof ProviderRow.Type;
 export const ProjectRow = Schema.Struct({
   projectKey: Schema.String,
   projectPath: Schema.NullOr(Schema.String),
-  requests: Schema.Natural,
+  ...spend,
   conversations: Schema.Natural,
-  costUsd: Money,
 });
 export type ProjectRow = typeof ProjectRow.Type;
 
@@ -178,8 +169,7 @@ export const MachineRosterEntry = Schema.Struct({ id: Uuid, name: Schema.String 
 export type MachineRosterEntry = typeof MachineRosterEntry.Type;
 
 export const MachineSummary = Schema.Struct({
-  id: Uuid,
-  name: Schema.String,
+  ...MachineRosterEntry.fields,
   os: HostOs,
   arch: Schema.String,
   agentVersion: Schema.NullOr(Schema.String),
@@ -192,13 +182,9 @@ export type MachineSummary = typeof MachineSummary.Type;
 
 export const DayRow = Schema.Struct({
   date: Schema.String,
-  requests: Schema.Natural,
+  ...spend,
   conversations: Schema.Natural,
-  costUsd: Money,
-  inputTokens: Schema.Natural,
-  outputTokens: Schema.Natural,
-  cacheReadTokens: Schema.Natural,
-  cacheWriteTokens: Schema.Natural,
+  ...tokenTotals,
 });
 export type DayRow = typeof DayRow.Type;
 
@@ -240,27 +226,26 @@ export const SubscriptionValue = Schema.Struct({
 });
 export type SubscriptionValue = typeof SubscriptionValue.Type;
 
-export const Stats = Schema.Struct({
-  generatedAt: Iso,
-  range: Schema.NullOr(DateRange),
-  dataStart: Schema.NullOr(Schema.String),
-  overall: Overall,
-  byProvider: Schema.Array(ProviderRow),
-  byModel: Schema.Array(ModelRow),
-  byProject: Schema.Array(ProjectRow),
-  byMachine: Schema.Array(MachineSummary),
-  daily: Schema.Array(DayRow),
-  topConversations: Schema.Array(ConversationSummary),
-  flow: Schema.Array(FlowLink),
-  subscriptions: Schema.Array(SubscriptionValue),
-});
-export type Stats = typeof Stats.Type;
-
 export const StatsDaily = Schema.Struct({
   dataStart: Schema.NullOr(Schema.String),
   daily: Schema.Array(DayRow),
 });
 export type StatsDaily = typeof StatsDaily.Type;
+
+export const Stats = Schema.Struct({
+  ...StatsDaily.fields,
+  generatedAt: Iso,
+  range: Schema.NullOr(DateRange),
+  overall: Overall,
+  byProvider: Schema.Array(ProviderRow),
+  byModel: Schema.Array(ModelRow),
+  byProject: Schema.Array(ProjectRow),
+  byMachine: Schema.Array(MachineSummary),
+  topConversations: Schema.Array(ConversationSummary),
+  flow: Schema.Array(FlowLink),
+  subscriptions: Schema.Array(SubscriptionValue),
+});
+export type Stats = typeof Stats.Type;
 
 export const ConversationListQuery = Schema.Struct({
   ...StatsFilter.fields,
@@ -276,8 +261,7 @@ export const ConversationPage = Schema.Struct({
 });
 export type ConversationPage = typeof ConversationPage.Type;
 
-export const RequestUnpricedReason = Schema.Literals([...UnpricedReason.literals, "pending"]);
-export type RequestUnpricedReason = typeof RequestUnpricedReason.Type;
+const RequestUnpricedReason = Schema.Literals([...UnpricedReason.literals, "pending"]);
 
 export const RequestSummary = Schema.Struct({
   id: Uuid,
@@ -288,12 +272,7 @@ export const RequestSummary = Schema.Struct({
   modelId: Schema.String,
   route: Schema.NullOr(RouteId),
   requestedAt: Iso,
-  inputTokens: Schema.Natural,
-  cacheReadTokens: Schema.Natural,
-  cacheWriteTokens: Schema.Natural,
-  cacheWrite1hTokens: Schema.Natural,
-  outputTokens: Schema.Natural,
-  reasoningTokens: Schema.Natural,
+  ...Usage.fields,
   usageBasis: UsageBasis,
   costUsd: Schema.NullOr(Money),
   unpricedReason: Schema.NullOr(RequestUnpricedReason),
@@ -360,7 +339,6 @@ export const CategoryRow = Schema.Struct({
   retries: Schema.Natural,
   costUsd: Money,
 });
-export type CategoryRow = typeof CategoryRow.Type;
 
 export const AllocationRow = Schema.Struct({
   name: Schema.String,
@@ -451,13 +429,10 @@ export const CommitView = Schema.Struct({
 });
 export type CommitView = typeof CommitView.Type;
 
-export const MachineRef = Schema.Struct({ id: Uuid, name: Schema.String });
-export type MachineRef = typeof MachineRef.Type;
-
 export const ConversationDetail = Schema.Struct({
   conversation: ConversationSummary,
   children: Schema.Array(ConversationSummary),
-  machines: Schema.Array(MachineRef),
+  machines: Schema.Array(MachineRosterEntry),
   byModel: Schema.Array(ModelRow),
   redactions: Schema.Natural,
   commits: Schema.Array(CommitView),
@@ -502,17 +477,13 @@ export const SearchQuery = Schema.Struct({
     Schema.makeFilter((value) => value.trim().length > 0),
     Schema.makeFilter((value) => !value.includes("*")),
   ),
-  provider: Schema.optionalKey(ProviderId),
-  projectKey: Schema.optionalKey(NulFreeString),
+  ...Struct.omit(StatsFilter.fields, ["timeZone"]),
   role: Schema.optionalKey(Role),
-  machineId: StatsFilter.fields.machineId,
   conversationId: Schema.optionalKey(Uuid),
   order: Schema.optionalKey(SearchOrder),
   context: Schema.optionalKey(SearchContext),
   group: Schema.optionalKey(Schema.Literal("session")),
   cursor: Schema.optionalKey(SearchCursor),
-  from: Schema.optionalKey(DateBoundary),
-  to: Schema.optionalKey(DateBoundary),
   limit: Schema.optionalKey(PageLimit),
 });
 export type SearchQuery = typeof SearchQuery.Type;
@@ -609,14 +580,9 @@ export const SubscriptionPlanInput = Schema.Struct({
 });
 export type SubscriptionPlanInput = typeof SubscriptionPlanInput.Type;
 
-export const SubscriptionPlanPatch = Schema.Struct({
-  provider: Schema.optionalKey(ProviderId),
-  name: Schema.optionalKey(NulFreeString),
-  monthlyPrice: Schema.optionalKey(Money),
-  currency: Schema.optionalKey(Currency),
-  startedOn: Schema.optionalKey(IsoDate),
-  endedOn: Schema.optionalKey(Schema.NullOr(IsoDate)),
-});
+export const SubscriptionPlanPatch = SubscriptionPlanInput.mapFields(
+  Struct.map(Schema.optionalKey),
+).check(Schema.makeFilter((patch) => Object.keys(patch).length > 0));
 export type SubscriptionPlanPatch = typeof SubscriptionPlanPatch.Type;
 
 // Ends a period the day before effectiveOn and opens the new plan from that day; currency defaults to the
@@ -695,22 +661,16 @@ export type Health = typeof Health.Type;
 
 const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
-export const LimitsQuery = Schema.Struct({
-  from: Schema.optionalKey(DateBoundary),
-  to: Schema.optionalKey(DateBoundary),
-});
+export const LimitsQuery = Schema.Struct(Struct.pick(StatsFilter.fields, ["from", "to"]));
 export type LimitsQuery = typeof LimitsQuery.Type;
 
-export const LimitPoint = Schema.Struct({ at: Iso, usedPercent: Percent });
-export type LimitPoint = typeof LimitPoint.Type;
+const LimitPoint = Schema.Struct({ at: Iso, usedPercent: Percent });
 
 export const LimitOutcome = Schema.Literals(["open", "reset", "replaced"]);
 export type LimitOutcome = typeof LimitOutcome.Type;
 
-// Points are included for windows overlapping the requested span and all open windows, which support current
-// burn estimates while browsing history. Other windows carry totals only. Cost covers the
-// requests between the window's first and last reading, the stretch its percentages describe.
-export const LimitWindow = Schema.Struct({
+// Current quota reads omit costs and history. Points retain at least the last hour and its preceding anchor.
+const CurrentLimitWindow = Schema.Struct({
   windowMinutes: Schema.Natural,
   startsAt: Iso,
   resetsAt: Iso,
@@ -720,11 +680,17 @@ export const LimitWindow = Schema.Struct({
   lastObservedAt: Iso,
   firstUsedPercent: Percent,
   usedPercent: Percent,
-  costUsd: Money,
-  requests: Schema.Natural,
+  points: Schema.Array(LimitPoint),
+});
+
+// Points are included for windows overlapping the requested span and all open windows, which support current
+// burn estimates while browsing history. Other windows carry totals only. Cost covers the
+// requests between the window's first and last reading, the stretch its percentages describe.
+export const LimitWindow = Schema.Struct({
+  ...CurrentLimitWindow.fields,
+  ...spend,
   costPerPercentUsd: Schema.NullOr(Money),
   expiredValue: Schema.Array(PlanCost),
-  points: Schema.Array(LimitPoint),
 });
 export type LimitWindow = typeof LimitWindow.Type;
 
@@ -756,12 +722,9 @@ export const LimitsReport = Schema.Struct({
 });
 export type LimitsReport = typeof LimitsReport.Type;
 
-export const LimitSummaryWindow = Schema.Struct({
-  outcome: LimitOutcome,
-  usedPercent: Percent,
-  resetsAt: Iso,
-});
-export type LimitSummaryWindow = typeof LimitSummaryWindow.Type;
+const LimitSummaryWindow = Schema.Struct(
+  Struct.pick(CurrentLimitWindow.fields, ["outcome", "usedPercent", "resetsAt"]),
+);
 
 export const ProviderLimitsSummary = Schema.Struct({
   provider: ProviderId,
@@ -781,21 +744,6 @@ export const LimitsOverview = Schema.Struct({
 });
 export type LimitsOverview = typeof LimitsOverview.Type;
 
-// Current quota reads omit costs and history. Points retain at least the last hour and its preceding anchor.
-export const CurrentLimitWindow = Schema.Struct({
-  windowMinutes: LimitWindow.fields.windowMinutes,
-  startsAt: LimitWindow.fields.startsAt,
-  resetsAt: LimitWindow.fields.resetsAt,
-  endedAt: LimitWindow.fields.endedAt,
-  outcome: LimitWindow.fields.outcome,
-  firstObservedAt: LimitWindow.fields.firstObservedAt,
-  lastObservedAt: LimitWindow.fields.lastObservedAt,
-  firstUsedPercent: LimitWindow.fields.firstUsedPercent,
-  usedPercent: LimitWindow.fields.usedPercent,
-  points: LimitWindow.fields.points,
-});
-export type CurrentLimitWindow = typeof CurrentLimitWindow.Type;
-
 export const CurrentLimitsReport = Schema.Struct({
   generatedAt: Iso,
   providers: Schema.Array(
@@ -811,28 +759,15 @@ export const LimitDrainQuery = Schema.Struct({
 });
 export type LimitDrainQuery = typeof LimitDrainQuery.Type;
 
-export const LimitDrainConversation = Schema.Struct({
-  id: Uuid,
-  title: Schema.NullOr(Schema.String),
-  projectKey: Schema.NullOr(Schema.String),
-  requests: Schema.Natural,
-  costUsd: Money,
-});
-export type LimitDrainConversation = typeof LimitDrainConversation.Type;
-
-export const LimitDrainProject = Schema.Struct({
-  projectKey: Schema.String,
-  projectPath: Schema.NullOr(Schema.String),
-  requests: Schema.Natural,
-  costUsd: Money,
-});
-export type LimitDrainProject = typeof LimitDrainProject.Type;
-
 export const LimitDrain = Schema.Struct({
-  costUsd: Money,
-  requests: Schema.Natural,
-  conversations: Schema.Array(LimitDrainConversation),
-  projects: Schema.Array(LimitDrainProject),
+  ...spend,
+  conversations: Schema.Array(
+    Schema.Struct({
+      ...Struct.pick(ConversationSummary.fields, ["id", "title", "projectKey"]),
+      ...spend,
+    }),
+  ),
+  projects: Schema.Array(Schema.Struct(Struct.omit(ProjectRow.fields, ["conversations"]))),
 });
 export type LimitDrain = typeof LimitDrain.Type;
 

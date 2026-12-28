@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * One-call enriched import from public museum / knowledge APIs. Each source
  * is normalized to the artwork columns the gallery already stores — crucially
@@ -11,23 +13,21 @@
 
 export type MuseumSource = "met" | "artic" | "wikidata";
 
-export type NormalizedArtist = {
+type NormalizedArtist = {
   name: string;
   nationality: string | null;
   birthYear: number | null;
   deathYear: number | null;
 };
 
-export type NormalizedMuseumObject = {
-  source: MuseumSource;
-  objectId: string;
+export type MuseumObject = {
   title: string;
   artistName: string | null;
   year: string | null;
   medium: string | null;
   dimensions: string | null;
   description: string | null;
-  sourceUrl: string | null;
+  sourceUrl: string;
   /** Remote image to download, or null when the object has no usable image. */
   imageUrl: string | null;
   /** Acquisition/credit line, surfaced as a custom field. */
@@ -35,48 +35,32 @@ export type NormalizedMuseumObject = {
   artist: NormalizedArtist | null;
 };
 
-const USER_AGENT = "aqt-gallery/1.0 (museum metadata import)";
 const META_TIMEOUT_MS = 12_000;
 
 async function fetchJson(url: string): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`upstream returned HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "aqt-gallery/1.0 (museum metadata import)",
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(META_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`upstream returned HTTP ${res.status}`);
+  return res.json();
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
-}
-
-function str(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
-}
+/** Upstream fields are optional and loosely typed: anything but a non-blank
+ * string counts as absent. */
+const text = z.string().trim().min(1).nullable().catch(null);
 
 /** Leading signed year in a date-ish string ("1840", "ca. 1450", "-100"). */
-function leadingYear(value: unknown): number | null {
-  const s = typeof value === "string" ? value : null;
-  if (!s) return null;
-  const match = s.match(/-?\d{1,4}/);
+const leadingYear = text.transform((value) => {
+  const match = value?.match(/-?\d{1,4}/);
   return match ? Number.parseInt(match[0], 10) : null;
-}
+});
 
-function stripHtml(value: unknown): string | null {
-  const s = typeof value === "string" ? value : null;
-  if (!s) return null;
-  const text = s
+function stripHtml(html: string): string {
+  return html
     .replace(/<[^>]*>/g, " ")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -86,12 +70,6 @@ function stripHtml(value: unknown): string | null {
     .replace(/&quot;/g, '"')
     .replace(/\s+/g, " ")
     .trim();
-  return text ? text : null;
-}
-
-/** Trim a measurement to at most two decimals without trailing zeros. */
-function trimNum(n: number): string {
-  return Number.parseFloat(n.toFixed(2)).toString();
 }
 
 const guessableTypes = [
@@ -113,127 +91,132 @@ export function guessArtworkType(
   return "other";
 }
 
-// ── The Met ─────────────────────────────────────────────────────────────────
-async function fetchMet(objectId: string): Promise<NormalizedMuseumObject> {
+const metSchema = z.object({
+  title: text,
+  artistDisplayName: text,
+  artistNationality: text,
+  artistBeginDate: leadingYear,
+  artistEndDate: leadingYear,
+  objectDate: text,
+  medium: text,
+  dimensions: text,
+  primaryImage: text,
+  primaryImageSmall: text,
+  objectURL: text,
+  creditLine: text,
+  /** Set instead of the fields above when there is no such object. */
+  message: text,
+});
+
+async function fetchMet(objectId: string): Promise<MuseumObject> {
   if (!/^\d+$/.test(objectId)) {
     throw new Error("Met objectId must be numeric (e.g. 436524)");
   }
-  const data = asRecord(
+  const { data } = metSchema.safeParse(
     await fetchJson(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${objectId}`),
   );
-  if (!data || data.message) {
-    throw new Error(`Met object ${objectId} not found`);
-  }
-  const name = str(data.artistDisplayName);
-  const image = str(data.primaryImage) ?? str(data.primaryImageSmall);
+  if (!data || data.message) throw new Error(`Met object ${objectId} not found`);
+  const name = data.artistDisplayName;
   return {
-    source: "met",
-    objectId,
-    title: str(data.title) ?? "Untitled",
+    title: data.title ?? "Untitled",
     artistName: name,
-    year: str(data.objectDate),
-    medium: str(data.medium),
-    dimensions: str(data.dimensions),
+    year: data.objectDate,
+    medium: data.medium,
+    dimensions: data.dimensions,
     description: null,
-    sourceUrl: str(data.objectURL) ?? `https://www.metmuseum.org/art/collection/search/${objectId}`,
-    imageUrl: image,
-    credit: str(data.creditLine),
+    sourceUrl: data.objectURL ?? `https://www.metmuseum.org/art/collection/search/${objectId}`,
+    imageUrl: data.primaryImage ?? data.primaryImageSmall,
+    credit: data.creditLine,
     artist: name
       ? {
           name,
-          nationality: str(data.artistNationality),
-          birthYear: leadingYear(data.artistBeginDate),
-          deathYear: leadingYear(data.artistEndDate),
+          nationality: data.artistNationality,
+          birthYear: data.artistBeginDate,
+          deathYear: data.artistEndDate,
         }
       : null,
   };
 }
 
-// ── Art Institute of Chicago ────────────────────────────────────────────────
-const ARTIC_FIELDS =
-  "id,title,artist_title,artist_display,date_display,medium_display,dimensions,image_id,description,credit_line";
+const articSchema = z.object({
+  data: z.object({
+    title: text,
+    artist_title: text,
+    artist_display: text,
+    date_display: text,
+    medium_display: text,
+    dimensions: text,
+    image_id: text,
+    description: text,
+    credit_line: text,
+  }),
+  config: z.object({ iiif_url: text }).nullish(),
+});
+const ARTIC_FIELDS = Object.keys(articSchema.shape.data.shape).join(",");
 
 /** Pull nationality + life dates out of ARTIC's free-text artist_display,
  * e.g. "Claude Monet\nFrench, 1840–1926". Conservative: only the clear
  * "<Nationality>, <YYYY>–<YYYY>" shape, else null. */
-function parseArticArtist(name: string, display: unknown): NormalizedArtist {
-  const text = typeof display === "string" ? display.replace(/\s+/g, " ") : "";
-  const years = text.match(/(\d{4})\s*[–-]\s*(\d{4})/);
-  const nat = text.match(/\b([A-Z][a-z]+)(?:,|\s+born|\s+\d{4})/);
+function parseArticArtist(name: string, display: string | null): NormalizedArtist {
+  const line = display?.replace(/\s+/g, " ") ?? "";
+  const years = line.match(/(\d{4})\s*[–-]\s*(\d{4})/);
+  const nationality = line.match(/\b([A-Z][a-z]+)(?:,|\s+born|\s+\d{4})/);
   return {
     name,
-    nationality: nat?.[1] ?? null,
+    nationality: nationality?.[1] ?? null,
     birthYear: years?.[1] ? Number.parseInt(years[1], 10) : null,
     deathYear: years?.[2] ? Number.parseInt(years[2], 10) : null,
   };
 }
 
-async function fetchArtic(objectId: string): Promise<NormalizedMuseumObject> {
+async function fetchArtic(objectId: string): Promise<MuseumObject> {
   if (!/^\d+$/.test(objectId)) {
     throw new Error("Art Institute id must be numeric (e.g. 27992)");
   }
-  const json = asRecord(
+  const parsed = articSchema.safeParse(
     await fetchJson(`https://api.artic.edu/api/v1/artworks/${objectId}?fields=${ARTIC_FIELDS}`),
   );
-  const data = asRecord(json?.data);
-  if (!data) {
-    throw new Error(`Art Institute object ${objectId} not found`);
-  }
-  const config = asRecord(json?.config);
-  const iiifBase = str(config?.iiif_url) ?? "https://www.artic.edu/iiif/2";
-  const imageId = str(data.image_id);
-  // 1686px keeps wall textures crisp while staying well under the import cap.
-  const imageUrl = imageId ? `${iiifBase}/${imageId}/full/1686,/0/default.jpg` : null;
-  const name = str(data.artist_title);
+  if (!parsed.success) throw new Error(`Art Institute object ${objectId} not found`);
+  const { data, config } = parsed.data;
+  const iiifBase = config?.iiif_url ?? "https://www.artic.edu/iiif/2";
+  const name = data.artist_title;
   return {
-    source: "artic",
-    objectId,
-    title: str(data.title) ?? "Untitled",
+    title: data.title ?? "Untitled",
     artistName: name,
-    year: str(data.date_display),
-    medium: str(data.medium_display),
-    dimensions: str(data.dimensions),
-    description: stripHtml(data.description),
+    year: data.date_display,
+    medium: data.medium_display,
+    dimensions: data.dimensions,
+    description: data.description && (stripHtml(data.description) || null),
     sourceUrl: `https://www.artic.edu/artworks/${objectId}`,
-    imageUrl,
-    credit: str(data.credit_line),
+    // 1686px keeps wall textures crisp while staying well under the import cap.
+    imageUrl: data.image_id && `${iiifBase}/${data.image_id}/full/1686,/0/default.jpg`,
+    credit: data.credit_line,
     artist: name ? parseArticArtist(name, data.artist_display) : null,
   };
 }
 
-// ── Wikidata ────────────────────────────────────────────────────────────────
-type WdClaim = {
-  mainsnak?: {
-    datavalue?: { value?: unknown };
-  };
-};
+const labelsSchema = z.record(z.string(), z.object({ value: z.string() })).catch({});
+const entitySchema = z.object({
+  labels: labelsSchema,
+  descriptions: labelsSchema,
+  /** Values by property, e.g. P170 (creator); their shape depends on it. */
+  claims: z
+    .record(
+      z.string(),
+      z.array(
+        z
+          .object({ mainsnak: z.object({ datavalue: z.object({ value: z.unknown() }) }) })
+          .transform((statement) => statement.mainsnak.datavalue.value)
+          // "Unknown value" claims carry no datavalue.
+          .catch(null),
+      ),
+    )
+    .catch({}),
+});
+type WikidataEntity = z.infer<typeof entitySchema>;
+const entitiesSchema = z.object({ entities: z.record(z.string(), entitySchema) });
 
-function claimList(claims: unknown, prop: string): WdClaim[] {
-  const rec = asRecord(claims);
-  const list = rec?.[prop];
-  return Array.isArray(list) ? (list as WdClaim[]) : [];
-}
-
-function firstValue(claims: unknown, prop: string): unknown {
-  return claimList(claims, prop)[0]?.mainsnak?.datavalue?.value;
-}
-
-/** Entity-id reference value ({ id: "Q123" }). */
-function entityId(value: unknown): string | null {
-  const rec = asRecord(value);
-  return typeof rec?.id === "string" ? rec.id : null;
-}
-
-function timeYear(value: unknown): number | null {
-  const rec = asRecord(value);
-  const time = typeof rec?.time === "string" ? rec.time : null;
-  if (!time) return null;
-  // "+1889-00-00T00:00:00Z" / "-0500-..." — keep the sign, drop padding zeros.
-  const match = time.match(/^([+-])0*(\d+)-/);
-  if (!match?.[2]) return null;
-  const year = Number.parseInt(match[2], 10);
-  return match[1] === "-" ? -year : year;
-}
+const entityIdSchema = z.object({ id: z.string() }).transform((value) => value.id);
 
 const CM_PER_UNIT: Record<string, number> = {
   Q174728: 1, // centimetre
@@ -242,133 +225,76 @@ const CM_PER_UNIT: Record<string, number> = {
   Q3710: 30.48, // foot
   Q218593: 2.54, // inch
 };
+const centimetresSchema = z
+  .object({ amount: z.coerce.number(), unit: z.string() })
+  .transform(
+    ({ amount, unit }) => amount * (CM_PER_UNIT[unit.split("/").at(-1) ?? ""] ?? Number.NaN),
+  )
+  .pipe(z.number());
 
-function quantityCm(value: unknown): number | null {
-  const rec = asRecord(value);
-  const amount = typeof rec?.amount === "string" ? Number.parseFloat(rec.amount) : null;
-  if (amount == null || !Number.isFinite(amount)) return null;
-  const unitUrl = typeof rec?.unit === "string" ? rec.unit : "";
-  const unitId = unitUrl.split("/").pop() ?? "";
-  const factor = CM_PER_UNIT[unitId];
-  if (!factor) return null;
-  return amount * factor;
+/** "+1889-00-00T00:00:00Z" / "-0500-…": keeps the sign, drops padding zeros. */
+const timeYearSchema = z
+  .object({ time: z.string().regex(/^[+-]\d+-/) })
+  .transform((value) => Number.parseInt(value.time, 10));
+
+/** The first value of a property, if it has the expected shape. */
+function claim<T>(entity: WikidataEntity, property: string, schema: z.ZodType<T>): T | null {
+  return schema.safeParse(entity.claims[property]?.[0]).data ?? null;
 }
 
-type WdEntity = { label: string | null; claims: unknown };
-
-/** Batch label+claims lookup for referenced entities (creators, materials,
- * countries) the main entity only names by id. */
-async function wdGetEntities(ids: string[]): Promise<Record<string, WdEntity>> {
-  const unique = [...new Set(ids)].filter(Boolean);
-  if (unique.length === 0) return {};
-  const json = asRecord(
-    await fetchJson(
-      `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${unique.join(
-        "|",
-      )}&props=labels|claims&languages=en&format=json`,
-    ),
+/** Labels and claims of entities the main one only names by id. */
+async function fetchEntities(ids: string[]) {
+  if (ids.length === 0) return {};
+  const json = await fetchJson(
+    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${[...new Set(ids)].join("|")}&props=labels|claims&languages=en&format=json`,
   );
-  const entities = asRecord(json?.entities);
-  const out: Record<string, WdEntity> = {};
-  if (!entities) return out;
-  for (const id of unique) {
-    const entity = asRecord(entities[id]);
-    const labels = asRecord(entity?.labels);
-    const en = asRecord(labels?.en);
-    out[id] = {
-      label: typeof en?.value === "string" ? en.value : null,
-      claims: entity?.claims ?? null,
-    };
-  }
-  return out;
+  return entitiesSchema.safeParse(json).data?.entities ?? {};
 }
 
-function englishLabel(entity: Record<string, unknown> | null): string | null {
-  const labels = asRecord(entity?.labels);
-  const en = asRecord(labels?.en);
-  if (typeof en?.value === "string") return en.value;
-  // Fall back to any available label so a non-English entity still gets a title.
-  if (labels) {
-    for (const v of Object.values(labels)) {
-      const rec = asRecord(v);
-      if (typeof rec?.value === "string") return rec.value;
-    }
-  }
-  return null;
+async function toArtist(creator: WikidataEntity | undefined): Promise<NormalizedArtist | null> {
+  const name = creator?.labels.en?.value;
+  if (!creator || !name) return null;
+  const countryId = claim(creator, "P27", entityIdSchema);
+  const countries = await fetchEntities(countryId ? [countryId] : []);
+  return {
+    name,
+    nationality: (countryId && countries[countryId]?.labels.en?.value) || null,
+    birthYear: claim(creator, "P569", timeYearSchema),
+    deathYear: claim(creator, "P570", timeYearSchema),
+  };
 }
 
-async function fetchWikidata(objectId: string): Promise<NormalizedMuseumObject> {
-  const qid = objectId.trim().toUpperCase();
+async function fetchWikidata(objectId: string): Promise<MuseumObject> {
+  const qid = objectId.toUpperCase();
   if (!/^Q\d+$/.test(qid)) {
     throw new Error("Wikidata id must look like Q12418");
   }
-  const top = asRecord(
-    await fetchJson(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`),
+  const json = await fetchJson(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`);
+  const entity = entitiesSchema.safeParse(json).data?.entities[qid];
+  if (!entity) throw new Error(`Wikidata entity ${qid} not found`);
+
+  const height = claim(entity, "P2048", centimetresSchema);
+  const width = claim(entity, "P2049", centimetresSchema);
+  const file = claim(entity, "P18", z.string());
+  const creatorId = claim(entity, "P170", entityIdSchema);
+  const materialIds = (entity.claims.P186 ?? []).flatMap(
+    (value) => entityIdSchema.safeParse(value).data ?? [],
   );
-  const entities = asRecord(top?.entities);
-  const entity = asRecord(entities?.[qid]);
-  if (!entity) {
-    throw new Error(`Wikidata entity ${qid} not found`);
-  }
-  const claims = entity.claims;
-
-  const height = quantityCm(firstValue(claims, "P2048"));
-  const width = quantityCm(firstValue(claims, "P2049"));
-  const dimensions =
-    height != null && width != null ? `${trimNum(height)} × ${trimNum(width)} cm` : null;
-
-  const file =
-    typeof firstValue(claims, "P18") === "string" ? (firstValue(claims, "P18") as string) : null;
-  const imageUrl = file
-    ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=1600`
-    : null;
-
-  const creatorId = entityId(firstValue(claims, "P170"));
-  const materialIds = claimList(claims, "P186")
-    .map((c) => entityId(c.mainsnak?.datavalue?.value))
-    .filter((id): id is string => Boolean(id));
-
-  const refs = await wdGetEntities(
-    [creatorId, ...materialIds].filter((id): id is string => Boolean(id)),
-  );
-  const medium =
-    materialIds
-      .map((id) => refs[id]?.label)
-      .filter((label): label is string => Boolean(label))
-      .join(", ") || null;
-
-  let artist: NormalizedArtist | null = null;
-  if (creatorId) {
-    const creator = refs[creatorId];
-    if (creator?.label) {
-      const countryId = entityId(firstValue(creator.claims, "P27"));
-      let nationality: string | null = null;
-      if (countryId) {
-        const country = refs[countryId] ?? (await wdGetEntities([countryId]))[countryId];
-        nationality = country?.label ?? null;
-      }
-      artist = {
-        name: creator.label,
-        nationality,
-        birthYear: timeYear(firstValue(creator.claims, "P569")),
-        deathYear: timeYear(firstValue(creator.claims, "P570")),
-      };
-    }
-  }
-
-  const descriptions = asRecord(entity.descriptions);
-  const enDesc = asRecord(descriptions?.en);
+  const refs = await fetchEntities([...(creatorId ? [creatorId] : []), ...materialIds]);
+  const artist = await toArtist(creatorId ? refs[creatorId] : undefined);
   return {
-    source: "wikidata",
-    objectId: qid,
-    title: englishLabel(entity) ?? qid,
+    // Any label beats none, so a non-English entity still gets a title.
+    title: (entity.labels.en ?? Object.values(entity.labels)[0])?.value ?? qid,
     artistName: artist?.name ?? null,
-    year: timeYear(firstValue(claims, "P571"))?.toString() ?? null,
-    medium,
-    dimensions,
-    description: typeof enDesc?.value === "string" ? enDesc.value : null,
+    year: claim(entity, "P571", timeYearSchema)?.toString() ?? null,
+    medium: materialIds.flatMap((id) => refs[id]?.labels.en?.value ?? []).join(", ") || null,
+    dimensions:
+      height && width ? `${Number(height.toFixed(2))} × ${Number(width.toFixed(2))} cm` : null,
+    description: entity.descriptions.en?.value ?? null,
     sourceUrl: `https://www.wikidata.org/wiki/${qid}`,
-    imageUrl,
+    imageUrl:
+      file &&
+      `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=1600`,
     credit: null,
     artist,
   };
@@ -399,10 +325,7 @@ export function parseMuseumUrl(raw: string): { source: MuseumSource; objectId: s
   return null;
 }
 
-export function fetchMuseumObject(
-  source: MuseumSource,
-  objectId: string,
-): Promise<NormalizedMuseumObject> {
+export function fetchMuseumObject(source: MuseumSource, objectId: string): Promise<MuseumObject> {
   const id = objectId.trim();
   switch (source) {
     case "met":

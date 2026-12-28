@@ -2,8 +2,6 @@ import AppKit
 import EventKit
 import NotchCore
 
-/// Upcoming events from a single EKEventStore. Reloads on `.EKEventStoreChanged`
-/// (no polling). Flattens EKEvent into our value type so views never see EventKit.
 @MainActor
 @Observable
 final class CalendarManager {
@@ -29,10 +27,7 @@ final class CalendarManager {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload() }
         }
-        // reload() pins its window to `now`, but only .EKEventStoreChanged re-runs it.
-        // Without a time axis, ended events linger, isInProgress styling goes stale,
-        // and the horizon freezes at launch. Coarse timer; .common so it fires during
-        // tracking too.
+        // Without a cadence, ended events linger and the 7-day window freezes at launch.
         cadenceTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5 * 60))
@@ -46,7 +41,6 @@ final class CalendarManager {
         }
     }
 
-    /// Pull fresh events now — used when the home surface appears.
     func refresh() {
         reload()
     }
@@ -80,11 +74,8 @@ final class CalendarManager {
         scheduleReminders()
     }
 
-    /// Fire a Quick Peek a few minutes before each timed event. One-shot
-    /// `Task.sleep` per reminder (rebuilt on every reload) — no repeating timer.
-    /// Recurring events share one identifier across occurrences, so the tasks live
-    /// in an array rather than keyed by event id; otherwise sibling occurrences
-    /// would collapse onto one slot and orphan each other's still-running tasks.
+    /// Recurring events share one identifier across occurrences, so the tasks live in an array and not in a
+    /// dictionary by event id.
     private func scheduleReminders() {
         reminderTasks.forEach { $0.cancel() }
         reminderTasks.removeAll()
@@ -119,7 +110,6 @@ final class CalendarManager {
             end: event.endDate,
             isAllDay: event.isAllDay,
             calendarColorHex: hex(from: event.calendar?.cgColor),
-            location: event.location,
             conferenceURL: event.url
         )
     }

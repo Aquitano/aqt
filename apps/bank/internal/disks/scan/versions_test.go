@@ -9,14 +9,13 @@ import (
 
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 )
 
 // rewrittenDocument scans a document, rewrites it with other words and scans
 // again, returning the entry and both scans.
 func rewrittenDocument(t *testing.T) (st *store.Store, entry store.Hit, first, second Result) {
 	t.Helper()
-	st, _ = storetest.NewNamed(t)
+	st, _ = servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "plans/server.txt", "minecraft lobby for the class of 2017")
 	first = scanAt(t, st, root, testVolume)
@@ -84,11 +83,7 @@ func TestShowListsAnEntrysVersions(t *testing.T) {
 // Moving, renaming and touching a file rehash nothing new: the entry keeps
 // the one version it had.
 func TestMovesAndTouchesKeepOneVersion(t *testing.T) {
-	eachTransport(t, testMovesAndTouchesKeepOneVersion)
-}
-
-func testMovesAndTouchesKeepOneVersion(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a/notes.txt", "same bytes throughout")
 	scanAt(t, st, root, testVolume)

@@ -97,25 +97,7 @@ func RiverVersion() (int, error) {
 
 // Open connects to a database at exactly the embedded version.
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	config, err := pgxpool.ParseConfig(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	return open(ctx, config)
-}
-
-// OpenReadOnly is Open with every session read-only.
-func OpenReadOnly(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	config, err := pgxpool.ParseConfig(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
-	return open(ctx, config)
-}
-
-func open(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.NewWithConfig(ctx, config)
+	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
 		return nil, err
 	}

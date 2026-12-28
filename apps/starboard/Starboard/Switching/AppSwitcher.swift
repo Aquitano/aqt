@@ -108,8 +108,6 @@ final class AppSwitcher {
         }
     }
 
-    // MARK: - Hold
-
     private func beginHold() {
         hold?.overlayTimer?.cancel()
         refreshResolution(announce: false)
@@ -146,8 +144,6 @@ final class AppSwitcher {
             }
         }
     }
-
-    // MARK: - Switching
 
     private func switchTo(_ letter: Character) {
         let matches = assigner.apps(for: letter, in: runningCandidates())
@@ -226,8 +222,6 @@ final class AppSwitcher {
     private func runningCandidates() -> [AppCandidate] {
         registry.candidates.filter { !resolution.excluded.contains($0.bundleID) }
     }
-
-    // MARK: - Search
 
     /// An empty query lists the letter map with nothing selected; any other
     /// query ranks running and installed apps with the best match selected.

@@ -170,3 +170,24 @@ func Messages(t *testing.T, st *store.Store, query string, f search.Filters) []s
 	}
 	return list.Hits
 }
+
+// Insert writes messages without attachments and returns their row ids, zero
+// for one already stored.
+func Insert(t *testing.T, st *store.Store, messages ...store.Message) []int64 {
+	t.Helper()
+	records := make([]store.Record, len(messages))
+	for i, m := range messages {
+		records[i].Message = m
+	}
+	written, err := st.WriteMessages(t.Context(), records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int64, len(written))
+	for i, w := range written {
+		if w.Inserted {
+			ids[i] = w.ID
+		}
+	}
+	return ids
+}

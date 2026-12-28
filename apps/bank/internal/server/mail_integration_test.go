@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestMailboxObservationsAndThreadsHTTP(t *testing.T) {
 			t.Fatalf("raw input or folder provenance lost: %+v", detail)
 		}
 	}
-	status, _ := authedGet(t, httpServer, token, "/v1/threads?person=missing&limit=10")
+	status, _ := send(t, httpServer.Config.Handler, token, http.MethodGet, "/v1/threads?person=missing&limit=10", "")
 	if status != 422 {
 		t.Fatalf("unknown filter contact returned %d", status)
 	}

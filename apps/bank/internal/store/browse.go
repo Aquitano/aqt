@@ -5,10 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/aquitano/aqt/apps/bank/internal/fail"
-	"github.com/aquitano/aqt/apps/bank/internal/page"
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 )
 
@@ -25,9 +22,6 @@ type BrowseOpts struct {
 }
 
 func (o BrowseOpts) Validate() error {
-	if err := page.Check(o.Limit, 0); err != nil {
-		return err
-	}
 	if o.MailboxID < 0 || (o.MailboxID != 0 && o.Source == "") {
 		return fail.Invalidf("mailbox_id must be positive and requires a source")
 	}
@@ -69,14 +63,12 @@ func (s *Store) BrowseThreads(ctx context.Context, o BrowseOpts) ([]ThreadGroup,
 		return nil, err
 	}
 	var a args
-	var self []string
-	if err := s.pool.QueryRow(ctx, `select array(select case when a.source = '' then a.value_norm else a.source || chr(31) || a.value_norm end
-		from contact_aliases a join contacts c on c.id = a.contact_id where c.self)`).Scan(&self); err != nil {
+	self, err := values[string](ctx, s.pool, `select `+aliasKey+` from contact_aliases a join contacts c on c.id = a.contact_id where c.self`)
+	if err != nil {
 		return nil, err
 	}
 	var person []string
 	if o.Person != "" {
-		var err error
 		if person, err = s.ContactKeys(ctx, o.Person); err != nil {
 			return nil, err
 		}
@@ -114,22 +106,21 @@ func (s *Store) BrowseThreads(ctx context.Context, o BrowseOpts) ([]ThreadGroup,
 	walk += " and (m.thread_id = '' or not exists (select 1 from messages n where " + sameThread +
 		" and (n.sort_at, n.id) " + newer + " (m.sort_at, m.id)" + filters("n") + "))"
 	if !o.After.IsZero() {
-		var sortAt time.Time
-		var id int64
-		err := s.pool.QueryRow(ctx, `select sort_at, id from messages where ref = $1`, o.After.String()).Scan(&sortAt, &id)
-		if errors.Is(err, pgx.ErrNoRows) {
+		id, err := value[int64](ctx, s.pool, `select id from messages where ref = $1`, o.After.String())
+		if errors.Is(err, ErrNotFound) {
 			return nil, fail.Invalidf("after is not a message ref")
 		}
 		if err != nil {
 			return nil, err
 		}
-		walk += " and (m.sort_at, m.id) " + older + " (" + a.next(sortAt) + "::timestamptz, " + a.next(id) + "::bigint)"
+		last := a.next(id)
+		walk += " and (m.sort_at, m.id) " + older + " ((select sort_at from messages where id = " + last + "), " + last + ")"
 	}
 	thread := "(m.thread_id = '' and n.id = m.id or m.thread_id <> '' and " + sameThread + ")"
 	details := filters("n")
-	selfKeys := a.next(nonNil(self))
-	rows, err := s.pool.Query(ctx, `select m.source, m.thread_id, d.n, m.sent_at, m.ref, m.sender, coalesce(d.subject, ''),
-			left(m.body, 240), coalesce(d.members, '')
+	selfKeys := a.next(self)
+	return collect[ThreadGroup](ctx, s.pool, `select m.source, m.thread_id, d.n as count, coalesce(m.sent_at, `+noTime+`) as last_at, m.ref as last_ref,
+			m.sender, coalesce(d.subject, '') as subject, left(m.body, 240) as preview, coalesce(d.members, '') as members
 		from (select * from messages m where `+walk+`
 			order by m.sort_at `+order+`, m.id `+order+` limit `+a.next(o.Limit)+`) m
 		cross join lateral (select
@@ -142,17 +133,4 @@ func (s *Store) BrowseThreads(ctx context.Context, o BrowseOpts) ([]ThreadGroup,
 				where not bank_participants(s.source, s.sender, '{}') && `+selfKeys+`::text[]) as members
 		) d
 		order by m.sort_at `+order+`, m.id `+order, a...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ThreadGroup{}
-	for rows.Next() {
-		var g ThreadGroup
-		if err := rows.Scan(&g.Source, &g.ThreadID, &g.Count, optionalTime{&g.LastAt}, &g.LastRef, &g.Sender, &g.Subject, &g.Preview, &g.Members); err != nil {
-			return nil, err
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
 }

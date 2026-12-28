@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { streamIdOf, type JsonFileSource, type SourceRecordRow } from "@aqt/turnstash-core";
@@ -9,6 +7,7 @@ import { Effect, Option } from "effect";
 
 import { copilotNormalizer, copilotSource } from "../src/copilot/index.ts";
 import { readVscodeChat } from "../src/copilot/vscode.ts";
+import { discover, withFiles } from "./support.ts";
 
 const request = {
   requestId: "request-1",
@@ -37,24 +36,25 @@ const session = {
   requests: [request],
 };
 
-const withChat = async (
+const withChat = (
   name: string,
   content: string,
   check: (source: JsonFileSource) => Promise<void>,
-) => {
-  const directory = await mkdtemp(join(tmpdir(), "turnstash-vscode-"));
-  try {
-    const root = { path: directory, label: "copilot-vscode-chats" };
-    await Bun.write(
-      join(directory, "workspace", "workspace.json"),
-      JSON.stringify({ folder: "file:///work/demo" }),
-    );
-    await Bun.write(join(directory, "workspace", "chatSessions", name), content);
-    await check({ kind: "json", root, relativePath: `workspace/chatSessions/${name}` });
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-};
+  others: Readonly<Record<string, string>> = {},
+) =>
+  withFiles(
+    {
+      "workspace/workspace.json": JSON.stringify({ folder: "file:///work/demo" }),
+      [`workspace/chatSessions/${name}`]: content,
+      ...others,
+    },
+    (path) =>
+      check({
+        kind: "json",
+        root: { path, label: "copilot-vscode-chats" },
+        relativePath: `workspace/chatSessions/${name}`,
+      }),
+  );
 
 const read = async (source: JsonFileSource): Promise<ReadonlyArray<SourceRecordRow>> => {
   const records = await Effect.runPromise(
@@ -66,31 +66,26 @@ const read = async (source: JsonFileSource): Promise<ReadonlyArray<SourceRecordR
 };
 
 test("discovers saved chats without importing editor state or unrelated files", () =>
-  withChat("session-1.json", JSON.stringify(session), async (source) => {
-    await Bun.write(
-      join(source.root.path, "workspace", "chatEditingSessions", "session-1", "state.json"),
-      "{}",
-    );
-    await Bun.write(join(source.root.path, "workspace", "other.json"), "{}");
-    await mkdir(join(source.root.path, "workspace", "chatSessions", "nested"));
-    await Bun.write(
-      join(source.root.path, "workspace", "chatSessions", "nested", "ignored.json"),
-      "{}",
-    );
-    await Bun.write(join(source.root.path, "workspace", "chatSessions", "session-2.jsonl"), "{}");
-    const descriptors = await Effect.runPromise(
-      copilotSource.discover(source.root).pipe(Effect.provide(BunServices.layer)),
-    );
-    expect(descriptors.map((descriptor) => descriptor.relativePath)).toEqual([
-      "workspace/chatSessions/session-1.json",
-      "workspace/chatSessions/session-2.jsonl",
-    ]);
-    expect(
-      descriptors.every(
-        (descriptor) => descriptor.kind === "json" && descriptor.readRecords === readVscodeChat,
-      ),
-    ).toBe(true);
-  }));
+  withChat(
+    "session-1.json",
+    JSON.stringify(session),
+    async (source) => {
+      const descriptors = await discover(copilotSource, source.root);
+      expect(descriptors).toEqual(
+        ["session-1.json", "session-2.jsonl"].map((name) => ({
+          ...source,
+          relativePath: `workspace/chatSessions/${name}`,
+          readRecords: readVscodeChat,
+        })),
+      );
+    },
+    {
+      "workspace/chatEditingSessions/session-1/state.json": "{}",
+      "workspace/other.json": "{}",
+      "workspace/chatSessions/nested/ignored.json": "{}",
+      "workspace/chatSessions/session-2.jsonl": "{}",
+    },
+  ));
 
 test("extracts large saved snapshots into small turns and preserves the transcript", () =>
   withChat(

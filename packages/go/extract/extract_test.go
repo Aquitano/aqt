@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func write(t *testing.T, name string, content []byte) string {
@@ -108,18 +109,9 @@ func TestNormalizeTruncatesOnRuneBoundary(t *testing.T) {
 	if _, cut := normalize("é é é   ", 11); cut {
 		t.Error("text that fits, trailing spaces aside, was reported cut")
 	}
-	if strings.ContainsRune(got, '�') || !isValidUTF8(got) {
+	if !utf8.ValidString(got) {
 		t.Fatalf("truncation split a rune: %q", got)
 	}
-}
-
-func isValidUTF8(s string) bool {
-	for _, r := range s {
-		if r == '�' {
-			return false
-		}
-	}
-	return true
 }
 
 func TestFilePlainText(t *testing.T) {
@@ -318,8 +310,6 @@ func TestPDFDecompressionBombIsBounded(t *testing.T) {
 	}
 }
 
-// Options.Timeout used to never reach the text-layer path at all; the page
-// loop must notice a dead context.
 func TestPDFTextHonorsContext(t *testing.T) {
 	doc := onePagePDF(t, []byte("q Q"))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -486,5 +476,19 @@ func TestOCRDoesNotUpscaleSmallPDFPages(t *testing.T) {
 	text, cut, err := ocrPDF(t.Context(), pdf, Options{Tesseract: tess, PDFToPPM: ppm, OCRMaxPages: 1, MaxChars: 1024})
 	if err != nil || cut || strings.TrimSpace(text) != "300" {
 		t.Fatalf("one inch at 300 dpi: %q cut=%v err=%v", text, cut, err)
+	}
+}
+
+// Postgres refuses invalid UTF-8, so a cut through a multi-byte character
+// would fail the insert the cap is there to keep small.
+func TestTruncateRunesKeepsValidUTF8(t *testing.T) {
+	multi := strings.Repeat("é", 10)
+	for limit := 0; limit <= len(multi); limit++ {
+		if got := TruncateRunes(multi, limit); len(got) > limit || !utf8.ValidString(got) {
+			t.Fatalf("TruncateRunes(%d) = %q", limit, got)
+		}
+	}
+	if got := TruncateRunes("short", 64); got != "short" {
+		t.Errorf("text under the cap was changed: %q", got)
 	}
 }

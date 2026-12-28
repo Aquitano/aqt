@@ -15,8 +15,7 @@ import {
   T3BatchResult,
   Tombstone,
 } from "@aqt/turnstash-core";
-import { Schema } from "effect";
-import { Context } from "effect";
+import { Context, Schema, Struct } from "effect";
 import {
   HttpApi,
   HttpApiEndpoint,
@@ -146,11 +145,7 @@ export class MachineAuth extends HttpApiMiddleware.Service<
   error: Unauthorized,
 }) {}
 
-const RangeQuery = {
-  from: StatsFilter.fields.from,
-  to: StatsFilter.fields.to,
-  timeZone: StatsFilter.fields.timeZone,
-};
+const RangeQuery = Struct.pick(StatsFilter.fields, ["from", "to", "timeZone"]);
 
 export const health = HttpApiEndpoint.get("health", "/health", { success: Health });
 
@@ -161,34 +156,24 @@ export const ingestGroup = HttpApiGroup.make("ingest")
       success: IngestResult,
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("tombstones", "/tombstones", {
       query: { since: Schema.optionalKey(Iso) },
       success: Schema.Array(Tombstone),
     }),
-  )
-  .add(
     HttpApiEndpoint.get("repositories", "/repositories", {
       success: Schema.Array(RepositoryTask),
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("pushCommits", "/commits", {
       payload: CommitBatch,
       success: CommitBatchResult,
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("pushLimits", "/limits", {
       payload: LimitBatch,
       success: LimitBatchResult,
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("pushT3", "/t3", {
       payload: T3Batch,
       success: T3BatchResult,
@@ -198,7 +183,7 @@ export const ingestGroup = HttpApiGroup.make("ingest")
   .prefix("/ingest")
   .middleware(MachineAuth);
 
-export const readGroup = HttpApiGroup.make("read")
+const readGroup = HttpApiGroup.make("read")
   .add(
     HttpApiEndpoint.get("listBookmarks", "/bookmarks", {
       query: {
@@ -209,241 +194,171 @@ export const readGroup = HttpApiGroup.make("read")
       success: BookmarkPage,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("exportMarkdown", "/conversations/:id/export", {
       params: { id: Uuid },
       payload: MarkdownExportInput,
       success: MarkdownExport,
       error: [NotFound, BadRequest],
     }),
-  )
-  .add(HttpApiEndpoint.get("stats", "/stats", { query: StatsFilter, success: Stats }))
-  .add(
+    HttpApiEndpoint.get("stats", "/stats", { query: StatsFilter, success: Stats }),
     HttpApiEndpoint.get("statsOverall", "/stats/overall", { query: StatsFilter, success: Overall }),
-  )
-  .add(
     HttpApiEndpoint.get("statsDaily", "/stats/daily", { query: StatsFilter, success: StatsDaily }),
-  )
-  .add(HttpApiEndpoint.get("analysis", "/analysis", { query: StatsFilter, success: Analysis }))
-  .add(
+    HttpApiEndpoint.get("analysis", "/analysis", { query: StatsFilter, success: Analysis }),
     HttpApiEndpoint.get("cacheBreaks", "/analysis/cache-breaks", {
       query: StatsFilter,
       success: CacheBreakReport,
     }),
-  )
-  .add(HttpApiEndpoint.get("limits", "/limits", { query: LimitsQuery, success: LimitsReport }))
-  .add(
+    HttpApiEndpoint.get("limits", "/limits", { query: LimitsQuery, success: LimitsReport }),
     HttpApiEndpoint.get("limitsOverview", "/limits/overview", {
       query: LimitsQuery,
       success: LimitsOverview,
     }),
-  )
-  .add(HttpApiEndpoint.get("currentLimits", "/limits/current", { success: CurrentLimitsReport }))
-  .add(
+    HttpApiEndpoint.get("currentLimits", "/limits/current", { success: CurrentLimitsReport }),
     HttpApiEndpoint.get("limitDrain", "/limits/drain", {
       query: LimitDrainQuery,
       success: LimitDrain,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("listConversations", "/conversations", {
       query: ConversationListQuery,
       success: ConversationPage,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getConversation", "/conversations/:id", {
       params: { id: Uuid },
       success: ConversationDetail,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getMessages", "/conversations/:id/messages", {
       params: { id: Uuid },
       query: MessageQuery,
       success: MessagePage,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getToolOutput", "/tools/:id/output", {
       params: { id: Uuid },
       success: Schema.Struct({ output: Schema.NullOr(Schema.String) }),
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getBlob", "/blobs/:sha256", {
       params: { sha256: ContentHash },
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getRequest", "/requests/:id", {
       params: { id: Uuid },
       success: RequestDetail,
       error: NotFound,
     }),
-  )
-  .add(HttpApiEndpoint.get("search", "/search", { query: SearchQuery, success: SearchResult }))
-  .add(
+    HttpApiEndpoint.get("search", "/search", { query: SearchQuery, success: SearchResult }),
     HttpApiEndpoint.post("query", "/query", {
       payload: QueryInput,
       success: QueryResult,
       error: BadRequest,
     }),
-  )
-  .add(HttpApiEndpoint.get("listMachines", "/machines", { success: Schema.Array(MachineSummary) }))
-  .add(
+    HttpApiEndpoint.get("listMachines", "/machines", { success: Schema.Array(MachineSummary) }),
     HttpApiEndpoint.get("machineRoster", "/machines/roster", {
       success: Schema.Array(MachineRosterEntry),
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getMachine", "/machines/:id", {
       params: { id: Uuid },
       query: RangeQuery,
       success: MachineDetail,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("projectKeys", "/archive/projects", {
       query: StatsFilter,
       success: Schema.Array(Schema.String),
     }),
-  )
-  .add(
     HttpApiEndpoint.get("listProjects", "/projects", {
       query: RangeQuery,
       success: Schema.Array(ProjectRow),
     }),
-  )
-  .add(
     HttpApiEndpoint.get("getProject", "/projects/:key", {
       params: { key: NulFreeString },
       query: RangeQuery,
       success: ProjectDetail,
       error: NotFound,
     }),
+    HttpApiEndpoint.get("listPlans", "/plans", { success: Schema.Array(SubscriptionPlan) }),
   )
-  .add(HttpApiEndpoint.get("listPlans", "/plans", { success: Schema.Array(SubscriptionPlan) }))
   .middleware(ReadAuth);
 
-export const adminGroup = HttpApiGroup.make("admin")
+const adminGroup = HttpApiGroup.make("admin")
   .add(
     HttpApiEndpoint.post("createBookmark", "/bookmarks", {
       payload: BookmarkInput,
       success: BookmarkView,
       error: [NotFound, BadRequest],
     }),
-  )
-  .add(
     HttpApiEndpoint.patch("updateBookmark", "/bookmarks/:id", {
       params: { id: Uuid },
       payload: Schema.Struct({ note: BookmarkNote }),
       success: BookmarkView,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.delete("deleteBookmark", "/bookmarks/:id", {
       params: { id: Uuid },
       success: HttpApiSchema.NoContent,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("enroll", "/enroll", { payload: EnrollRequest, success: EnrollResponse }),
-  )
-  .add(
     HttpApiEndpoint.delete("deleteConversation", "/conversations/:id", {
       params: { id: Uuid },
       success: HttpApiSchema.NoContent,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("createPlan", "/plans", {
       payload: SubscriptionPlanInput,
       success: SubscriptionPlan,
       error: [PlanOverlap, PlanEndsBeforeStart],
     }),
-  )
-  .add(
     HttpApiEndpoint.patch("updatePlan", "/plans/:id", {
       params: { id: Uuid },
       payload: SubscriptionPlanPatch,
       success: SubscriptionPlan,
       error: [NotFound, PlanOverlap, PlanEndsBeforeStart],
     }),
-  )
-  .add(
     HttpApiEndpoint.post("changePlan", "/plans/:id/change", {
       params: { id: Uuid },
       payload: SubscriptionPlanChange,
       success: SubscriptionPlan,
       error: [NotFound, PlanOverlap, PlanEndsBeforeStart],
     }),
-  )
-  .add(
     HttpApiEndpoint.delete("deletePlan", "/plans/:id", {
       params: { id: Uuid },
       success: HttpApiSchema.NoContent,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("listCatalogs", "/pricing/catalogs", {
       success: Schema.Array(PricingCatalogView),
     }),
-  )
-  .add(
     HttpApiEndpoint.post("refreshPricing", "/pricing/refresh", {
       success: PricingCatalogView,
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.post("revalue", "/pricing/revalue", {
       payload: Schema.Struct({ catalogVersion: NulFreeString }),
       success: Schema.Struct({ queued: Schema.Boolean }),
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("listRules", "/pricing/rules", { success: Schema.Array(PricingRuleView) }),
-  )
-  .add(
     HttpApiEndpoint.put("upsertRule", "/pricing/rules", {
       payload: PricingRuleInput,
       success: PricingRuleView,
       error: BadRequest,
     }),
-  )
-  .add(
     HttpApiEndpoint.delete("deleteRule", "/pricing/rules", {
       query: { model: NulFreeString },
       success: HttpApiSchema.NoContent,
       error: NotFound,
     }),
-  )
-  .add(
     HttpApiEndpoint.get("listUnpricedModels", "/pricing/unpriced", {
       success: Schema.Array(UnpricedModelRow),
     }),
-  )
-  .add(HttpApiEndpoint.get("listTokens", "/tokens", { success: Schema.Array(ApiTokenView) }))
-  .add(
+    HttpApiEndpoint.get("listTokens", "/tokens", { success: Schema.Array(ApiTokenView) }),
     HttpApiEndpoint.post("createToken", "/tokens", {
       payload: Schema.Struct({ name: NulFreeString, scopes: Schema.Array(TokenScope) }),
       success: ApiTokenCreated,
     }),
-  )
-  .add(
     HttpApiEndpoint.delete("deleteToken", "/tokens/:id", {
       params: { id: Uuid },
       success: HttpApiSchema.NoContent,

@@ -4,9 +4,6 @@ import Foundation
 import IOBluetooth
 import NotchCore
 
-/// Bluetooth device battery via `system_profiler SPBluetoothDataType -json`
-/// (off-main, cached). Connect events come from IOBluetooth notifications and
-/// emit a "device connected" activity, then trigger a rescan for battery levels.
 @MainActor
 @Observable
 final class BluetoothBatteryManager: NSObject {
@@ -35,7 +32,6 @@ final class BluetoothBatteryManager: NSObject {
         }
     }
 
-    /// View-driven (e.g. on expand) so battery is fresh without polling.
     func refresh() {
         guard !scanning else { return }
         scanning = true
@@ -47,9 +43,7 @@ final class BluetoothBatteryManager: NSObject {
         }
     }
 
-    /// IOBluetooth delivers this ObjC callback on its own notification thread, not
-    /// main, so read the device name here and hop to the main actor before touching
-    /// published activity state or kicking off a rescan.
+    /// IOBluetooth calls this on its own notification thread.
     @objc private nonisolated func deviceConnected(
         _: IOBluetoothUserNotification,
         fromDevice device: IOBluetoothDevice
@@ -72,39 +66,15 @@ final class BluetoothBatteryManager: NSObject {
         }
     }
 
-    // MARK: - system_profiler
-
     private nonisolated static func scan() -> [BluetoothDevice]? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        process.arguments = ["SPBluetoothDataType", "-json"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-        } catch {
+        let result = try? Subprocess.run(
+            "/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"], timeout: 8
+        )
+        guard let result, !result.timedOut else {
+            Log.widgets.error("Bluetooth scan timed out or did not start")
             return nil
         }
-        let deadline = Date().addingTimeInterval(8)
-        while process.isRunning, Date() < deadline {
-            usleep(50000)
-        }
-        guard !process.isRunning else {
-            process.terminate()
-            let terminationDeadline = Date().addingTimeInterval(1)
-            while process.isRunning, Date() < terminationDeadline {
-                usleep(20000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
-            Log.widgets.error("Bluetooth scan timed out")
-            return nil
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else { return nil }
-        return parse(data)
+        return result.status == 0 ? parse(result.output) : nil
     }
 
     private nonisolated static func parse(_ data: Data) -> [BluetoothDevice] {
@@ -125,8 +95,7 @@ final class BluetoothBatteryManager: NSObject {
                     batteryMain: percent(props["device_batteryLevelMain"]),
                     batteryLeft: percent(props["device_batteryLevelLeft"]),
                     batteryRight: percent(props["device_batteryLevelRight"]),
-                    batteryCase: percent(props["device_batteryLevelCase"]),
-                    isConnected: true
+                    batteryCase: percent(props["device_batteryLevelCase"])
                 ))
             }
         }
@@ -163,4 +132,14 @@ final class BluetoothBatteryManager: NSObject {
         }
         return "wave.3.right.circle.fill"
     }
+}
+
+struct BluetoothDevice: Identifiable, Equatable {
+    let id: String // address or registry id
+    var name: String
+    var symbol: String
+    var batteryMain: Int?
+    var batteryLeft: Int?
+    var batteryRight: Int?
+    var batteryCase: Int?
 }

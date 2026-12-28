@@ -19,8 +19,6 @@ import Foundation
 package enum T3Wire {
     package static let subscribeShellMethod = "orchestration.subscribeShell"
 
-    // MARK: - Client -> server frames
-
     package static func subscribeShellRequest(id: String) -> Data {
         frame([
             "_tag": "Request",
@@ -38,8 +36,6 @@ package enum T3Wire {
     private static func frame(_ object: [String: Any]) -> Data {
         (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
     }
-
-    // MARK: - Server -> client frames
 
     package static func decodeFrames(_ data: Data) -> [T3ServerMessage] {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
@@ -107,8 +103,7 @@ package enum T3Wire {
         }
     }
 
-    /// Shared by the ws stream's snapshot item and the HTTP fallback route —
-    /// `GET /api/orchestration/shell` returns this same shape bare.
+    /// `GET /api/orchestration/shell` returns this same shape.
     private static func snapshotItem(from snapshot: [String: Any]) -> (item: T3ShellItem?, drift: Bool) {
         let rawThreads = snapshot["threads"] as? [Any] ?? []
         let projects = (snapshot["projects"] as? [Any] ?? [])
@@ -120,8 +115,7 @@ package enum T3Wire {
         )
     }
 
-    /// Decode the HTTP shell-snapshot response (the polling fallback when the
-    /// ws framing breaks). nil item = the response wasn't a shell snapshot.
+    /// nil item: the response wasn't a shell snapshot.
     package static func shellSnapshotResponse(_ data: Data) -> (item: T3ShellItem?, drift: Bool) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["threads"] != nil || object["projects"] != nil
@@ -131,11 +125,7 @@ package enum T3Wire {
         return snapshotItem(from: object)
     }
 
-    // MARK: - Server version gate
-
-    /// The newest t3 server version this wire layer has been verified against.
-    /// A newer server doesn't block anything — it's logged, and named in the
-    /// drift report when decoding actually breaks.
+    /// A newer server blocks nothing; it is named in the drift report when decoding breaks.
     package static let verifiedServerVersion = "0.0.35"
 
     /// Numeric-component comparison ("0.0.40" > "0.0.35"); non-numeric parts
@@ -156,8 +146,6 @@ package enum T3Wire {
     private static func numericComponents(_ version: String) -> [Int] {
         version.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
     }
-
-    // MARK: - Auth plumbing (pure request-building)
 
     /// Accepts a full pairing URL (`http://host:port/pair#token=…`, as printed
     /// by `t3 pair` / shown as its QR code) or a bare bootstrap credential.
@@ -181,9 +169,7 @@ package enum T3Wire {
         return (credential: token, baseURL: base.url)
     }
 
-    /// RFC 8693 token-exchange body trading a pairing credential for a bearer
-    /// token. Requests only `orchestration:read` — the notch watches, it never
-    /// operates.
+    /// RFC 8693 token exchange. Requests only `orchestration:read`: the notch watches, it never operates.
     package static func tokenExchangeBody(credential: String) -> Data {
         var components = URLComponents()
         components.queryItems = [
@@ -197,13 +183,8 @@ package enum T3Wire {
         return Data((components.percentEncodedQuery ?? "").utf8)
     }
 
-    // MARK: - Session mapping + event diff
-
-    /// One t3 thread as an `AgentSession`, or nil when it shouldn't be listed
-    /// (archived, or no live runtime). `previous` preserves `startedAt` across
-    /// updates so uptime doesn't reset on every event. Session ids are prefixed
-    /// with the environment id so two servers' threads can never collide, and
-    /// the row badge names the machine the session runs on.
+    /// nil when it should not be listed. `previous` keeps `startedAt` stable, and ids carry the environment id so
+    /// two servers cannot collide.
     package static func session(
         for thread: T3Thread,
         project: T3Project?,
@@ -229,9 +210,7 @@ package enum T3Wire {
         return session
     }
 
-    /// t3 session status -> our `AgentStatus`. Threads with no live runtime
-    /// (idle, stopped, errored, or no session row) are hidden — t3 keeps every
-    /// historical thread around, and the Agents tab is a list of what's running.
+    /// t3 keeps every historical thread, so threads without a live runtime are hidden.
     package static func status(of thread: T3Thread) -> AgentStatus? {
         guard !thread.archived else { return nil }
         if thread.needsUser {
@@ -245,9 +224,7 @@ package enum T3Wire {
         }
     }
 
-    /// Notify-worthy transitions between two published session maps. The caller
-    /// suppresses this for the initial snapshot so reconnecting never replays
-    /// notifications for sessions that were already running.
+    /// The caller skips this for the first snapshot, so reconnecting never replays notifications.
     package static func events(
         previous: [String: AgentSession],
         current: [String: AgentSession]
@@ -272,11 +249,7 @@ package enum T3Wire {
     }
 }
 
-/// One paired t3 server ("execution environment" in t3's model — each server
-/// owns its own projects and threads; the desktop app's local backend and a
-/// remote box are separate environments). `id` is the server's stable
-/// environmentId from its descriptor; the bearer token lives in the Keychain
-/// under `tokenAccount`, never in defaults.
+/// `id` is the server's stable environmentId; the bearer token lives in the Keychain under `tokenAccount`.
 package struct T3Environment: Codable, Equatable, Identifiable {
     package let id: String
     package var label: String
@@ -362,7 +335,6 @@ package struct T3Thread: Equatable {
     /// Raw t3 session status ("starting" | "running" | "ready" | "idle" |
     /// "interrupted" | "stopped" | "error"), nil when the thread has no session.
     package var sessionStatus: String?
-    /// Underlying agent driving the thread (e.g. "claude-code"), for the badge.
     package var providerName: String?
     package var updatedAt: Date?
 
@@ -389,8 +361,7 @@ package struct T3Thread: Equatable {
     }
 }
 
-/// The client-side fold of t3's shell stream: a snapshot replaces everything,
-/// upsert/remove events patch in place.
+/// A snapshot replaces everything; upsert and remove events patch in place.
 package struct T3ShellState {
     package init() {}
     package private(set) var projects: [String: T3Project] = [:]
@@ -415,7 +386,6 @@ package struct T3ShellState {
         }
     }
 
-    /// Map the current shell into sessions keyed by session id.
     package func sessions(
         environment: T3Environment,
         previous: [String: AgentSession],

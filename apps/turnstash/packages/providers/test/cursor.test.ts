@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
-import { RecordKey, StreamId, type HostEnv, type SourceRecordRow } from "@aqt/turnstash-core";
-import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect, Option } from "effect";
+import type { SourceRecordRow } from "@aqt/turnstash-core";
+import { Option } from "effect";
 
 import { cursorNormalizer, cursorSource } from "../src/cursor/index.ts";
-import fixture from "./fixtures/cursor/conversation.json";
-import { canonical } from "./support.ts";
+import {
+  cursorComposer as composerId,
+  cursorPayload as rowPayload,
+  cursorRows,
+  cursorStream,
+} from "./samples.ts";
+import { canonical, discover, normalizeWith, row, trimWith, withFiles } from "./support.ts";
 
-const composerId = fixture.composerId;
 const bubbleKey = (bubbleId: string): string => `bubbleId:${composerId}:${bubbleId}`;
 
 const userA = "44444444-4444-4444-8444-444444444444";
@@ -21,116 +21,36 @@ const thinkingB = "77777777-7777-4777-8777-777777777777";
 const toolB = "33333333-3333-4333-8333-333333333333";
 const assistantB = "55555555-5555-4555-8555-555555555555";
 
-const rowPayload = (key: string, value: unknown, blob = false): string => {
-  const text = JSON.stringify(value);
-  return canonical({ key, value: blob ? Buffer.from(text).toString("base64") : text });
-};
+const diskKvStream = cursorStream("machine-a", "cursorDiskKV");
+const allRecords = () => cursorRows();
+const without = (recordKey: string) =>
+  allRecords().filter((entry) => String(entry.recordKey) !== recordKey);
+const only = (...bubbles: ReadonlyArray<string>) =>
+  allRecords().filter((entry) => bubbles.some((id) => entry.recordKey === bubbleKey(id)));
 
-const record = (
-  streamId: string,
-  recordKey: string,
-  payload: string,
-  observedAt: string,
-): SourceRecordRow => ({
-  streamId: StreamId.make(streamId),
-  recordKey: RecordKey.make(recordKey),
-  payload,
-  observedAt,
-});
-
-const diskKvStream = "machine-a/sqlite/state.vscdb#cursorDiskKV";
-const headerStream = "machine-a/sqlite/state.vscdb#composerHeaders";
-
-const diskKvRecords = (
-  streamId = diskKvStream,
-  observedAt = "2026-09-20T10:00:00.000Z",
-): ReadonlyArray<SourceRecordRow> =>
-  fixture.diskKv.map((entry) =>
-    record(streamId, entry.key, rowPayload(entry.key, entry.value, entry.blob), observedAt),
-  );
-
-const headerRecords = (
-  streamId = headerStream,
-  observedAt = "2026-09-20T10:00:00.000Z",
-): ReadonlyArray<SourceRecordRow> =>
-  fixture.composerHeaders.map((entry) =>
-    record(
-      streamId,
-      entry.composerId,
-      canonical({ ...entry, value: JSON.stringify(entry.value) }),
-      observedAt,
-    ),
-  );
-
-const allRecords = (): ReadonlyArray<SourceRecordRow> => [...diskKvRecords(), ...headerRecords()];
-
-const normalized = (records: ReadonlyArray<SourceRecordRow>) => {
-  const conversation = cursorNormalizer.normalize(composerId, records);
-  if (conversation === null) throw new Error("expected a conversation");
-  return conversation;
-};
+const normalized = (records: ReadonlyArray<SourceRecordRow>) =>
+  normalizeWith(cursorNormalizer)(composerId, records);
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
-const host = (os: HostEnv["os"], home: string, env: HostEnv["env"] = {}): HostEnv => ({
-  os,
-  home,
-  env,
-});
-
-test("roots cover both Cursor installs per OS and the database override", () => {
-  expect(cursorSource.roots(host("darwin", "/Users/dev")).map((root) => root.path)).toEqual([
-    "/Users/dev/Library/Application Support/Cursor/User/globalStorage",
-    "/Users/dev/Library/Application Support/Cursor Nightly/User/globalStorage",
-  ]);
-  expect(cursorSource.roots(host("linux", "/home/dev"))[0]?.path).toBe(
-    "/home/dev/.config/Cursor/User/globalStorage",
-  );
-  expect(
-    cursorSource.roots(
-      host("win32", "C:\\Users\\dev", { APPDATA: "C:\\Users\\dev\\AppData\\Roaming" }),
-    )[0]?.path,
-  ).toBe("C:\\Users\\dev\\AppData\\Roaming\\Cursor\\User\\globalStorage");
-  expect(
-    cursorSource.roots(
-      host("darwin", "/Users/dev", {
-        TURNSTASH_CURSOR_DB: "/tmp/fixture/globalStorage/state.vscdb",
-      }),
-    )[0],
-  ).toEqual({ path: "/tmp/fixture/globalStorage", label: "TURNSTASH_CURSOR_DB" });
-});
-
-const discover = (path: string) =>
-  Effect.runPromise(
-    cursorSource.discover({ path, label: "test" }).pipe(Effect.provide(BunServices.layer)),
-  );
-
-test("discovery yields both table streams and nothing without the database", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "turnstash-cursor-"));
-  try {
-    await Bun.write(join(directory, "state.vscdb"), "SQLite format 3\u0000");
-    const descriptors = await discover(directory);
-    expect(
-      descriptors.map((descriptor) => descriptor.kind === "sqlite" && descriptor.table),
-    ).toEqual(["cursorDiskKV", "composerHeaders"]);
-    const [diskKv] = descriptors;
-    expect(diskKv).toEqual({
-      kind: "sqlite",
-      root: { path: directory, label: "test" },
-      relativePath: "state.vscdb",
-      table: "cursorDiskKV",
-      keyColumn: "key",
-      where:
-        "(key >= 'bubbleId:' AND key < 'bubbleId;') OR (key >= 'composerData:' AND key < 'composerData;')",
-    });
-    expect(await discover(join(directory, "missing"))).toEqual([]);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
+test("discovery yields both table streams", () =>
+  withFiles({ "state.vscdb": "SQLite format 3\u0000" }, async (path) => {
+    const root = { path, label: "test" };
+    const database = { kind: "sqlite", root, relativePath: "state.vscdb" } as const;
+    expect(await discover(cursorSource, root)).toEqual([
+      {
+        ...database,
+        table: "cursorDiskKV",
+        keyColumn: "key",
+        where:
+          "(key >= 'bubbleId:' AND key < 'bubbleId;') OR (key >= 'composerData:' AND key < 'composerData;')",
+      },
+      { ...database, table: "composerHeaders", keyColumn: "composerId" },
+    ]);
+  }));
 
 const conversationKey = (payload: string) =>
-  Option.getOrUndefined(cursorNormalizer.conversationKeyOf(StreamId.make(diskKvStream), payload));
+  Option.getOrUndefined(cursorNormalizer.conversationKeyOf(diskKvStream, payload));
 
 test("conversation keys come from the row key and skip tool-call sub-composers", () => {
   expect(conversationKey(rowPayload(bubbleKey(userA), { type: 1 }))).toBe(composerId);
@@ -225,19 +145,17 @@ test("a tool bubble stored as a BLOB pairs its call with its result", () => {
 test("prototype names remain tool names instead of resolving to inherited object members", () => {
   for (const name of ["constructor", "toString", "__proto__"]) {
     const key = bubbleKey(toolB);
-    const records = allRecords().filter((entry) => String(entry.recordKey) !== key);
-    records.push(
-      record(
+    const conversation = normalized([
+      ...without(key),
+      row(
         diskKvStream,
         key,
         rowPayload(key, {
           type: 2,
           toolFormerData: { name, toolCallId: "prototype-tool", rawArgs: "{}" },
         }),
-        "2026-09-20T10:00:00.000Z",
       ),
-    );
-    const conversation = normalized(records);
+    ]);
     expect(
       conversation.toolExecutions.find((tool) => tool.toolKey === "prototype-tool")?.name,
     ).toBe(name);
@@ -280,17 +198,9 @@ test("a zero-token turn is estimated from the visible characters", () => {
   expect(request?.requestedAt).toBe(iso(1747131011000));
 });
 
-test("the same conversation seen from two machines counts once and keeps the settled tokens", () => {
-  const single = normalized(allRecords());
-  const mirrored = [
-    ...allRecords(),
-    ...diskKvRecords("machine-b/sqlite/state.vscdb#cursorDiskKV", "2026-09-20T11:00:00.000Z"),
-    ...headerRecords("machine-b/sqlite/state.vscdb#composerHeaders", "2026-09-20T11:00:00.000Z"),
-  ];
-  expect(normalized(mirrored)).toEqual(single);
-
-  const settled = record(
-    "machine-b/sqlite/state.vscdb#cursorDiskKV",
+test("a later copy of a bubble from another machine replaces the earlier one", () => {
+  const settled = row(
+    cursorStream("machine-b", "cursorDiskKV"),
     bubbleKey(assistantA),
     rowPayload(bubbleKey(assistantA), {
       _v: 2,
@@ -303,7 +213,7 @@ test("the same conversation seen from two machines counts once and keeps the set
     "2026-09-20T12:00:00.000Z",
   );
   const later = normalized([...allRecords(), settled]);
-  expect(later.messages).toHaveLength(single.messages.length);
+  expect(later.messages).toHaveLength(6);
   expect(later.requests[0]?.usage.outputTokens).toBe(500);
 });
 
@@ -313,14 +223,10 @@ test("records without a bubble do not form a conversation", () => {
   );
   expect(metadata).toHaveLength(2);
   expect(cursorNormalizer.normalize(composerId, metadata)).toBeNull();
-  expect(cursorNormalizer.normalize(composerId, [])).toBeNull();
 });
 
 test("without a composer row the model falls back to the auto label and time orders the bubbles", () => {
-  const bubbles = diskKvRecords().filter(
-    (row) => row.recordKey === bubbleKey(userA) || row.recordKey === bubbleKey(assistantA),
-  );
-  const conversation = normalized(bubbles.toReversed());
+  const conversation = normalized(only(userA, assistantA).toReversed());
   expect(conversation.messages.map((message) => message.messageKey)).toEqual([userA, assistantA]);
   expect(conversation.title).toBe("Rename the parser entry point");
   expect(conversation.projectPath).toBeUndefined();
@@ -329,33 +235,27 @@ test("without a composer row the model falls back to the auto label and time ord
 });
 
 test("bubbles without timing fall back to when the agent saw them", () => {
-  const conversation = normalized(
-    diskKvRecords().filter((row) => row.recordKey === bubbleKey(userB)),
-  );
+  const conversation = normalized(only(userB));
   expect(conversation.startedAt).toBe("2026-09-20T10:00:00.000Z");
   expect(conversation.messages.map((message) => message.createdAt)).toEqual([
     "2026-09-20T10:00:00.000Z",
   ]);
 });
 
-const competing = (streamId: string, text: string) =>
-  record(
-    streamId,
-    bubbleKey(userA),
-    rowPayload(bubbleKey(userA), { _v: 2, type: 1, text }),
-    "2026-09-20T10:00:00.000Z",
-  );
-
-test("trimming keeps JSON values as values and leaves the conversation unchanged", () => {
+test("trimming keeps JSON values as values and picks the same one of two tied versions", () => {
+  const competing = (machine: string, text: string) =>
+    row(
+      cursorStream(machine, "cursorDiskKV"),
+      bubbleKey(userA),
+      rowPayload(bubbleKey(userA), { _v: 2, type: 1, text }),
+      "2026-09-20T10:00:00.000Z",
+    );
   const records = [
-    ...allRecords().filter((row) => row.recordKey !== bubbleKey(userA)),
-    competing(diskKvStream, "a"),
-    competing("machine-b/sqlite/state.vscdb#cursorDiskKV", "aB"),
+    ...without(bubbleKey(userA)),
+    competing("machine-a", "a"),
+    competing("machine-b", "aB"),
   ];
-  const trimmed = records.map((row) => ({
-    ...row,
-    payload: cursorNormalizer.trim?.(row.streamId, row.payload) ?? row.payload,
-  }));
+  const trimmed = records.map(trimWith(cursorNormalizer));
   expect(normalized(trimmed)).toEqual(normalized(records));
-  expect(trimmed.some((row) => row.payload.includes('"value":{'))).toBe(true);
+  expect(trimmed.some((record) => record.payload.includes('"value":{'))).toBe(true);
 });

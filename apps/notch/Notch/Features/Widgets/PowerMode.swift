@@ -1,12 +1,8 @@
 import AppKit
 import NotchCore
 
-/// One-tap Low Power Mode via the Shortcuts bridge: macOS has no public API to
-/// write Low Power Mode, so the app runs a user-installed shortcut wrapping the
-/// system "Set Low Power Mode" action. A pre-signed copy ships in the bundle
-/// and Settings offers the one-time import. The state change itself flows back
-/// through `NSProcessInfoPowerStateDidChange` into `BatteryManager`, so the UI
-/// reflects reality, not the button press.
+/// macOS has no public API to set Low Power Mode, so this runs a user-installed shortcut; a signed copy ships in
+/// the bundle. The state comes back through `NSProcessInfoPowerStateDidChange`.
 @MainActor
 @Observable
 final class PowerModeController {
@@ -26,10 +22,7 @@ final class PowerModeController {
     func refreshAvailability() {
         guard refreshTask == nil else { return }
         refreshTask = Task.detached(priority: .utility) { [weak self] in
-            let names = ShortcutsManager.execute(["list"])?.output
-                .split(separator: "\n")
-                .map(String.init) ?? []
-            let installed = names.contains(Self.shortcutName)
+            let installed = ShortcutsManager.installed().contains(Self.shortcutName)
             guard let self else { return }
             await MainActor.run {
                 self.shortcutInstalled = installed
@@ -38,7 +31,6 @@ final class PowerModeController {
         }
     }
 
-    /// Open the bundled signed shortcut so the Shortcuts app offers the import.
     func installShortcut() {
         guard let url = Bundle.main.url(forResource: Self.shortcutName, withExtension: "shortcut") else {
             Log.app.error("Bundled Low Power Mode shortcut missing from Resources")
@@ -60,12 +52,12 @@ final class PowerModeController {
         }
         isToggling = true
         Task.detached(priority: .userInitiated) { [weak self] in
-            let result = ShortcutsManager.execute(["run", Self.shortcutName])
+            let result = try? Subprocess.run(ShortcutsManager.cli, ["run", Self.shortcutName])
             guard let self else { return }
             await MainActor.run {
                 self.isToggling = false
                 guard result?.status != 0 else { return }
-                let detail = result?.errorOutput.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let detail = result?.errorText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 self.activities.peek(
                     title: "Low Power Mode failed",
                     message: detail.isEmpty ? "The shortcut did not run" : detail,

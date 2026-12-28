@@ -1,4 +1,5 @@
 import { type Column, getTableColumns, type SQL, sql, type Table } from "drizzle-orm";
+import { Struct } from "effect";
 
 type ColumnKey<T extends Table> = keyof T["_"]["columns"] & string;
 
@@ -22,6 +23,13 @@ const column = <T extends Table>(table: T, key: ColumnKey<T>): Column => {
 
 const excludedColumn = <T extends Table>(table: T, key: ColumnKey<T>): SQL =>
   sql`excluded.${sql.identifier(column(table, key).name)}`;
+
+/** Every column an upsert overwrites, which is all but the row's identity and what the caller sets itself. */
+export const columnsExcept = <T extends Table, K extends ColumnKey<T>>(
+  table: T,
+  kept: ReadonlyArray<K>,
+): ReadonlyArray<Exclude<ColumnKey<T>, K>> =>
+  Struct.keys(Struct.omit(getTableColumns(table), kept));
 
 export const excluded = <T extends Table, K extends ColumnKey<T>>(
   table: T,

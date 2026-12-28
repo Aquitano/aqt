@@ -1,9 +1,6 @@
-import NotchCore
 import SwiftUI
 
-/// One persistent scratch note. The overlay panel is non-activating and only
-/// key-capable on demand, so the editor latches the panel key while focused
-/// (mirroring the share-sheet latch) — without that, keystrokes never arrive.
+/// The overlay panel is only key-capable on demand, so the editor latches the panel key while focused.
 struct NoteWidgetView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(NoteManager.self) private var note
@@ -42,13 +39,13 @@ struct NoteWidgetView: View {
         .notchCard()
         .onChange(of: focused) { _, isFocused in
             if isFocused {
-                env.windowController?.beginTextEditing()
+                env.windowController?.beginKeyInteraction(.textEditing)
             } else {
-                env.windowController?.endTextEditing()
+                env.windowController?.endKeyInteraction(.textEditing)
             }
         }
         .onDisappear {
-            env.windowController?.endTextEditing()
+            env.windowController?.endKeyInteraction(.textEditing)
         }
     }
 }

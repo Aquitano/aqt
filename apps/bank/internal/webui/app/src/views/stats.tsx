@@ -1,23 +1,25 @@
 import { Badge } from "@aqt/ui/components/badge";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@aqt/ui/components/card";
 
-import type { SourceStat } from "@/lib/api";
+import { useStats } from "@/lib/api";
 import { fmtDay, SourceBadge } from "@/lib/format";
+import { navigate } from "@/lib/navigation";
 
-export function StatsView({
-  stats,
-  onOpenSource,
-}: {
-  stats: SourceStat[];
-  onOpenSource: (source: string) => void;
-}) {
+function openSource(source: string) {
+  navigate((params) => {
+    params.set("browseSource", source);
+    params.set("view", "browse");
+  });
+}
+
+export function StatsView() {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3 overflow-y-auto p-5">
-      {stats.map((s) => (
+      {useStats().data?.map((s) => (
         <Card
           key={s.source}
           className="cursor-pointer gap-3 py-4 transition-colors hover:border-primary/50"
-          onClick={() => onOpenSource(s.source)}
+          onClick={() => openSource(s.source)}
         >
           <CardHeader>
             <CardTitle>

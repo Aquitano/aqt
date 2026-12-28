@@ -2,12 +2,7 @@ import Foundation
 @testable import NotchCore
 import Testing
 
-/// `T3Wire` is the pure byte-level layer of the t3 integration, so the frame
-/// decode, the thread -> session mapping, and the event diff are table-tested
-/// here against hand-written wire fixtures (shapes taken from t3's contracts).
 struct T3WireTests {
-    // MARK: - Frame decoding
-
     private func chunkData(items: [[String: Any]], requestId: Any = "1") -> Data {
         try! JSONSerialization.data(withJSONObject: [
             "_tag": "Chunk", "requestId": requestId, "values": items,
@@ -77,7 +72,6 @@ struct T3WireTests {
             return
         }
         #expect(items == [.threadRemoved("t9")])
-        // A new benign kind next to a decodable item is not drift.
         #expect(!drift)
     }
 
@@ -120,7 +114,6 @@ struct T3WireTests {
     }
 
     @Test func shellSnapshotResponseDecodesBareSnapshotShape() throws {
-        // GET /api/orchestration/shell returns the snapshot struct directly.
         let data = try JSONSerialization.data(withJSONObject: [
             "snapshotSequence": 12,
             "projects": [["id": "p1", "title": "Demo", "workspaceRoot": "/tmp/demo"]],
@@ -168,8 +161,6 @@ struct T3WireTests {
         #expect(ack["requestId"] as? Int == 4)
     }
 
-    // MARK: - Status mapping
-
     @Test func statusMapping() {
         func status(_ dict: [String: Any]) -> AgentStatus? {
             T3Wire.status(of: T3Thread(dict)!)
@@ -179,7 +170,6 @@ struct T3WireTests {
         #expect(status(thread(id: "c", status: "ready")) == .finished)
         #expect(status(thread(id: "d", status: "running", approvals: true)) == .needsAttention)
         #expect(status(thread(id: "e", status: "ready", userInput: true)) == .needsAttention)
-        // Dormant or dead threads are hidden entirely.
         #expect(status(thread(id: "f", status: "idle")) == nil)
         #expect(status(thread(id: "g", status: "stopped")) == nil)
         #expect(status(thread(id: "h", status: nil)) == nil)
@@ -199,7 +189,6 @@ struct T3WireTests {
         #expect(session?.kind == .t3code)
         #expect(session?.project == "Demo")
         #expect(session?.gitBranch == "main")
-        // The badge names the machine; the underlying agent rides in detail.
         #expect(session?.terminalName == "ubuntu")
         #expect(session?.detail == "claude-code")
         #expect(session?.lastPrompt == "Fix the tests")
@@ -224,8 +213,6 @@ struct T3WireTests {
         #expect(second["t3-env1-t1"]?.startedAt == early)
         #expect(second["t3-env1-t1"]?.status == .finished)
     }
-
-    // MARK: - Event diff
 
     @Test func eventDiffEmitsStartedFinishedAttentionAndEnded() throws {
         var state = T3ShellState()
@@ -253,8 +240,6 @@ struct T3WireTests {
         let sessions = state.sessions(environment: environment, previous: [:], now: Date())
         #expect(T3Wire.events(previous: sessions, current: sessions).isEmpty)
     }
-
-    // MARK: - Pairing links
 
     @Test func pairingLinkParsesUrlWithFragmentToken() throws {
         let parsed = try #require(T3Wire.pairingLink("http://127.0.0.1:3773/pair#token=abc123"))

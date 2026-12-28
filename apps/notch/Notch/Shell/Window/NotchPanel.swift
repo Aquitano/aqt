@@ -1,21 +1,12 @@
 import AppKit
-import NotchCore
 
-/// Borderless, clear, non-activating panel that floats just above the menu bar.
-/// Passive overlay: it never steals focus except while presenting the AirDrop
-/// share sheet, which must anchor to a key-capable window.
+/// Never takes focus except while one of the key-capable interactions below runs.
 final class NotchPanel: NSPanel {
-    /// Flipped true only for the duration of an AirDrop / share interaction.
-    var presentingShareSheet = false
+    enum KeyInteraction {
+        case shareSheet, textEditing, tray, preview
+    }
 
-    /// Flipped true while the quick-note editor holds focus, so typing reaches it.
-    var editingText = false
-
-    /// Flipped while the tray owns keyboard selection/paste handling.
-    var interactingWithTray = false
-
-    /// Separate latch for the system Quick Look panel lifecycle.
-    var previewing = false
+    var keyInteractions: Set<KeyInteraction> = []
 
     init(contentRect: NSRect) {
         super.init(
@@ -42,7 +33,7 @@ final class NotchPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool {
-        presentingShareSheet || editingText || interactingWithTray || previewing
+        !keyInteractions.isEmpty
     }
 
     override var canBecomeMain: Bool {

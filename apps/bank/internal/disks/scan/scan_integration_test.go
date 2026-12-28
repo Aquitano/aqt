@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,10 +23,28 @@ import (
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 	"github.com/aquitano/aqt/apps/bank/internal/search"
 	"github.com/aquitano/aqt/apps/bank/internal/store"
-	"github.com/aquitano/aqt/apps/bank/internal/storetest"
 	"github.com/aquitano/aqt/packages/go/extract"
 	"github.com/aquitano/aqt/packages/go/pgschema/pgschematest"
 )
+
+// openScan opens a scan of the volume first scanned, for a test that drives
+// its phases itself. A test that fails before finish leaves it to the cleanup.
+func openScan(t *testing.T, st *store.Store, first Result, mountRoot, root string) (*remoteScan, *run, func(context.Context, string) error) {
+	t.Helper()
+	sc, err := catalogueOf(st).StartScan(t.Context(), first.Volume, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	finish := func(ctx context.Context, status string) error {
+		var err error
+		once.Do(func() { _, err = sc.Finish(ctx, status, store.PhaseTimes{}, ctx.Err()) })
+		return err
+	}
+	t.Cleanup(func() { _ = finish(context.Background(), "interrupted") })
+	return sc, &run{sc: sc, log: slog.New(slog.DiscardHandler), mountRoot: mountRoot,
+		folders: config.NewFolders(mountRoot, config.Default().Rules(first.Volume.ID, first.Volume.Label)), textsRead: map[int64]bool{}}, finish
+}
 
 func write(t *testing.T, root, rel, body string) {
 	t.Helper()
@@ -75,11 +94,7 @@ func find(t *testing.T, st *store.Store, query string) store.Hit {
 }
 
 func TestScanKeepsIdentityAcrossMoves(t *testing.T) {
-	eachTransport(t, testScanKeepsIdentityAcrossMoves)
-}
-
-func testScanKeepsIdentityAcrossMoves(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	ctx := context.Background()
 	root := t.TempDir()
 	write(t, root, "docs/Werkstudentenvertrag Element.pdf", "signed contract")
@@ -149,11 +164,7 @@ func testScanKeepsIdentityAcrossMoves(t *testing.T, catalogue newCatalogue) {
 }
 
 func TestDeletedFolderTakesItsFilesAlong(t *testing.T) {
-	eachTransport(t, testDeletedFolderTakesItsFilesAlong)
-}
-
-func testDeletedFolderTakesItsFilesAlong(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "old/report.txt", "quarterly")
 	write(t, root, "old/sub/deep.txt", "quarterly")
@@ -178,11 +189,7 @@ func testDeletedFolderTakesItsFilesAlong(t *testing.T, catalogue newCatalogue) {
 // A backup rotation: Latest becomes Old/2025 and Staging takes Latest's name,
 // so the old path of one folder is now another folder's.
 func TestRotatedFoldersKeepTheirFiles(t *testing.T) {
-	eachTransport(t, testRotatedFoldersKeepTheirFiles)
-}
-
-func testRotatedFoldersKeepTheirFiles(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "Data/Latest/monday.txt", "monday")
 	write(t, root, "Data/Staging/tuesday.txt", "tuesday")
@@ -208,11 +215,7 @@ func testRotatedFoldersKeepTheirFiles(t *testing.T, catalogue newCatalogue) {
 }
 
 func TestExclusionAddedAfterListingStopsHashing(t *testing.T) {
-	eachTransport(t, testExclusionAddedAfterListingStopsHashing)
-}
-
-func testExclusionAddedAfterListingStopsHashing(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "disk.iso", "image")
 	write(t, root, "notes.txt", "notes")
@@ -230,10 +233,8 @@ func testExclusionAddedAfterListingStopsHashing(t *testing.T, catalogue newCatal
 // The second of two hard links in a folder keeps its path as identity. Once
 // the first is gone, the second keeps its own row; created again, the first
 // gets its row back.
-func TestReappearingHardLinkScans(t *testing.T) { eachTransport(t, testReappearingHardLinkScans) }
-
-func testReappearingHardLinkScans(t *testing.T, catalogue newCatalogue) {
-	st, dsn := catalogue(t)
+func TestReappearingHardLinkScans(t *testing.T) {
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	a, b := filepath.Join(root, "a.txt"), filepath.Join(root, "b.txt")
 	write(t, root, "a.txt", "linked")
@@ -297,11 +298,7 @@ func scanUnder(t *testing.T, st *store.Store, root string, rel ...string) Result
 }
 
 func TestCrossDirectoryHardLinksKeepTheirPaths(t *testing.T) {
-	eachTransport(t, testCrossDirectoryHardLinksKeepTheirPaths)
-}
-
-func testCrossDirectoryHardLinksKeepTheirPaths(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	ctx := context.Background()
 	root := t.TempDir()
 	write(t, root, "a/nested/linked.txt", "shared bytes")
@@ -356,10 +353,8 @@ func testCrossDirectoryHardLinksKeepTheirPaths(t *testing.T, catalogue newCatalo
 
 // Only the destination is scanned and another link still holds the file. The
 // owner's path is gone, so its row moves.
-func TestMovedHardLinkKeepsItsRow(t *testing.T) { eachTransport(t, testMovedHardLinkKeepsItsRow) }
-
-func testMovedHardLinkKeepsItsRow(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+func TestMovedHardLinkKeepsItsRow(t *testing.T) {
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "old/moving.bin", "linked bytes")
 	for _, dir := range []string{"new", "other"} {
@@ -392,11 +387,7 @@ func testMovedHardLinkKeepsItsRow(t *testing.T, catalogue newCatalogue) {
 // A path kept as a link that went missing and then received the file by a
 // rename keeps its row, and the file's old path stops counting as present.
 func TestRenameOntoAMissingLinkVacatesTheOldPath(t *testing.T) {
-	eachTransport(t, testRenameOntoAMissingLinkVacatesTheOldPath)
-}
-
-func testRenameOntoAMissingLinkVacatesTheOldPath(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "a/vacate.bin", "linked bytes")
 	if err := os.Mkdir(filepath.Join(root, "b"), 0o755); err != nil {
@@ -420,11 +411,7 @@ func testRenameOntoAMissingLinkVacatesTheOldPath(t *testing.T, catalogue newCata
 // A path that cannot be reopened, here a folder name that is not valid
 // UTF-8, neither fails the scan nor gives up its row to another link.
 func TestHardLinksUnderInvalidNamesKeepTheirPaths(t *testing.T) {
-	eachTransport(t, testHardLinksUnderInvalidNamesKeepTheirPaths)
-}
-
-func testHardLinksUnderInvalidNamesKeepTheirPaths(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "b/linked.bin", "linked bytes")
 	for _, dir := range []string{"a\xff", "c\xff"} {
@@ -462,11 +449,7 @@ func zipOf(t *testing.T, files map[string]string) string {
 // Once both copies are rewritten, the old listing is found as a previous
 // version, which --current leaves out.
 func TestArchivesAreListedOncePerContent(t *testing.T) {
-	eachTransport(t, testArchivesAreListedOncePerContent)
-}
-
-func testArchivesAreListedOncePerContent(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	ctx := context.Background()
 	root := t.TempDir()
 	server := zipOf(t, map[string]string{"server.properties": "motd=hi", "deeper.zip": zipOf(t, map[string]string{"x.txt": "x"})})
@@ -526,11 +509,7 @@ func tarOf(t *testing.T, name string, modified time.Time) string {
 // Documents are read once per content and found by their words; configuration
 // keeps its name only, and text past the cap is kept and marked.
 func TestDocumentsAreReadForTheirWords(t *testing.T) {
-	eachTransport(t, testDocumentsAreReadForTheirWords)
-}
-
-func testDocumentsAreReadForTheirWords(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	ctx := context.Background()
 	root := t.TempDir()
 	write(t, root, "Verträge/Werkstudent.txt", "Arbeitszeit <zwanzig> Stunden & pro Woche")
@@ -563,7 +542,7 @@ func testDocumentsAreReadForTheirWords(t *testing.T, catalogue newCatalogue) {
 // The size cap is a skip, not a property of the content: raising it reads the
 // document on the next scan.
 func TestOversizedDocumentsWaitForTheCap(t *testing.T) {
-	st, _ := storetest.NewNamed(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "report.txt", "quarterly figures for the board")
 	capped := func(o *Options) { o.Config.Text.MaxBytes = 10 }
@@ -580,10 +559,8 @@ func TestOversizedDocumentsWaitForTheCap(t *testing.T) {
 
 // A scan's log tells its story: the start, each phase with its time and
 // counts, each document at debug, the end. The phase times reach the history.
-func TestScanLogsItsPhases(t *testing.T) { eachTransport(t, testScanLogsItsPhases) }
-
-func testScanLogsItsPhases(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+func TestScanLogsItsPhases(t *testing.T) {
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "notes.txt", "meeting notes")
 	var buf bytes.Buffer
@@ -616,23 +593,13 @@ func testScanLogsItsPhases(t *testing.T, catalogue newCatalogue) {
 }
 
 func TestDocumentReadFailureTriesAnotherCopy(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	ctx := context.Background()
 	root := t.TempDir()
 	write(t, root, "a.txt", "the same searchable contract")
 	write(t, root, "b.txt", "the same searchable contract")
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config.Text.MaxBytes = 1 })
-	sc, err := st.StartScan(ctx, first.Volume, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := false
-	t.Cleanup(func() {
-		if !finished {
-			_ = sc.Finish(context.Background(), "interrupted", nil)
-		}
-	})
-	r := &run{sc: localScan{sc}, log: slog.New(slog.DiscardHandler), mountRoot: root, rules: config.Default().Rules(first.Volume.ID, first.Volume.Label), textsRead: map[int64]bool{}, seen: map[int64]bool{}}
+	sc, r, finish := openScan(t, st, first, root, "")
 	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -640,8 +607,7 @@ func TestDocumentReadFailureTriesAnotherCopy(t *testing.T) {
 	if err := r.readTexts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	finished = true
-	if err := sc.Finish(ctx, "complete", nil); err != nil {
+	if err := finish(ctx, "complete"); err != nil {
 		t.Fatal(err)
 	}
 	if n := pgschematest.QueryInt(t, dsn, "select count(*) from texts where status = 'ok' and text = $1", "the same searchable contract"); n != 1 {
@@ -650,35 +616,24 @@ func TestDocumentReadFailureTriesAnotherCopy(t *testing.T) {
 	if n := pgschematest.QueryInt(t, dsn, "select count(*) from texts where status = 'failed'"); n != 0 {
 		t.Errorf("temporary read failure stored %d permanent failures", n)
 	}
-	if skips, err := st.Skips(ctx, sc.ID, "unreadable", "", 10); err != nil || len(skips) != 1 || skips[0].Path != "/a.txt" {
+	if skips, err := st.Skips(ctx, sc.ID(), "unreadable", "", 10); err != nil || len(skips) != 1 || skips[0].Path != "/a.txt" {
 		t.Errorf("unreadable skips %+v, %v; want only a.txt", skips, err)
 	}
 }
 
 func TestCancelledDocumentReadRemainsPending(t *testing.T) {
-	st, dsn := storetest.NewNamed(t)
+	st, dsn := servedCatalogue(t)
 	root := t.TempDir()
 	write(t, root, "report.txt", "a contract to retry after cancellation")
 	first := scanAt(t, st, root, testVolume, func(o *Options) { o.Config.Text.MaxBytes = 1 })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sc, err := st.StartScan(ctx, first.Volume, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	finished := false
-	t.Cleanup(func() {
-		if !finished {
-			_ = sc.Finish(context.Background(), "interrupted", nil)
-		}
-	})
-	r := &run{sc: localScan{sc}, log: slog.New(slog.DiscardHandler), mountRoot: root, rules: config.Default().Rules(first.Volume.ID, first.Volume.Label), textsRead: map[int64]bool{}, seen: map[int64]bool{}}
+	_, r, finish := openScan(t, st, first, root, "")
 	r.o.Progress = func(Progress) { cancel() }
 	if err := r.readTexts(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read: %v", err)
 	}
-	finished = true
-	if err := sc.Finish(context.WithoutCancel(ctx), "interrupted", nil); err != nil {
+	if err := finish(ctx, "interrupted"); err != nil {
 		t.Fatal(err)
 	}
 	if n := pgschematest.QueryInt(t, dsn, "select count(*) from texts"); n != 0 {
@@ -693,11 +648,7 @@ func TestCancelledDocumentReadRemainsPending(t *testing.T) {
 // tree again but opens only the files it did not hash and the documents it
 // did not read.
 func TestRerunAfterInterruptionReadsOnlyUnfinishedWork(t *testing.T) {
-	eachTransport(t, testRerunAfterInterruptionReadsOnlyUnfinishedWork)
-}
-
-func testRerunAfterInterruptionReadsOnlyUnfinishedWork(t *testing.T, catalogue newCatalogue) {
-	st, _ := catalogue(t)
+	st, _ := servedCatalogue(t)
 	root := t.TempDir()
 	for _, name := range []string{"a", "b", "c", "d"} {
 		write(t, root, name+".txt", "notes about "+name)

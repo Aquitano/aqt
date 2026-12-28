@@ -2,14 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/aquitano/aqt/apps/bank/internal/ref"
 )
@@ -125,7 +122,7 @@ func (s *Store) RetireMessages(ctx context.Context, o RetireOptions) (RetireResu
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 
-	rows, err := tx.Query(ctx, `
+	missing, err := values[string](ctx, tx, `
 		select distinct wanted.id from unnest($1::text[]) as wanted(id)
 		where not exists (select 1 from library_items i where i.id = wanted.id)
 		  and not exists (select 1 from library_activity a where a.id = wanted.id)
@@ -134,65 +131,37 @@ func (s *Store) RetireMessages(ctx context.Context, o RetireOptions) (RetireResu
 	if err != nil {
 		return res, err
 	}
-	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return res, err
-	}
 	if len(missing) > 0 {
 		return res, fmt.Errorf("replacement ids not in the library: %s", strings.Join(missing, ", "))
 	}
 
-	rows, err = tx.Query(ctx, `
-		select p, count(m.id),
+	res.Prefixes, err = collect[RetirePrefix](ctx, tx, `
+		select p as prefix, count(m.id) as messages,
 		       coalesce((select count(*) from attachments a join messages am on am.id = a.message_id
-		                 where am.source = $1 and starts_with(am.external_id, p)), 0)
+		                 where am.source = $1 and starts_with(am.external_id, p)), 0) as attachments
 		from unnest($2::text[]) with ordinality as prefixes(p, n)
 		left join messages m on m.source = $1 and starts_with(m.external_id, p)
 		group by p, n order by n`, o.Source, o.ExternalPrefixes)
 	if err != nil {
 		return res, err
 	}
-	for rows.Next() {
-		var p RetirePrefix
-		if err := rows.Scan(&p.Prefix, &p.Messages, &p.Attachments); err != nil {
-			rows.Close()
-			return res, err
-		}
-		p.Samples = []RetiredMessage{}
-		res.Messages += p.Messages
-		res.Prefixes = append(res.Prefixes, p)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
-
 	for i := range res.Prefixes {
-		rows, err := tx.Query(ctx, `
-			select m.ref, m.source, m.external_id, m.sent_at, m.subject, coalesce(m.raw_input_id, 0)
+		p := &res.Prefixes[i]
+		res.Messages += p.Messages
+		p.Samples, err = collect[RetiredMessage](ctx, tx, `
+			select m.ref, m.source, m.external_id, coalesce(m.sent_at, `+noTime+`) as sent_at, m.subject, coalesce(m.raw_input_id, 0) as raw_input
 			from messages m where m.source = $1 and starts_with(m.external_id, $2)
-			order by m.sort_at, m.id limit $3`, o.Source, res.Prefixes[i].Prefix, retireSamples)
+			order by m.sort_at, m.id limit $3`, o.Source, p.Prefix, retireSamples)
 		if err != nil {
 			return res, err
 		}
-		samples, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RetiredMessage, error) {
-			var r RetiredMessage
-			err := row.Scan(&r.Ref, &r.Source, &r.ExternalID, optionalTime{&r.SentAt}, &r.Subject, &r.RawInput)
-			r.Replacement = o.Replacements[r.Ref]
-			return r, err
-		})
-		if err != nil {
-			return res, err
+		for j := range p.Samples {
+			p.Samples[j].Replacement = o.Replacements[p.Samples[j].Ref]
 		}
-		res.Prefixes[i].Samples = samples
 	}
 
-	rows, err = tx.Query(ctx, `
+	matched, err := values[string](ctx, tx, `
 		select m.ref from messages m where `+retiringPredicate+` and m.ref = any($3)`, o.Source, o.ExternalPrefixes, refs)
-	if err != nil {
-		return res, err
-	}
-	matched, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return res, err
 	}
@@ -239,13 +208,7 @@ func (s *Store) RetireMessages(ctx context.Context, o RetireOptions) (RetireResu
 
 // RetiredByRef is the tombstone a ref lookup falls back to.
 func (s *Store) RetiredByRef(ctx context.Context, cited ref.Message) (RetiredMessage, error) {
-	var r RetiredMessage
-	err := s.pool.QueryRow(ctx, `
-		select ref, source, external_id, sent_at, subject, coalesce(raw_input_id, 0), reason, replacement, retired_at
-		from message_tombstones where ref = $1`, cited.String()).
-		Scan(&r.Ref, &r.Source, &r.ExternalID, optionalTime{&r.SentAt}, &r.Subject, &r.RawInput, &r.Reason, &r.Replacement, &r.RetiredAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return r, ErrNotFound
-	}
-	return r, err
+	return one[RetiredMessage](ctx, s.pool, `
+		select ref, source, external_id, coalesce(sent_at, `+noTime+`) as sent_at, subject, coalesce(raw_input_id, 0) as raw_input, reason, replacement, retired_at
+		from message_tombstones where ref = $1`, cited.String())
 }

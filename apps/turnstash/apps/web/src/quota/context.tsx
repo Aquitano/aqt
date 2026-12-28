@@ -1,12 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { QuotaAlert, QuotaAlertPreferences } from "./alerts";
@@ -37,20 +29,17 @@ const useSettings = () => {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, []);
-  const choose = useCallback((patch: Partial<QuotaAlertPreferences>) => {
+  const choose = (patch: Partial<QuotaAlertPreferences>) => {
     const next = { ...currentPreferences.current, ...patch };
     currentPreferences.current = next;
     savePreferences(next);
     setPreferences(next);
     setDeliveryError(null);
-  }, []);
-  const dismiss = useCallback(async (alert: QuotaAlert) => {
+  };
+  const dismiss = async (alert: QuotaAlert) => {
     setDismissed(await dismissQuotaAlert(alert));
-  }, []);
-  return useMemo(
-    () => ({ preferences, choose, dismissed, dismiss, deliveryError, setDeliveryError }),
-    [preferences, choose, dismissed, dismiss, deliveryError],
-  );
+  };
+  return { preferences, choose, dismissed, dismiss, deliveryError, setDeliveryError };
 };
 
 const QuotaAlertContext = createContext<ReturnType<typeof useSettings> | null>(null);

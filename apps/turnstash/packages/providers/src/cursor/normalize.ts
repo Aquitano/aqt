@@ -12,15 +12,15 @@ import {
   type NormalizedConversation,
   type NormalizedMessage,
   type NormalizedRequest,
-  type NormalizedToolExecution,
   type Normalizer,
   type SourceRecordRow,
   type StreamId,
-  type ToolStatus,
   type Usage,
   withJsonField,
 } from "@aqt/turnstash-core";
 import { Option, Predicate, type Schema } from "effect";
+
+import { defined, toolLog, toolStatusOf, usageOf } from "../build.ts";
 
 const bubblePrefix = "bubbleId:";
 const composerPrefix = "composerData:";
@@ -171,12 +171,11 @@ const toolOutputOf = (tool: Schema.JsonObject): string | null => {
   return typeof error === "string" ? error : JSON.stringify(error);
 };
 
-const toolStatusOf = (tool: Schema.JsonObject): ToolStatus => {
+const statusOf = (tool: Schema.JsonObject) => {
   const error = tool["error"];
-  if (error !== undefined && error !== null && error !== "") return "error";
-  const status = stringAt(tool, "status");
-  if (status === "completed") return "ok";
-  return status === "error" ? "error" : "unknown";
+  return error === undefined || error === null || error === ""
+    ? (toolStatusOf(tool["status"]) ?? "unknown")
+    : "error";
 };
 
 const partsOf = (bubble: Bubble): ReadonlyArray<MessagePart> => {
@@ -188,7 +187,7 @@ const partsOf = (bubble: Bubble): ReadonlyArray<MessagePart> => {
   const tool = objectAt(bubble.body, "toolFormerData");
   if (tool !== undefined) {
     const toolKey = toolKeyOf(bubble, tool);
-    const status = toolStatusOf(tool);
+    const status = statusOf(tool);
     const output = toolOutputOf(tool);
     parts.push({ type: "tool_call", toolKey, name: toolNameOf(tool), input: toolInputOf(tool) });
     if (output !== null || status !== "unknown") {
@@ -199,8 +198,7 @@ const partsOf = (bubble: Bubble): ReadonlyArray<MessagePart> => {
       parts.push({ type: "opaque", kind: "cursor_tool_decision", data: { toolKey, decision } });
   }
   for (const image of arrayAt(bubble.body, "images")) {
-    const mediaType = stringAt(image, "mediaType") ?? stringAt(image, "mimeType");
-    parts.push(mediaType === undefined ? { type: "image" } : { type: "image", mediaType });
+    parts.push(defined({ type: "image", mediaType: stringAt(image, "mediaType", "mimeType") }));
   }
   for (const block of arrayAt(bubble.body, "codeBlocks")) {
     const languageId = stringAt(block, "languageId");
@@ -224,30 +222,22 @@ const estimateTokens = (characters: number): number => Math.ceil(characters / ch
 const countOf = (body: Schema.JsonObject, key: string): number =>
   jsonCount(objectAt(body, "tokenCount")?.[key]);
 
-const reportedUsage = (bubbles: ReadonlyArray<Bubble>): Usage => ({
-  inputTokens: bubbles.reduce((total, bubble) => total + countOf(bubble.body, "inputTokens"), 0),
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
-  cacheWrite1hTokens: 0,
-  outputTokens: bubbles.reduce((total, bubble) => total + countOf(bubble.body, "outputTokens"), 0),
-  reasoningTokens: 0,
-});
+const sumOf = (bubbles: ReadonlyArray<Bubble>, amount: (bubble: Bubble) => number): number =>
+  bubbles.reduce((total, bubble) => total + amount(bubble), 0);
+
+const reportedUsage = (bubbles: ReadonlyArray<Bubble>): Usage =>
+  usageOf({
+    inputTokens: sumOf(bubbles, ({ body }) => countOf(body, "inputTokens")),
+    outputTokens: sumOf(bubbles, ({ body }) => countOf(body, "outputTokens")),
+  });
 
 // v3 bubbles report {0, 0}: the only signal left is the visible text of the turn.
 const estimatedUsage = (bubbles: ReadonlyArray<Bubble>): Usage => {
-  const charsOf = (role: "user" | "assistant"): number =>
-    bubbles.reduce(
-      (total, bubble) => (bubble.role === role ? total + textOf(bubble.body).length : total),
-      0,
+  const tokensOf = (role: Bubble["role"]) =>
+    estimateTokens(
+      sumOf(bubbles, (bubble) => (bubble.role === role ? textOf(bubble.body).length : 0)),
     );
-  return {
-    inputTokens: estimateTokens(charsOf("user")),
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    cacheWrite1hTokens: 0,
-    outputTokens: estimateTokens(charsOf("assistant")),
-    reasoningTokens: 0,
-  };
+  return usageOf({ inputTokens: tokensOf("user"), outputTokens: tokensOf("assistant") });
 };
 
 const requestKeyOf = (bubble: Bubble): string => {
@@ -348,8 +338,7 @@ const normalize = (
     lastActivity;
 
   const messages: Array<NormalizedMessage> = [];
-  const toolExecutions: Array<NormalizedToolExecution> = [];
-  const seenToolKeys = new Set<string>();
+  const tools = toolLog();
   for (const bubble of bubbles) {
     const parts = partsOf(bubble);
     messages.push({
@@ -363,34 +352,21 @@ const normalize = (
     const tool = objectAt(bubble.body, "toolFormerData");
     if (tool === undefined) continue;
     const toolKey = toolKeyOf(bubble, tool);
-    if (seenToolKeys.has(toolKey)) continue;
-    seenToolKeys.add(toolKey);
-    toolExecutions.push({
-      toolKey,
+    if (tools.get(toolKey) !== undefined) continue;
+    tools.record(toolKey, {
       messageKey: bubble.bubbleId,
       name: toolNameOf(tool),
       input: toolInputOf(tool),
       output: toolOutputOf(tool),
-      status: toolStatusOf(tool),
-      ...(bubble.startedAt === undefined ? {} : { startedAt: iso(bubble.startedAt) }),
-      ...(bubble.endedAt === undefined ? {} : { endedAt: iso(bubble.endedAt) }),
+      status: statusOf(tool),
+      startedAt: bubble.startedAt === undefined ? undefined : iso(bubble.startedAt),
+      endedAt: bubble.endedAt === undefined ? undefined : iso(bubble.endedAt),
     });
-  }
-
-  const groups = new Map<string, Array<Bubble>>();
-  for (const bubble of bubbles) {
-    const key = requestKeyOf(bubble);
-    const group = groups.get(key);
-    if (group === undefined) {
-      groups.set(key, [bubble]);
-    } else {
-      group.push(bubble);
-    }
   }
 
   const modelRaw = modelOf(composer);
   const requests: Array<NormalizedRequest> = [];
-  for (const [requestKey, group] of groups) {
+  for (const [requestKey, group] of Map.groupBy(bubbles, requestKeyOf)) {
     const reported = reportedUsage(group);
     const usage =
       reported.inputTokens + reported.outputTokens > 0 ? reported : estimatedUsage(group);
@@ -410,18 +386,16 @@ const normalize = (
     });
   }
 
-  const title = titleOf(composer, messages);
-  const projectPath = projectPathOf(header);
-  return {
+  return defined({
     conversationKey,
-    ...(title === undefined ? {} : { title }),
-    ...(projectPath === undefined ? {} : { projectPath }),
+    title: titleOf(composer, messages),
+    projectPath: projectPathOf(header),
     startedAt: iso(startedAt),
     endedAt: iso(Math.max(startedAt, endedAt ?? startedAt)),
     messages,
-    toolExecutions,
+    toolExecutions: tools.all(),
     requests,
-  };
+  });
 };
 
 // A value holding JSON text is kept as the parsed value rather than escaped text.

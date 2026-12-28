@@ -4,7 +4,6 @@ import type {
   IngestResult,
   MachineId,
   ProviderId,
-  StreamId,
   Tombstone,
 } from "@aqt/turnstash-core";
 import { ConversationKey } from "@aqt/turnstash-core";
@@ -65,12 +64,12 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
 ) {
   const normalizers = yield* Normalizers;
 
-  const streams = new Map<string, { provider: ProviderId; streamId: StreamId }>();
-  for (const record of batch.records)
-    streams.set(streamKey(record.provider, record.streamId), {
-      provider: record.provider,
-      streamId: record.streamId,
-    });
+  const streams = new Map(
+    batch.records.map(({ provider, streamId }) => [
+      streamKey(provider, streamId),
+      { provider, streamId },
+    ]),
+  );
 
   const records = batch.records.map((record) => ({
     record,
@@ -79,9 +78,9 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
     ),
   }));
   const providers = [...new Set(batch.records.map((record) => record.provider))];
-  const conversationKeys = records.flatMap(({ record, conversationKey }) => {
-    return conversationKey === null ? [] : [{ provider: record.provider, conversationKey }];
-  });
+  const conversationKeys = records.flatMap(({ record: { provider }, conversationKey }) =>
+    conversationKey === null ? [] : [{ provider, conversationKey }],
+  );
 
   const outcome = yield* inTransaction(
     Effect.gen(function* () {
@@ -123,17 +122,13 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
       const isTombstoned = (provider: ProviderId, conversationKey: string | null) =>
         conversationKey !== null &&
         deleted.some((row) => row.provider === provider && row.conversationKey === conversationKey);
-      let accepted = 0;
-      let duplicates = 0;
-      let replaced = 0;
+      const counts = { accepted: 0, duplicate: 0, replaced: 0 };
       const tally = new Map<
         string,
         { provider: ProviderId; outcome: RecordOutcome; count: number }
       >();
       const note = (provider: ProviderId, outcome: RecordOutcome) => {
-        if (outcome === "accepted") accepted += 1;
-        else if (outcome === "replaced") replaced += 1;
-        else duplicates += 1;
+        counts[outcome] += 1;
         const key = `${provider}\u0000${outcome}`;
         const entry = tally.get(key) ?? { provider, outcome, count: 0 };
         tally.set(key, { ...entry, count: entry.count + 1 });
@@ -202,8 +197,13 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         }),
       );
 
-      const pending = new Map<string, typeof sourceRecords.$inferInsert>();
-      const pendingBlobs = new Map<string, ReturnType<typeof storedRecordOf>>();
+      const pending = new Map<
+        string,
+        {
+          readonly row: typeof sourceRecords.$inferInsert;
+          readonly stored: ReturnType<typeof storedRecordOf>;
+        }
+      >();
       for (const { record, conversationKey } of records) {
         const streamRef = streamRefs.get(streamKey(record.provider, record.streamId));
         if (streamRef === undefined) continue;
@@ -212,13 +212,10 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         const observedAt = new Date(record.observedAt);
         // Agents push batches concurrently, so an older version of a record can arrive after a newer one.
         if (
-          previousRow !== undefined &&
-          (previousRow.contentHash === record.contentHash || previousRow.observedAt > observedAt)
+          previousRow?.contentHash === record.contentHash ||
+          (previousRow !== undefined && previousRow.observedAt > observedAt) ||
+          isTombstoned(record.provider, conversationKey)
         ) {
-          note(record.provider, "duplicate");
-          continue;
-        }
-        if (isTombstoned(record.provider, conversationKey)) {
           note(record.provider, "duplicate");
           continue;
         }
@@ -239,21 +236,16 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           redactions: record.redactions,
           conversationKey,
         };
-        if (previousRow === undefined) {
-          note(record.provider, "accepted");
-        } else {
-          note(record.provider, "replaced");
-          touch(record.provider, previousRow.conversationKey);
-        }
-        known.set(ref, row);
-        pending.set(ref, row);
-        pendingBlobs.set(ref, stored);
+        note(record.provider, previousRow === undefined ? "accepted" : "replaced");
+        touch(record.provider, previousRow?.conversationKey ?? null);
         touch(record.provider, conversationKey);
+        known.set(ref, row);
+        pending.set(ref, { row, stored });
       }
       if (pending.size > 0) {
         const written = yield* tx
           .insert(sourceRecords)
-          .values([...pending.values()])
+          .values(Array.from(pending.values(), ({ row }) => row))
           .onConflictDoUpdate({
             target: [sourceRecords.streamRef, sourceRecords.recordKey],
             set: {
@@ -276,14 +268,15 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
             recordKey: sourceRecords.recordKey,
           });
         yield* setRecordBlobs(
-          written.flatMap((row) => {
-            const stored = pendingBlobs.get(recordRef(row.streamRef, row.recordKey));
-            return stored === undefined ? [] : [{ id: row.id, ...stored }];
+          written.flatMap(({ id, streamRef, recordKey }) => {
+            const entry = pending.get(recordRef(streamRef, recordKey));
+            return entry === undefined ? [] : [{ id, ...entry.stored }];
           }),
         );
       }
 
       yield* markDirty([...dirty.values()]);
+      const { accepted, duplicate: duplicates, replaced } = counts;
       yield* tx
         .update(ingestBatches)
         .set({ accepted, duplicates, replaced })

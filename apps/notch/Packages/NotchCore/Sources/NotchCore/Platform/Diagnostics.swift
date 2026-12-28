@@ -1,10 +1,7 @@
 import Foundation
 import Observation
 
-/// Failures the app recovered from but the user should be able to see: a
-/// preferences file that would not write, an agent hook install that failed at
-/// launch. Settings lists the most recent ones. Reporting is safe from any
-/// thread; the list itself lives on the main actor.
+/// Failures the app recovered from but the user should see. Reporting is safe from any thread.
 @MainActor
 @Observable
 package final class Diagnostics {

@@ -1,24 +1,15 @@
 import Foundation
 
-/// Idempotent, reversible writes to agent config files. Enabling installs this
-/// app's hook entries; disabling removes only our entries (identified by the
-/// `--agent-hook` marker) and prunes anything left empty.
-///
-/// Config is often a dotfiles-managed symlink. We write through to the real
-/// target so the atomic temp+rename replaces the file's contents instead of
-/// clobbering the symlink with a plain file.
+/// Disabling removes only our own entries. Config is often a dotfiles symlink, so writes go through to the real
+/// target and never replace the link.
 package struct AgentConfigInstaller {
     package enum InstallerError: Error, LocalizedError, Equatable {
-        /// The file exists but could not be read or parsed as a JSON object;
-        /// we refuse to overwrite it (that would destroy the user's settings).
+        /// Present but unreadable: overwriting would destroy the user's settings.
         case settingsUnreadable
-        /// `hooks` exists but is not a JSON object; refuse to clobber it.
         case unexpectedHooksShape
-        /// The file kept changing while we were merging. Refuse a last-writer-wins
-        /// replacement and let the user retry instead of dropping another writer's edit.
+        /// Kept changing while we merged; a last-writer-wins replacement would drop the other edit.
         case concurrentModification
-        /// A plugin file we would write is already there without our marker line,
-        /// so it is the user's own — never overwritten, never deleted.
+        /// No marker line, so the file is the user's own.
         case pluginNotOurs(path: String)
 
         package var errorDescription: String? {
@@ -36,10 +27,6 @@ package struct AgentConfigInstaller {
         }
     }
 
-    /// The filesystem root all config paths hang off. Defaults to the user's home
-    /// in production; a test injects a temp directory to exercise the install /
-    /// uninstall round-trip (symlink write-through, user-hook preservation, the
-    /// refuse-unreadable guard) without touching real dotfiles.
     private let home: URL
     /// Test seam used to simulate another process editing between read and write.
     private let beforeWrite: ((URL) -> Void)?
@@ -77,9 +64,8 @@ package struct AgentConfigInstaller {
         bridgeDir.appendingPathComponent(".statusline-orig.json")
     }
 
-    /// Key under which we stash the user's pre-wrap statusLine inside settings.json
-    /// itself, so an uninstall restores it even if the user deleted ~/.notch (and the
-    /// on-disk snapshot with it). NSNull records "the user had no statusLine".
+    /// A copy of the user's statusLine kept in settings.json, so uninstall restores it even after ~/.notch is
+    /// deleted. NSNull means there was none.
     private static let statusLineBackupKey = "notchStatusLineBackup"
 
     private var codexHooksURL: URL {
@@ -98,16 +84,8 @@ package struct AgentConfigInstaller {
         home.appendingPathComponent(".omp/profiles", isDirectory: true)
     }
 
-    /// UserPromptSubmit / PreToolUse / PostToolUse make status precise: they mark the
-    /// exact start, tool-run, and tool-done transitions of a turn, so busy/idle never
-    /// has to be inferred from transcript timing. Notification/Stop/SessionStart/
-    /// SessionEnd cover attention, turn-end, and lifecycle. Tool events need no matcher
-    /// (Claude runs a matcher-less group for every tool).
-    ///
-    /// The two failure events matter as much as their happy paths: a turn killed by
-    /// an API error fires StopFailure and never Stop, and a failed tool fires
-    /// PostToolUseFailure and never PostToolUse. Without them a dead turn leaves the
-    /// last transition we saw standing, and the session reads as working forever.
+    /// A turn killed by an API error fires StopFailure and never Stop, and a failed tool fires PostToolUseFailure
+    /// and never PostToolUse. Without both, a dead turn reads as working forever.
     private static let claudeHookEvents = [
         "Notification",
         "Stop",
@@ -118,13 +96,8 @@ package struct AgentConfigInstaller {
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
+        "PermissionRequest",
     ]
-    /// Installed separately: PermissionRequest blocks on the user's in-notch
-    /// decision, so it carries a long timeout instead of the 5s bound above.
-    private static let claudePermissionEvent = "PermissionRequest"
-    private static var claudeAllHookEvents: [String] {
-        claudeHookEvents + [claudePermissionEvent]
-    }
 
     private static let codexHookEvents = [
         "PermissionRequest",
@@ -133,28 +106,20 @@ package struct AgentConfigInstaller {
         "Stop",
         "UserPromptSubmit",
     ]
-    /// Distinctive tokens in our hook commands: the stable-path launcher binary
-    /// (`notch-agent-hook`) and the legacy `… --agent-hook` flag. Matching these,
-    /// rather than the bare substring "agent-hook", avoids deleting an unrelated
-    /// user hook such as ~/bin/my-agent-hook.sh.
+    /// The launcher binary and the legacy `--agent-hook` flag. The bare substring "agent-hook" would match a user
+    /// hook such as ~/bin/my-agent-hook.sh.
     private static let hookMarkers = ["notch-agent-hook", "--agent-hook"]
 
     private static func isOurHookCommand(_ command: String) -> Bool {
         hookMarkers.contains { command.contains($0) }
     }
 
-    /// Defensive call to our stable-path launcher that locates the app and execs
-    /// the hook tool. Never blocks the agent. `--source` selects the parser.
     private func launcherCommand(source: String?) -> String {
         let suffix = source.map { " --source \($0)" } ?? ""
         return "/bin/sh -c '[ -x \"$HOME/.notch/bin/notch-agent-hook\" ] && \"$HOME/.notch/bin/notch-agent-hook\"\(suffix); exit 0'"
     }
 
-    // MARK: - Bridge launcher (stable path)
-
-    /// Write the launcher script + record the app's current bundle path so the
-    /// launcher resolves the running build (including dev builds) without the
-    /// config ever referencing a volatile path.
+    /// Records the app's current bundle path, so the config never names a volatile one.
     package func writeBridge() throws {
         try FileManager.default.createDirectory(
             at: bridgeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
@@ -188,64 +153,33 @@ package struct AgentConfigInstaller {
         """
     }
 
-    // MARK: - Claude
-
-    package func claudeHooksInstalled() -> Bool {
-        hasCommand(at: claudeSettingsURL, events: Self.claudeHookEvents, matching: Self.isOurHookCommand)
-    }
-
-    /// True only when the stable-path launcher is wired into *every* event we manage
-    /// (vs. a legacy command that hard-codes the app path, or an older install that
-    /// predates the precise tool events). Requiring all of them lets start() upgrade
-    /// an existing install in place the next time the app launches.
+    /// Requires every event, so an older install is upgraded at launch.
     package func claudeBridgeInstalled() -> Bool {
         hasCommand(
             at: claudeSettingsURL,
-            events: Self.claudeAllHookEvents,
-            matching: { $0.contains("notch-agent-hook") },
-            requireAll: true
+            events: Self.claudeHookEvents,
+            matching: { $0.contains("notch-agent-hook") }
         )
     }
 
-    /// Directory to watch for third-party edits to Claude's settings. It is the
-    /// *resolved* file's parent: the config is often a symlink into a dotfiles
-    /// repo, and writers replace the file by rename, which no watch on the link
-    /// itself would see.
+    /// The resolved file's parent: writers replace the file by rename, which a watch on a symlink would miss.
     package var claudeSettingsWatchDirectory: URL {
         resolvedTarget(of: claudeSettingsURL).deletingLastPathComponent()
     }
 
-    /// Install the launcher and add our hook to each Claude event. Throws — rather
-    /// than overwriting — if the existing file is present but unparseable, so a
-    /// transient read error or a manual JSON slip can never wipe the user's config.
     package func installClaudeHooks() throws {
         try writeBridge()
-        // Bound each hook so a stalled connect (full accept backlog) can't hold up
-        // the user's Claude turn to the 60s default.
+        // A stalled connect must not hold up the user's turn for the 60s default.
         try installHooks(
             at: claudeSettingsURL,
             events: Self.claudeHookEvents,
             command: launcherCommand(source: nil),
             timeout: 5
         )
-        // The permission hook blocks up to ~2 min on the user's decision; the
-        // timeout only has to outlast the client's own 120s wait.
-        try installHooks(
-            at: claudeSettingsURL,
-            events: [Self.claudePermissionEvent],
-            command: launcherCommand(source: nil),
-            timeout: 150
-        )
     }
 
     package func removeClaudeHooks() throws {
-        try removeHooks(at: claudeSettingsURL, events: Self.claudeAllHookEvents)
-    }
-
-    // MARK: - Codex (~/.codex/hooks.json)
-
-    package func codexHooksInstalled() -> Bool {
-        hasCommand(at: codexHooksURL, events: Self.codexHookEvents, matching: { $0.contains("notch-agent-hook") })
+        try removeHooks(at: claudeSettingsURL, events: Self.claudeHookEvents)
     }
 
     package func installCodexHooks() throws {
@@ -262,15 +196,6 @@ package struct AgentConfigInstaller {
         try removeHooks(at: codexHooksURL, events: Self.codexHookEvents)
     }
 
-    // MARK: - OpenCode (JS plugin) & oh-my-pi (extension)
-
-    package func openCodePluginInstalled() -> Bool {
-        ownership(of: openCodePluginURL).isOurs
-    }
-
-    /// Writes the plugin when it is missing or was generated by an older build.
-    /// Throws when the file is the user's own, so the toggle reports the refusal
-    /// instead of silently replacing their code.
     package func installOpenCodePlugin() throws {
         try writeGenerated(Self.openCodePluginJS, to: openCodePluginURL)
     }
@@ -278,12 +203,6 @@ package struct AgentConfigInstaller {
     package func removeOpenCodePlugin() throws {
         guard ownership(of: openCodePluginURL) != .foreign else { return }
         try? FileManager.default.removeItem(at: openCodePluginURL)
-    }
-
-    /// The main agent root is the authority: profile roots are a fan-out of it,
-    /// and a user with no profiles must still read as installed.
-    package func ohMyPiInstalled() -> Bool {
-        ownership(of: ohMyPiDir.appendingPathComponent("index.js")).isOurs
     }
 
     package func installOhMyPi() throws {
@@ -316,9 +235,8 @@ package struct AgentConfigInstaller {
         try Self.ohMyPiIndexJS.write(to: indexURL, atomically: true, encoding: .utf8)
     }
 
-    /// omp loads extensions from `~/.omp/agent` *and* from each profile's own
-    /// agent root, so the extension has to exist in all of them. Only roots that
-    /// already exist are populated — creating a profile is the user's business.
+    /// omp loads extensions from `~/.omp/agent` and from each profile's agent root. Creating a profile is the user's
+    /// business.
     private var ohMyPiExtensionDirs: [URL] {
         let fm = FileManager.default
         let profiles = (try? fm.contentsOfDirectory(
@@ -331,21 +249,12 @@ package struct AgentConfigInstaller {
         return [ohMyPiDir] + profileRoots
     }
 
-    // MARK: - Generated-file ownership
-
-    /// Whether a file at a path we generate is ours, and whether it is current.
-    /// Ownership is decided by the marker line the templates start with; the
-    /// revision in that marker is what makes a template fix reach files that a
-    /// previous build already installed.
+    /// The revision in the marker line is what makes a template fix reach files an older build installed.
     private enum Ownership {
         case missing
         case current
         case stale
         case foreign
-
-        package var isOurs: Bool {
-            self == .current || self == .stale
-        }
     }
 
     private func ownership(of url: URL) -> Ownership {
@@ -371,7 +280,6 @@ package struct AgentConfigInstaller {
         try contents.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// The marker sits on the first line, so only the head has to be read.
     private static func head(of url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -384,33 +292,17 @@ package struct AgentConfigInstaller {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    // MARK: - Claude usage limits (statusLine wrapper, preserves the user's own)
-
-    package func claudeUsageInstalled() -> Bool {
-        guard case let .object(root) = readSettings(at: claudeSettingsURL),
-              let line = root["statusLine"] as? [String: Any],
-              let command = line["command"] as? String else { return false }
-        return command.contains("notch-statusline")
-    }
-
-    /// Wrap the user's statusLine so we tee `rate_limits` to the socket while
-    /// still running their original command (e.g. ccstatusline) unchanged.
     package func installClaudeUsage() throws {
         try writeBridge()
         try mutateSettings(at: claudeSettingsURL) { root in
             let existing = root["statusLine"] as? [String: Any]
             let currentCommand = existing?["command"] as? String ?? ""
             if currentCommand.contains("notch-statusline") {
-                // Already wrapped: refresh the wrapper against the recorded original
-                // (from disk, else the settings.json backup) instead of clobbering it
-                // with "true" when the on-disk snapshot has gone missing.
+                // Refresh the wrapper against the recorded original; the on-disk snapshot may be gone.
                 try writeStatusLineWrapper(original: savedOriginalCommand(from: root))
                 return false
             }
 
-            // Snapshot the original both to disk and inside settings.json, so an
-            // uninstall restores it even if the user deletes ~/.notch. NSNull records
-            // "there was no statusLine" so uninstall removes ours rather than guessing.
             if let existing {
                 try writeJSONFile(existing, to: statusLineOrigURL)
             } else {
@@ -433,13 +325,9 @@ package struct AgentConfigInstaller {
                   (line["command"] as? String)?.contains("notch-statusline") == true else { return false }
             if let original = savedOriginal(from: root) {
                 root["statusLine"] = original
-            } else if root[Self.statusLineBackupKey] != nil {
-                // Backup recorded (as NSNull) that there was no original statusLine.
-                root["statusLine"] = nil
             } else {
-                // No snapshot on disk and no in-settings backup: a legacy install whose
-                // ~/.notch was deleted. The original is unrecoverable; drop our wrapper
-                // entry rather than leave statusLine pointing at a file we're deleting.
+                // Either there was no statusLine to restore, or its snapshot is gone.
+                // Leaving ours would point at a file we're about to delete.
                 root["statusLine"] = nil
             }
             root[Self.statusLineBackupKey] = nil
@@ -453,8 +341,7 @@ package struct AgentConfigInstaller {
         try FileManager.default.createDirectory(
             at: bridgeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        // Run the original command on the same stdin so the user's status line is
-        // unchanged; "true" when there was none.
+        // "true" when the user had no status line.
         let runOriginal = original.map { "printf '%s' \"$in\" | \($0)" } ?? "true"
         let script = """
         #!/bin/sh
@@ -467,9 +354,6 @@ package struct AgentConfigInstaller {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: statusLineURL.path)
     }
 
-    /// The user's pre-wrap statusLine object, preferring the on-disk snapshot and
-    /// falling back to the copy stashed inside settings.json (survives ~/.notch
-    /// deletion). Returns nil for the NSNull "no original" sentinel.
     private func savedOriginal(from root: [String: Any]) -> [String: Any]? {
         if let fromFile = readJSONFile(statusLineOrigURL) {
             return fromFile
@@ -491,9 +375,7 @@ package struct AgentConfigInstaller {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    // MARK: - Generic hook merge (Claude settings.json + Codex hooks.json share the format)
-
-    private func installHooks(at url: URL, events: [String], command: String, timeout: Int? = nil) throws {
+    private func installHooks(at url: URL, events: [String], command: String, timeout: Int) throws {
         try mutateSettings(at: url) { root in
             var hooks: [String: Any]
             switch root["hooks"] {
@@ -503,12 +385,9 @@ package struct AgentConfigInstaller {
             }
 
             for event in events {
-                if let existing = hooks[event] {
-                    guard let groups = existing as? [[String: Any]] else { continue } // leave malformed value
-                    hooks[event] = pruneMarker(from: groups) + [ourGroup(command, timeout: timeout)]
-                } else {
-                    hooks[event] = [ourGroup(command, timeout: timeout)]
-                }
+                // A malformed value is left alone.
+                guard let groups = hooks[event, default: [[String: Any]]()] as? [[String: Any]] else { continue }
+                hooks[event] = pruneMarker(from: groups) + [ourGroup(command, timeout: timeout)]
             }
             root["hooks"] = hooks
             return true
@@ -521,50 +400,27 @@ package struct AgentConfigInstaller {
             for event in events {
                 guard let groups = hooks[event] as? [[String: Any]] else { continue }
                 let pruned = pruneMarker(from: groups)
-                if pruned.isEmpty {
-                    hooks[event] = nil
-                } else {
-                    hooks[event] = pruned
-                }
+                hooks[event] = pruned.isEmpty ? nil : pruned
             }
-            if hooks.isEmpty {
-                root["hooks"] = nil
-            } else {
-                root["hooks"] = hooks
-            }
+            root["hooks"] = hooks.isEmpty ? nil : hooks
             return true
         }
     }
 
-    /// `requireAll`: every event must carry the command (used to detect a complete,
-    /// up-to-date install); otherwise any single event matching is enough.
     private func hasCommand(
         at url: URL,
         events: [String],
-        matching predicate: @escaping (String) -> Bool,
-        requireAll: Bool = false
+        matching predicate: (String) -> Bool
     ) -> Bool {
-        guard case let .object(root) = readSettings(at: url),
-              let hooks = root["hooks"] as? [String: Any] else { return false }
-        let match: (String) -> Bool = { event in
-            commands(inEvent: hooks[event]).contains(where: predicate)
-        }
-        return requireAll ? events.allSatisfy(match) : events.contains(where: match)
+        guard let hooks = try? readSettings(at: url)?.root["hooks"] as? [String: Any] else { return false }
+        return events.allSatisfy { commands(inEvent: hooks[$0]).contains(where: predicate) }
     }
 
-    // MARK: - Hook shaping
-
-    private func ourGroup(_ command: String, timeout: Int? = nil) -> [String: Any] {
-        var hook: [String: Any] = ["type": "command", "command": command]
-        if let timeout {
-            hook["timeout"] = timeout
-        }
-        return ["hooks": [hook]]
+    private func ourGroup(_ command: String, timeout: Int) -> [String: Any] {
+        ["hooks": [["type": "command", "command": command, "timeout": timeout]]]
     }
 
-    /// Strip only our marker commands, at inner-hook granularity, so a group that
-    /// also holds a user's hook keeps that hook (the group is dropped only if it
-    /// becomes empty).
+    /// Prunes single hooks, so a group that also holds a user's hook keeps it.
     private func pruneMarker(from groups: [[String: Any]]) -> [[String: Any]] {
         groups.compactMap { group in
             guard var inner = group["hooks"] as? [[String: Any]] else { return group }
@@ -578,34 +434,13 @@ package struct AgentConfigInstaller {
         }
     }
 
-    // MARK: - JSON I/O
-
-    private enum ReadResult {
-        case missing
-        case object([String: Any])
-        case unreadable
-    }
-
-    private struct SettingsSnapshot {
-        package let result: ReadResult
-        package let data: Data?
-    }
-
-    private func readSettings(at url: URL) -> ReadResult {
-        readSnapshot(at: url).result
-    }
-
-    private func readSnapshot(at url: URL) -> SettingsSnapshot {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return SettingsSnapshot(result: .missing, data: nil)
-        }
-        guard let data = try? Data(contentsOf: url) else {
-            return SettingsSnapshot(result: .unreadable, data: nil)
-        }
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return SettingsSnapshot(result: .unreadable, data: data)
-        }
-        return SettingsSnapshot(result: .object(object), data: data)
+    /// nil when there is no file yet.
+    private func readSettings(at url: URL) throws -> (root: [String: Any], data: Data)? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let data = try? Data(contentsOf: url),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { throw InstallerError.settingsUnreadable }
+        return (root, data)
     }
 
     private func mutateSettings(
@@ -616,16 +451,11 @@ package struct AgentConfigInstaller {
         defer { Self.mutationLock.unlock() }
 
         for _ in 0 ..< 4 {
-            let snapshot = readSnapshot(at: url)
-            var root: [String: Any]
-            switch snapshot.result {
-            case .missing: root = [:]
-            case let .object(object): root = object
-            case .unreadable: throw InstallerError.settingsUnreadable
-            }
+            let current = try readSettings(at: url)
+            var root = current?.root ?? [:]
             guard try mutation(&root) else { return }
             do {
-                try writeJSON(root, to: url, replacing: snapshot.data)
+                try writeJSON(root, to: url, replacing: current?.data)
                 return
             } catch InstallerError.concurrentModification {
                 continue
@@ -651,16 +481,12 @@ package struct AgentConfigInstaller {
                 throw InstallerError.concurrentModification
             }
         } else {
-            // `try? Data(contentsOf:)` also returns nil for an unreadable file.
-            // Check existence separately so a file created by another writer is
-            // never treated as the still-missing snapshot we originally read.
+            // `try? Data(contentsOf:)` is also nil for an unreadable file, so check existence separately.
             guard !targetExists else { throw InstallerError.concurrentModification }
         }
         try data.write(to: target, options: .atomic)
     }
 
-    /// Follow a chain of symlinks to the real file path (bounded). Returns `url`
-    /// unchanged when it is not a symlink or does not exist yet.
     private func resolvedTarget(of url: URL) -> URL {
         let fm = FileManager.default
         var current = url
@@ -676,8 +502,6 @@ package struct AgentConfigInstaller {
         return current
     }
 
-    // MARK: - Hook parsing
-
     private func commands(inEvent value: Any?) -> [String] {
         guard let groups = value as? [[String: Any]] else { return [] }
         return groups.flatMap { group -> [String] in
@@ -686,19 +510,11 @@ package struct AgentConfigInstaller {
         }
     }
 
-    // MARK: - Generated plugin / extension sources
-
-    /// Bump whenever either JS template changes: the revision rides in the marker
-    /// line of the installed file, so the next launch rewrites what an older build
-    /// left behind instead of leaving the fix undelivered.
+    /// Bump when either template changes, so the next launch rewrites what an older build installed.
     package static let pluginRevision = 2
-    /// Identifies the file as generated by us regardless of revision.
     private static let markerPrefix = "// notch agent watcher"
     private static let marker = "\(markerPrefix) r\(pluginRevision) — auto-generated, do not edit"
 
-    /// OpenCode auto-loads every file in its plugins dir. This forwards the bus
-    /// events we care about to ~/.notch/agents.sock as one normalized envelope
-    /// per event. Written fresh (not copied from any proprietary plugin).
     private static let openCodePluginJS = #"""
     \#(marker)
     import { Socket } from "net";
@@ -782,7 +598,6 @@ package struct AgentConfigInstaller {
     }
     """#
 
-    /// oh-my-pi (omp) loads extensions via a `pi.on(event, handler)` API.
     private static let ohMyPiIndexJS = #"""
     \#(marker)
     import net from "node:net";

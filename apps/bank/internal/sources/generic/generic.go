@@ -93,10 +93,8 @@ func (Source) Parse(ctx context.Context, raw ingest.Raw, opts Options, out inges
 }
 
 func message(value json.RawMessage, defaultSource string, seen map[string]int) (ingest.Message, error) {
-	dec := json.NewDecoder(bytes.NewReader(value))
-	dec.DisallowUnknownFields()
 	var e entry
-	if err := dec.Decode(&e); err != nil {
+	if err := ingest.DecodeStrict(bytes.NewReader(value), &e); err != nil {
 		return ingest.Message{}, err
 	}
 	if e.Source == "" {
@@ -147,14 +145,7 @@ func message(value json.RawMessage, defaultSource string, seen map[string]int) (
 // derivedID hashes only what the input says, never the import time or a
 // parsed instant, which depend on when and where the import runs.
 func derivedID(e entry, timeKey string, seen map[string]int) string {
-	fields := []string{e.Source, e.Thread, timeKey, e.Sender, e.Subject, e.Body}
-	digest := fieldhash.Hex(fields...)
-	n := seen[digest]
-	seen[digest] = n + 1
-	if n > 0 {
-		return fieldhash.Hex(append(fields, strconv.Itoa(n))...)
-	}
-	return digest
+	return fieldhash.Numbered(seen, e.Source, e.Thread, timeKey, e.Sender, e.Subject, e.Body)
 }
 
 // eachEntry passes the top-level values of a JSON array, or of a stream of
@@ -166,25 +157,16 @@ func eachEntry(r io.Reader, fn func(int, json.RawMessage) error) error {
 		return err
 	}
 	dec := json.NewDecoder(br)
-	if !isArray {
-		for i := 0; ; i++ {
-			var value json.RawMessage
-			if err := dec.Decode(&value); errors.Is(err, io.EOF) {
-				return nil
-			} else if err != nil {
-				return err
-			}
-			if err := fn(i, value); err != nil {
-				return err
-			}
+	if isArray {
+		if _, err := dec.Token(); err != nil {
+			return err
 		}
 	}
-	if _, err := dec.Token(); err != nil {
-		return err
-	}
-	for i := 0; dec.More(); i++ {
+	for i := 0; !isArray || dec.More(); i++ {
 		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
+		if err := dec.Decode(&value); !isArray && errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if err := fn(i, value); err != nil {
@@ -234,10 +216,8 @@ func parseSentAt(raw json.RawMessage) (time.Time, string, error) {
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02"} {
-			if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-				return t, s, nil
-			}
+		if t := ingest.ParseTime(s, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"); !t.IsZero() {
+			return t, s, nil
 		}
 		return time.Time{}, "", fmt.Errorf("unparseable sent_at %q", s)
 	}

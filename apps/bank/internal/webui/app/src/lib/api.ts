@@ -1,5 +1,10 @@
-// Thin typed client for the /v1 API proxied by `bank ui`.
+// Thin typed client for the /v1 API proxied by `bank ui`. The schemas name the
+// fields this app reads; the server sends more.
+import { useQuery } from "@tanstack/react-query";
 import { type, type Type } from "arktype";
+
+export const PAGE_SIZE = 50;
+export const CONTEXT_PAGE = 100;
 
 const attachment = type({
   filename: "string",
@@ -7,7 +12,6 @@ const attachment = type({
   "size_bytes?": "number",
   blake3: "string",
   "text_status?": "string",
-  "text_chars?": "number",
 });
 export type Attachment = typeof attachment.infer;
 
@@ -18,7 +22,6 @@ const mailbox = type({
   path: "string",
   n: "number",
 });
-export type Mailbox = typeof mailbox.infer;
 
 const mailProvenance = type({
   message_id: "string",
@@ -35,7 +38,6 @@ export const message = type({
   source: "string",
   "raw_input?": "number",
   "raw_locator?": "string",
-  "message_id?": "string",
   "mail?": mailProvenance,
   "external_id?": "string",
   "parent_external_id?": "string",
@@ -46,8 +48,6 @@ export const message = type({
   "recipients?": "string[] | null",
   "subject?": "string",
   "body?": "string",
-  "snippet?": "string",
-  "attachment_snippet?": "string",
   // Absent when the source did not say when the message was sent.
   "sent_at?": "string",
   "attachments?": attachment.array().or("null"),
@@ -120,6 +120,10 @@ async function send(path: string, init?: RequestInit) {
   throw new RequestError(r.status, failure._tag, failure.message || r.statusText);
 }
 
+export function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
 export async function api<T extends Type>(
   path: string,
   schema: T,
@@ -141,20 +145,14 @@ export interface SearchParams {
   from?: string;
   since?: string;
   until?: string;
-  offset?: number;
-  match?: "best" | "all" | "any";
+  match: "best" | "all" | "any";
   to?: string;
   person?: string;
 }
 
 const filePlace = type({
   kind: "'message' | 'library_file' | 'disk'",
-  "ref?": "string",
   name: "string",
-  "at?": "string",
-  "source?": "string",
-  "thread_id?": "string",
-  "entry_id?": "number",
   "volume?": "string",
   "path?": "string",
   "missing?": "boolean",
@@ -170,13 +168,9 @@ const searchHit = type({
   title: "string",
   "snippet?": "string",
   "at?": "string",
-  "day_only?": "boolean",
   "source?": "string",
-  "thread_id?": "string",
   "places?": filePlace.array(),
   "place_count?": "number",
-  score: "number",
-  matched: "string[]",
   "partial?": "boolean",
 });
 export type SearchHit = typeof searchHit.infer;
@@ -188,11 +182,15 @@ const searchResult = type({
 });
 export type SearchResult = typeof searchResult.infer;
 
+function setDefined(target: URLSearchParams, values: Partial<SearchParams> | ThreadPosition) {
+  for (const [key, value] of Object.entries(values))
+    if (value !== undefined) target.set(key, String(value));
+}
+
 // One ranked list of every kind of record, a page at a time.
 export function find(params: SearchParams, offset = 0) {
-  const p = new URLSearchParams({ limit: String(SEARCH_PAGE), offset: String(offset) });
-  for (const [key, value] of Object.entries(params))
-    if (value !== undefined && key !== "offset") p.set(key, String(value));
+  const p = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
+  setDefined(p, params);
   return api(`/v1/search?${p}`, searchResult);
 }
 
@@ -207,55 +205,49 @@ export interface ThreadPosition {
   latest?: boolean;
 }
 export function getThread(source: string, threadId: string, position: ThreadPosition) {
-  const p = new URLSearchParams({ source, limit: "100" });
-  for (const [key, value] of Object.entries(position)) {
-    if (value !== undefined) p.set(key, String(value));
-  }
+  const p = new URLSearchParams({ source, limit: String(CONTEXT_PAGE) });
+  setDefined(p, position);
   return api(`/v1/threads/${encodeURIComponent(threadId)}?${p}`, thread);
 }
 
-export function getStats() {
-  return api("/v1/stats", sourceStat.array());
+export function useStats() {
+  return useQuery({
+    queryKey: ["stats"],
+    queryFn: () => api("/v1/stats", sourceStat.array()),
+  });
 }
 
-export function getContacts() {
-  return api("/v1/contacts", contact.array());
+export function useContacts() {
+  return useQuery({
+    queryKey: ["contacts"],
+    queryFn: () => api("/v1/contacts", contact.array()),
+  });
 }
 
 export function createContact(name: string) {
-  return api("/v1/contacts", contact, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+  return api("/v1/contacts", contact, json("POST", { name }));
 }
 
 export function addContactAlias(name: string, value: string, source = "") {
-  return send(`/v1/contacts/${encodeURIComponent(name)}/aliases`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source, value }),
-  });
+  return send(`/v1/contacts/${encodeURIComponent(name)}/aliases`, json("POST", { source, value }));
 }
 
 export function removeContactAlias(name: string, value: string, source = "") {
   return send(
     `/v1/contacts/${encodeURIComponent(name)}/aliases?${new URLSearchParams({ source, value })}`,
-    {
-      method: "DELETE",
-    },
+    { method: "DELETE" },
   );
 }
 
 export function getContactMessages(name: string, before?: string) {
   return api(
-    `/v1/contacts/${encodeURIComponent(name)}/messages?limit=100${before ? `&before=${before}` : ""}`,
+    `/v1/contacts/${encodeURIComponent(name)}/messages?limit=${CONTEXT_PAGE}${before ? `&before=${before}` : ""}`,
     message.array(),
   );
 }
 
-export function suggestContacts(limit = 40) {
-  return api(`/v1/contacts/suggest?limit=${limit}`, contactSuggestion.array());
+export function suggestContacts() {
+  return api("/v1/contacts/suggest?limit=40", contactSuggestion.array());
 }
 
 export function getMailboxes(source: string) {
@@ -264,43 +256,36 @@ export function getMailboxes(source: string) {
 
 // A page of conversations; after is the last_ref of the previous page's last row.
 export function browseThreads(
-  opts: Omit<SearchParams, "q" | "match" | "offset"> & {
-    order: "asc" | "desc";
-    after?: string;
-  },
+  filters: Omit<SearchParams, "q" | "match">,
+  order: "asc" | "desc",
+  after?: string,
 ) {
-  const p = new URLSearchParams({ order: opts.order, limit: String(BROWSE_PAGE) });
-  if (opts.after) p.set("after", opts.after);
-  if (opts.source) p.set("source", opts.source);
-  if (opts.mailbox_id) p.set("mailbox_id", String(opts.mailbox_id));
-  if (opts.has_attachment !== undefined) p.set("has_attachment", String(opts.has_attachment));
-  for (const key of ["subject", "from", "to", "person", "since", "until"] as const) {
-    if (opts[key]) p.set(key, opts[key]);
-  }
+  const p = new URLSearchParams({ order, limit: String(PAGE_SIZE) });
+  if (after) p.set("after", after);
+  setDefined(p, filters);
   return api(`/v1/threads?${p}`, threadGroup.array());
 }
 
-export const BROWSE_PAGE = 50;
-export const SEARCH_PAGE = 50;
-export const CONTEXT_PAGE = 100;
-
-export const libraryFile = type({
+const attachmentFile = type({
   blake3: "string",
   filename: "string",
   mime_type: "string",
   size_bytes: "number",
   messages: "number",
-  "last_at?": "string",
   "snippet?": "string",
 });
-export type LibraryFile = typeof libraryFile.infer;
-export function getLibrary(
-  filters: { q: string; text: string; type: string; person: string; since: string; until: string },
-  offset: number,
-) {
+export interface AttachmentFilters {
+  q: string;
+  text: string;
+  type: string;
+  person: string;
+  since: string;
+  until: string;
+}
+export function getAttachments(filters: AttachmentFilters, offset: number) {
   return api(
     `/v1/attachment-library?${new URLSearchParams({ ...filters, offset: String(offset) })}`,
-    libraryFile.array(),
+    attachmentFile.array(),
   );
 }
 export function getFileMessages(sum: string, offset: number) {
@@ -316,7 +301,6 @@ export const rawInput = type({
   name: "string",
   size_bytes: "number",
   received_at: "string",
-  finished_at: "string | null",
   status: "'running' | 'complete' | 'gaps' | 'failed'",
   error: "string",
   report: type({

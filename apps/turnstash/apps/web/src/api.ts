@@ -3,30 +3,12 @@ import { Effect, Match } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 
+import { readStored, writeStored } from "./storage";
+
 const tokenKey = "cb_token";
-let memoryToken = "";
-let tokenWriteFailed = false;
 
-export const readToken = (): string => {
-  if (tokenWriteFailed) return memoryToken;
-  try {
-    memoryToken = localStorage.getItem(tokenKey) ?? "";
-  } catch {
-    return memoryToken;
-  }
-  return memoryToken;
-};
-
-export const writeToken = (token: string): void => {
-  memoryToken = token;
-  try {
-    if (token === "") localStorage.removeItem(tokenKey);
-    else localStorage.setItem(tokenKey, token);
-    tokenWriteFailed = false;
-  } catch {
-    tokenWriteFailed = true;
-  }
-};
+export const readToken = (): string => readStored(tokenKey) ?? "";
+export const writeToken = (token: string): void => writeStored(tokenKey, token);
 
 export const api = Effect.runSync(
   HttpApiClient.make(Api, {

@@ -34,8 +34,8 @@ struct ScreenshotCandidateCard: View {
     }
 
     private func preview() {
-        env.windowController?.beginPreviewing()
+        env.windowController?.beginKeyInteraction(.preview)
         let controller = env.windowController
-        screenshots.previewAll { [weak controller] in controller?.endPreviewing() }
+        screenshots.previewAll { [weak controller] in controller?.endKeyInteraction(.preview) }
     }
 }

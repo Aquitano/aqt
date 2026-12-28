@@ -1,7 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import type { PageSide } from "@/domain/element";
-import { cn } from "@/lib/utils";
 
 import { PAPER, PAPER_GRAIN } from "./materials";
 
@@ -10,7 +9,6 @@ type PageSurfaceProps = {
   sizePx: number;
   side: PageSide;
   children?: ReactNode;
-  className?: string;
   style?: CSSProperties;
 };
 
@@ -18,11 +16,11 @@ type PageSurfaceProps = {
  * The paper: warm off-white with grain, a gutter shadow toward the spine and a
  * hairline edge. Children are laid out in absolute coordinates inside it.
  */
-export function PageSurface({ sizePx, side, children, className, style }: PageSurfaceProps) {
+export function PageSurface({ sizePx, side, children, style }: PageSurfaceProps) {
   return (
     <div
       data-paper={side}
-      className={cn("relative overflow-hidden", className)}
+      className="relative overflow-hidden"
       style={{
         width: sizePx,
         height: sizePx,

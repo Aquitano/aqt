@@ -9,8 +9,6 @@ import {
   type LimitSample,
   parseJsonObject,
   sameLimitWindow,
-  storedBlobOf,
-  textOfParts,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedMessage,
@@ -19,14 +17,22 @@ import {
   type Role,
   type SourceRecordRow,
   type StreamId,
-  type ToolStatus,
   type Usage,
   type UsageBasis,
   withJsonField,
 } from "@aqt/turnstash-core";
 import { Option, type Schema } from "effect";
 
-import { toolExecutionOf, type ToolDraft } from "../tool-draft.ts";
+import {
+  defined,
+  imageOf,
+  messageOf,
+  textsOf,
+  toolLog,
+  toolStatusOf,
+  uniqueBy,
+  usageOf,
+} from "../build.ts";
 
 const rolloutUuid =
   /rollout-[^/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
@@ -50,13 +56,13 @@ const limitSampleOf = (
   if (!Number.isInteger(windowMinutes) || windowMinutes <= 0) return undefined;
   const resetsAt = isoTimestampOf(resetsAtSeconds * 1000);
   if (resetsAt === undefined) return undefined;
-  return {
+  return defined({
     windowMinutes,
     observedAt,
     usedPercent: Math.min(100, Math.max(0, usedPercent)),
     resetsAt,
-    ...(plan === undefined ? {} : { plan }),
-  };
+    plan,
+  });
 };
 
 interface Envelope {
@@ -99,14 +105,7 @@ const orderedEnvelopes = (records: ReadonlyArray<SourceRecordRow>): ReadonlyArra
       Number(a.recordKey) - Number(b.recordKey) ||
       a.streamId.localeCompare(b.streamId),
   );
-  const seen = new Set<string>();
-  const unique: Array<Envelope> = [];
-  for (const envelope of envelopes) {
-    if (seen.has(envelope.key)) continue;
-    seen.add(envelope.key);
-    unique.push(envelope);
-  }
-  return unique;
+  return uniqueBy(envelopes, (envelope) => envelope.key);
 };
 
 const uniqueKey = (used: Set<string>, base: string): string => {
@@ -145,23 +144,9 @@ const dataUri = /^data:([^;,]+)?(;base64)?,(.*)$/s;
 
 const imagePartOf = (item: Schema.JsonObject): MessagePart => {
   const url = item["image_url"];
-  if (isOmittedBlob(url))
-    return {
-      type: "image",
-      ...(url.mediaType === undefined ? {} : { mediaType: url.mediaType }),
-      bytes: url.bytes,
-      ...storedBlobOf(url),
-    };
+  if (isOmittedBlob(url)) return imageOf(url, url.mediaType);
   const match = dataUri.exec(stringOf(url) ?? "");
-  const mediaType = match?.[1];
-  const encoded = match?.[3];
-  return {
-    type: "image",
-    ...(mediaType === undefined ? {} : { mediaType }),
-    ...(encoded === undefined
-      ? {}
-      : { bytes: natural(Math.floor((encoded.replace(/=+$/, "").length * 3) / 4)) }),
-  };
+  return imageOf(match?.[3], match?.[1]);
 };
 
 const partsOfContent = (content: ReadonlyArray<Schema.Json>): ReadonlyArray<MessagePart> =>
@@ -172,41 +157,10 @@ const partsOfContent = (content: ReadonlyArray<Schema.Json>): ReadonlyArray<Mess
     return text === undefined ? [] : [{ type: "text" as const, text }];
   });
 
-const summaryTextOf = (payload: Schema.JsonObject): string => {
-  const summary = payload["summary"];
-  return (isArray(summary) ? summary : [])
-    .flatMap((item) => {
-      const text = isObject(item) ? stringOf(item["text"]) : undefined;
-      return text === undefined ? [] : [text];
-    })
-    .join("\n");
-};
-
 const outputTextOf = (value: Schema.Json | undefined): string | null => {
   if (typeof value === "string") return value;
-  if (isArray(value)) {
-    return value
-      .flatMap((item) => {
-        const text = isObject(item) ? stringOf(item["text"]) : undefined;
-        return text === undefined ? [] : [text];
-      })
-      .join("\n");
-  }
+  if (isArray(value)) return textsOf(value).join("\n");
   return value === undefined || value === null ? null : JSON.stringify(value);
-};
-
-const statusOf = (value: Schema.Json | undefined, fallback: ToolStatus): ToolStatus => {
-  switch (stringOf(value)) {
-    case "completed":
-    case "success":
-      return "ok";
-    case "failed":
-    case "error":
-    case "incomplete":
-      return "error";
-    default:
-      return fallback;
-  }
 };
 
 const toolNameOf = (payload: Schema.JsonObject): string => {
@@ -223,7 +177,7 @@ const usageFields = [
   "reasoning_output_tokens",
 ] as const;
 
-const usageOf = (value: Schema.Json | undefined): Usage | undefined => {
+const tokenUsageOf = (value: Schema.Json | undefined): Usage | undefined => {
   if (!isObject(value)) return undefined;
   const total = jsonCount(value["input_tokens"]);
   const cacheReadTokens = Math.min(jsonCount(value["cached_input_tokens"]), total);
@@ -231,14 +185,13 @@ const usageOf = (value: Schema.Json | undefined): Usage | undefined => {
     jsonCount(value["cache_write_input_tokens"]),
     total - cacheReadTokens,
   );
-  return {
+  return usageOf({
     inputTokens: total - cacheReadTokens - cacheWriteTokens,
     cacheReadTokens,
     cacheWriteTokens,
-    cacheWrite1hTokens: 0,
     outputTokens: jsonCount(value["output_tokens"]),
     reasoningTokens: jsonCount(value["reasoning_output_tokens"]),
-  };
+  });
 };
 
 const subtractTotals = (
@@ -292,8 +245,8 @@ const normalize = (
     );
   };
   const hasUsageRecords = envelopes.some(isOwnUsageRecord);
-  const git = meta === undefined ? undefined : meta["git"];
-  const routeHint = meta === undefined ? undefined : stringOf(meta["model_provider"]);
+  const git = meta?.["git"];
+  const routeHint = stringOf(meta?.["model_provider"]);
 
   // A fork replays the parent's history with fresh timestamps; without response ids there is
   // nothing else to tell a replayed usage record from one this thread paid for.
@@ -304,7 +257,7 @@ const normalize = (
 
   const messages: Array<NormalizedMessage> = [];
   const messageKeys = new Set<string>();
-  const tools = new Map<string, ToolDraft>();
+  const tools = toolLog();
   const requests: Array<NormalizedRequest> = [];
   const requestKeys = new Set<string>();
 
@@ -324,14 +277,7 @@ const normalize = (
     parts: ReadonlyArray<MessagePart>,
   ): string => {
     const messageKey = uniqueKey(messageKeys, base);
-    messages.push({
-      messageKey,
-      seq: messages.length,
-      role,
-      createdAt,
-      parts,
-      text: textOfParts(parts),
-    });
+    messages.push(messageOf({ messageKey, seq: messages.length, role, createdAt, parts }));
     if (role === "assistant") lastAssistantKey = messageKey;
     return messageKey;
   };
@@ -346,25 +292,25 @@ const normalize = (
   ) => {
     if (requestKeys.has(requestKey)) return;
     requestKeys.add(requestKey);
-    requests.push({
-      requestKey,
-      ...(lastAssistantKey === undefined ? {} : { messageKey: lastAssistantKey }),
-      modelRaw: turnModel ?? settingsModel ?? infoModel ?? "unknown",
-      ...(routeHint === undefined ? {} : { routeHint }),
-      requestedAt,
-      usage,
-      usageBasis,
-      sourceRecordKey: recordKey,
-    });
+    requests.push(
+      defined({
+        requestKey,
+        messageKey: lastAssistantKey,
+        modelRaw: turnModel ?? settingsModel ?? infoModel ?? "unknown",
+        routeHint,
+        requestedAt,
+        usage,
+        usageBasis,
+        sourceRecordKey: recordKey,
+      }),
+    );
   };
 
   const openTool = (envelope: Envelope, at: string, name: string, input: Schema.Json) => {
     const toolKey = stringOf(envelope.payload["call_id"]) ?? envelope.key;
-    const existing = tools.get(toolKey);
-    if (existing !== undefined) {
-      existing.name = name;
-      existing.input = input;
-      existing.status = statusOf(envelope.payload["status"], existing.status);
+    const status = toolStatusOf(envelope.payload["status"]);
+    if (tools.get(toolKey) !== undefined) {
+      tools.record(toolKey, { name, input, status });
       return;
     }
     const messageKey = pushMessage(
@@ -373,40 +319,24 @@ const normalize = (
       at,
       [{ type: "tool_call", toolKey, name, input }],
     );
-    tools.set(toolKey, {
-      messageKey,
-      name,
-      input,
-      output: null,
-      status: statusOf(envelope.payload["status"], "unknown"),
-      startedAt: at,
-      endedAt: undefined,
-    });
+    tools.record(toolKey, { messageKey, name, input, status, startedAt: at });
   };
 
   const closeTool = (envelope: Envelope, at: string) => {
     const toolKey = stringOf(envelope.payload["call_id"]) ?? envelope.key;
     const output = outputTextOf(envelope.payload["output"]);
-    const draft = tools.get(toolKey);
-    const status = statusOf(envelope.payload["status"], draft?.status === "error" ? "error" : "ok");
+    const opened = tools.get(toolKey);
+    const status =
+      toolStatusOf(envelope.payload["status"]) ?? (opened?.status === "error" ? "error" : "ok");
     const messageKey = pushMessage(stringOf(envelope.payload["id"]) ?? envelope.key, "tool", at, [
       { type: "tool_result", toolKey, output, isError: status === "error" },
     ]);
-    if (draft === undefined) {
-      tools.set(toolKey, {
-        messageKey,
-        name: "unknown",
-        input: null,
-        output,
-        status,
-        startedAt: undefined,
-        endedAt: at,
-      });
-      return;
-    }
-    draft.output = output;
-    draft.status = status;
-    draft.endedAt = at;
+    tools.record(toolKey, {
+      messageKey: opened?.messageKey ?? messageKey,
+      output,
+      status,
+      endedAt: at,
+    });
   };
 
   const handleResponseItem = (envelope: Envelope, at: string) => {
@@ -426,7 +356,7 @@ const normalize = (
         return;
       }
       case "reasoning": {
-        const text = summaryTextOf(payload);
+        const text = textsOf(payload["summary"]).join("\n");
         if (text.length === 0) return;
         pushMessage(stringOf(payload["id"]) ?? envelope.key, "assistant", at, [
           { type: "thinking", text },
@@ -497,10 +427,10 @@ const normalize = (
 
     const last = info["last_token_usage"];
     const usage = isObject(last)
-      ? usageOf(last)
+      ? tokenUsageOf(last)
       : totals === undefined
         ? undefined
-        : usageOf(subtractTotals(totals, previousTotals));
+        : tokenUsageOf(subtractTotals(totals, previousTotals));
 
     previousInfo = serialized;
     if (totals !== undefined) previousTotals = totals;
@@ -543,7 +473,7 @@ const normalize = (
       }
       case "token_usage_record": {
         if (!isOwnUsageRecord(envelope)) break;
-        const usage = usageOf(envelope.payload["usage"]);
+        const usage = tokenUsageOf(envelope.payload["usage"]);
         if (usage === undefined) break;
         pushRequest(
           stringOf(envelope.payload["response_id"]) ?? envelope.key,
@@ -558,26 +488,22 @@ const normalize = (
     }
   }
 
-  const toolExecutions = [...tools].map(([toolKey, draft]) => toolExecutionOf(toolKey, draft));
+  const toolExecutions = tools.all();
   if (messages.length === 0 && toolExecutions.length === 0 && requests.length === 0) return null;
 
-  const projectPath = meta === undefined ? undefined : stringOf(meta["cwd"]);
-  const gitBranch = isObject(git) ? stringOf(git["branch"]) : undefined;
-  const clientVersion = meta === undefined ? undefined : stringOf(meta["cli_version"]);
-
-  return {
+  return defined({
     conversationKey,
-    ...(parentConversationKey === undefined ? {} : { parentConversationKey }),
-    ...(projectPath === undefined ? {} : { projectPath }),
-    ...(gitBranch === undefined ? {} : { gitBranch }),
-    ...(clientVersion === undefined ? {} : { clientVersion }),
+    parentConversationKey,
+    projectPath: stringOf(meta?.["cwd"]),
+    gitBranch: isObject(git) ? stringOf(git["branch"]) : undefined,
+    clientVersion: stringOf(meta?.["cli_version"]),
     startedAt,
     endedAt,
     messages,
     toolExecutions,
     requests,
-    ...(limitSamples.length === 0 ? {} : { limitSamples }),
-  };
+    limitSamples: limitSamples.length === 0 ? undefined : limitSamples,
+  });
 };
 
 // Event messages whose every field is copied or derived from a response item. Other kinds, including

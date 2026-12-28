@@ -2,8 +2,7 @@
 // which volume a path lives on, a folder's entries in bulk, and a file's
 // BLAKE3 digest. It writes to the disks it reads only through Move and
 // Folders, which dedupe and organize use to set copies aside and to rename
-// reviewed files and folders, and Held.Restore, which puts back times another
-// program's read moved.
+// reviewed files and folders.
 package disk
 
 import (
@@ -64,18 +63,6 @@ var ErrInUse = errors.New("in use by another program")
 // ErrLocked means another process holds the lock that Lock asked for.
 var ErrLocked = errors.New("locked by another process")
 
-// Hash reads the whole file once and returns its BLAKE3-256 digest and the
-// number of bytes read. Cancelling ctx stops it within one buffer, so a
-// 50 GB disk image does not hold up Ctrl+C.
-func Hash(ctx context.Context, path string) (content.Digest, int64, error) {
-	f, err := Open(path)
-	if err != nil {
-		return content.Digest{}, 0, err
-	}
-	defer f.Close()
-	return content.Hash(ctx, f)
-}
-
 // Verify rereads a held file and reports whether its bytes have digest. It
 // reads by offset, so the file's own read position stays at the start.
 func (f *Held) Verify(ctx context.Context, digest content.Digest) (bool, error) {
@@ -89,7 +76,7 @@ func (f *Held) Hash(ctx context.Context) (content.Digest, int64, error) {
 }
 
 // ReadSmall reads a small file, such as a repository's .git/config, with the
-// same last-access guarantee as Hash.
+// same last-access guarantee as Open.
 func ReadSmall(path string, limit int64) ([]byte, error) {
 	f, err := Open(path)
 	if err != nil {
