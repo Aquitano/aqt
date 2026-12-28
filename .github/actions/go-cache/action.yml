@@ -23,14 +23,19 @@ runs:
       run: |
         git ls-tree -rtz --format='%(objectname) %(path)' HEAD |
           perl -0ne 'chomp; ($hash, $path) = split / /, $_, 2; utime((hex(substr($hash, 0, 7))) x 2, $path)'
+    - id: key
+      shell: bash
+      env:
+        PREFIX: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ inputs.tools }}-
+      run: echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v6
       id: restore
       with:
         path: |
           ~/.cache/go-build
           ~/.cache/golangci-lint
-        key: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ inputs.tools }}-${{ github.sha }}
-        restore-keys: go-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('mise.toml', 'tools/tasks/*.toml', '.golangci.yml', '.github/actions/go-cache/*', format('.github/workflows/{0}.yml', github.workflow)) }}-${{ inputs.tools }}-
+        key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
     - name: Forget cached test results
       if: github.event_name != 'pull_request'
       shell: bash
