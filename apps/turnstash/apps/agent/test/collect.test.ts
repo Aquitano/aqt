@@ -1,9 +1,15 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { utimes } from "node:fs/promises";
+import { mkdir, utimes } from "node:fs/promises";
 import { join } from "node:path";
 
 import { type HostEnv, MachineId, sha256Hex, type SourceProvider } from "@aqt/turnstash-core";
-import { copilotNormalizer, copilotSource, normalizers } from "@aqt/turnstash-providers";
+import {
+  copilotNormalizer,
+  copilotSource,
+  normalizers,
+  opencodeSource,
+} from "@aqt/turnstash-providers";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, Layer } from "effect";
 
@@ -227,6 +233,57 @@ test("collection reopens saved prefix digests and uploads changed heads of large
         (record) => String(record.recordKey) === "0" && record.payload.includes("s1"),
       )?.payload,
     ).toBe(replacement);
+  }));
+
+test("a changed database sends only the rows that differ, including one changed back", () =>
+  withDirectory(async (directory) => {
+    const root = join(directory, ".local/share/opencode");
+    await mkdir(root, { recursive: true });
+    const source = new Database(join(root, "opencode.db"), { create: true });
+    source.run("CREATE TABLE part (id TEXT PRIMARY KEY, time_updated INTEGER, data TEXT)");
+    const write = (id: string, text: string) =>
+      source.run("INSERT OR REPLACE INTO part VALUES (?, 1, ?)", [id, JSON.stringify({ text })]);
+    write("a", "aaaa");
+    write("b", "same");
+    const statePath = join(directory, "state.db");
+    const scan = (dryRun = false) =>
+      Effect.runPromise(
+        collect({ host: { os: "linux", home: directory, env: {} }, dryRun }).pipe(
+          Effect.map((summary) => summary.records),
+          Effect.provide(
+            Layer.mergeAll(
+              providersLayer([opencodeSource], normalizers),
+              AgentState.layer(statePath),
+            ),
+          ),
+          Effect.provide(BunServices.layer),
+        ),
+      );
+    expect(await scan()).toBe(2);
+    expect(await scan()).toBe(0);
+    const state = new Database(statePath);
+    // A state file from an earlier agent has no source hashes, and rows get one without being sent again.
+    state.run("UPDATE record_hashes SET source_hash = NULL");
+    state.run("UPDATE streams SET fingerprint = NULL");
+    expect(await scan()).toBe(0);
+    expect(state.query("SELECT 1 FROM record_hashes WHERE source_hash IS NULL").all()).toEqual([]);
+    // An overlapping sync saved another version of both rows.
+    state.run("UPDATE record_hashes SET content_hash = zeroblob(32)");
+    state.run("UPDATE streams SET fingerprint = NULL");
+    expect(await scan()).toBe(2);
+    // Same key, length and timestamp, so only the content tells the versions apart.
+    write("a", "bbbb");
+    expect(await scan(true)).toBe(1);
+    expect(await scan()).toBe(1);
+    write("a", "aaaa");
+    expect(await scan()).toBe(1);
+    write("c", "password=hunter2-synthetic");
+    expect(await scan()).toBe(1);
+    source.close();
+
+    const queued = state.query<{ payload: string }, []>("SELECT payload FROM outbox").all();
+    state.close();
+    expect(queued.map((row) => row.payload).join()).not.toContain("hunter2-synthetic");
   }));
 
 test("tombstoned conversations and dry runs never reach the outbox", () =>

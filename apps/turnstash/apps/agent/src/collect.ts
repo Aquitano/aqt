@@ -1,15 +1,18 @@
+import { statSync } from "node:fs";
+
 import {
   filePathOf,
   type HostEnv,
   type ProviderId,
   type RawRecord,
+  type RecordKey,
   type SourceDescriptor,
   type SourceProvider,
   type SourceRoot,
   streamIdOf,
   type WireRecord,
 } from "@aqt/turnstash-core";
-import { Clock, DateTime, Effect, FileSystem, Option, Path, Result } from "effect";
+import { Clock, DateTime, Effect, Option, Path, Result } from "effect";
 
 import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
@@ -60,64 +63,61 @@ const describeError = (error: Error & { readonly _tag: string }): string => {
 const settledAfterMillis = 2000;
 
 // Includes the agent version so an upgrade that changes extraction or redaction rescans each
-// source once. Null means the source must be scanned.
-const fingerprintOf = Effect.fn("Agent.fingerprintOf")(function* (
-  descriptor: SourceDescriptor,
-  absolutePath: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const now = yield* Clock.currentTimeMillis;
-  const main = yield* fs.stat(absolutePath);
-  const wal =
-    descriptor.kind === "sqlite"
-      ? yield* fs.stat(`${absolutePath}-wal`).pipe(
-          Effect.map(Option.some),
-          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
-        )
-      : Option.none();
-  const parts = [pkg.version];
-  for (const info of [Option.some(main), wal]) {
-    if (Option.isNone(info)) {
-      parts.push("-");
-      continue;
-    }
-    if (Option.isNone(info.value.mtime)) return null;
-    const mtime = info.value.mtime.value.getTime();
-    if (now - mtime < settledAfterMillis) return null;
-    parts.push(`${info.value.size}:${mtime}`);
+// source once. Null means the source must be scanned, which also reports a file that cannot be read.
+// Synchronous, because most syncs do little else than this for tens of thousands of files.
+const fingerprintOf = ({ kind }: SourceDescriptor, absolutePath: string, now: number) => {
+  const files = kind === "sqlite" ? [absolutePath, `${absolutePath}-wal`] : [absolutePath];
+  try {
+    const stats = files.map((file) => statSync(file, { throwIfNoEntry: false }));
+    if (stats.some((info) => info && now - info.mtimeMs < settledAfterMillis)) return null;
+    return [pkg.version, ...stats.map((info) => info && `${info.size}:${info.mtimeMs}`)].join("|");
+  } catch {
+    return null;
   }
-  return parts.join("|");
-});
+};
+
+// Lets an unchanged row skip redaction. Covers the saved content hash too, so when two overlapping syncs save
+// different versions of a row, a mix of both matches neither.
+const sourceHashOf = (payload: string, contentHash: string) =>
+  Bun.hash(`${pkg.version}\n${contentHash}\n${payload}`).toString(36);
 
 const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   provider: ProviderId,
   descriptor: SourceDescriptor,
+  absolutePath: string,
+  fingerprint: string | null,
   dryRun: boolean,
 ) {
-  const path = yield* Path.Path;
   const state = yield* AgentState.Service;
   const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
-  const absolutePath = path.join(descriptor.root.path, filePathOf(descriptor));
-  const fingerprint = yield* fingerprintOf(descriptor, absolutePath);
-  if (fingerprint !== null && (yield* state.streamFingerprint(provider, streamId)) === fingerprint)
-    return 0;
   const tombstoned = yield* state.tombstonedKeys(provider);
   const observedAt = DateTime.formatIso(yield* DateTime.now);
 
-  const changedOf = Effect.fn("Agent.changedOf")(function* (
+  const commitChanged = Effect.fn("Agent.commitChanged")(function* (
+    checkpoint: JsonlCheckpoint,
     records: ReadonlyArray<RawRecord | PreparedRecord>,
+    skipped: ReadonlyArray<SkippedRecord> = [],
   ) {
-    if (records.length === 0) return [];
     const known = yield* state.knownHashes(
       provider,
       streamId,
       records.map((record) => record.recordKey),
     );
-    return records.flatMap((record): ReadonlyArray<WireRecord> => {
+    const sourceHashes = new Map<RecordKey, string>();
+    const changed = records.flatMap((record): ReadonlyArray<WireRecord> => {
+      const saved = known.get(record.recordKey);
       const prepared = "contentHash" in record;
+      if (
+        !prepared &&
+        saved?.sourceHash &&
+        saved.sourceHash === sourceHashOf(record.payload, saved.contentHash)
+      )
+        return [];
       const source = prepared ? record : redactSource(record);
-      if (known.get(record.recordKey) === source.contentHash) return [];
+      if (descriptor.kind === "sqlite" && !prepared)
+        sourceHashes.set(record.recordKey, sourceHashOf(record.payload, source.contentHash));
+      if (saved?.contentHash === source.contentHash) return [];
       if (tombstoned.size > 0) {
         const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
@@ -125,16 +125,18 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const ready = prepared ? source : prepareForSync(source, normalizer);
       return [{ ...ready, provider, observedAt }];
     });
+    if (!dryRun)
+      yield* state.commitScan(
+        provider,
+        streamId,
+        checkpoint,
+        changed,
+        observedAt,
+        skipped,
+        sourceHashes,
+      );
+    return changed.length;
   });
-
-  const commit = (
-    checkpoint: JsonlCheckpoint,
-    changed: ReadonlyArray<WireRecord>,
-    skipped: ReadonlyArray<SkippedRecord> = [],
-  ) =>
-    dryRun
-      ? Effect.void
-      : state.commitScan(provider, streamId, checkpoint, changed, observedAt, skipped);
 
   let records = 0;
   switch (descriptor.kind) {
@@ -149,9 +151,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         );
         while (true) {
           const page = yield* readPage();
-          const changed = yield* changedOf(page.records);
-          yield* commit(page.checkpoint, changed, page.skipped);
-          records += changed.length;
+          records += yield* commitChanged(page.checkpoint, page.records, page.skipped);
           if (!page.hasMore) break;
         }
       }).pipe(Effect.scoped);
@@ -162,9 +162,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         descriptor.readRecords === undefined
           ? [yield* extractWholeFile(streamId, absolutePath)]
           : yield* descriptor.readRecords(streamId, absolutePath);
-      const changed = yield* changedOf(extracted);
-      yield* commit({ byteOffset: 0 }, changed);
-      records += changed.length;
+      records += yield* commitChanged({ byteOffset: 0 }, extracted);
       break;
     }
     case "sqlite": {
@@ -174,9 +172,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
           ...(after === undefined ? {} : { after }),
           normalizer,
         });
-        const changed = yield* changedOf(page.records);
-        yield* commit({ byteOffset: 0 }, changed, page.skipped);
-        records += changed.length;
+        records += yield* commitChanged({ byteOffset: 0 }, page.records, page.skipped);
         if (page.nextKey === null) break;
         after = page.nextKey;
       }
@@ -201,10 +197,21 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
     errors.push({ provider: source.id, path: root.path, error: describeError(discovered.failure) });
     return { streams: 0, records: 0, errors };
   }
+  const path = yield* Path.Path;
+  const saved = yield* (yield* AgentState.Service).fingerprints(source.id);
   let records = 0;
   for (const [index, descriptor] of discovered.success.entries()) {
+    const absolutePath = path.join(descriptor.root.path, filePathOf(descriptor));
+    const fingerprint = fingerprintOf(descriptor, absolutePath, yield* Clock.currentTimeMillis);
+    if (fingerprint !== null && saved.get(streamIdOf(descriptor)) === fingerprint) continue;
     yield* onProgress({ provider: source.id, scanned: index, total: discovered.success.length });
-    const scanned = yield* scanDescriptor(source.id, descriptor, dryRun).pipe(Effect.result);
+    const scanned = yield* scanDescriptor(
+      source.id,
+      descriptor,
+      absolutePath,
+      fingerprint,
+      dryRun,
+    ).pipe(Effect.result);
     if (Result.isFailure(scanned)) {
       errors.push({
         provider: source.id,

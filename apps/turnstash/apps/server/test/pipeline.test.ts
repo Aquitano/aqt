@@ -1497,6 +1497,19 @@ test("commits link to the tightest conversation window on the same project path 
       ).toEqual([sha(2)]);
       expect((yield* commitsForProject("project")).map((row) => row.sha)).toEqual([sha(2), sha(1)]);
 
+      const moveTo = (path: string) =>
+        db
+          .update(conversations)
+          .set({ projectPath: path })
+          .where(eq(conversations.id, tighter?.id ?? ""));
+      yield* moveTo("/home/dev/elsewhere");
+      yield* relinkConversations([tighter?.id ?? ""]);
+      expect(
+        (yield* commitsForConversation(fixtureConversation?.id ?? "")).map((row) => row.sha),
+      ).toEqual([sha(2), sha(1)]);
+      yield* moveTo(projectPath);
+      yield* relinkConversations([tighter?.id ?? ""]);
+
       yield* deleteConversation(tighter?.id ?? "");
       expect((yield* commitsForProject("project")).map((row) => row.sha)).toEqual([sha(2)]);
     }),
