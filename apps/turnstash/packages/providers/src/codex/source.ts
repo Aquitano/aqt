@@ -59,18 +59,22 @@ const liveFirst = (files: ReadonlyArray<WalkedFile>): ReadonlyArray<WalkedFile> 
     const kept = byBasename.get(basename);
     if (kept === undefined || rank(file) < rank(kept)) byBasename.set(basename, file);
   }
-  return [...byBasename.values()].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  return [...byBasename.values()].toSorted((a, b) => a.relativePath.localeCompare(b.relativePath));
 };
+
+// Elsewhere the Codex home holds logs, databases and, on Windows, sockets that stat rejects.
+const candidates = (root: SourceRoot) =>
+  walkFiles(root, (relativePath) => rolloutPath.test(relativePath), {
+    within: ["sessions", "archived_sessions"],
+    maxDepth: 4,
+  });
 
 export const codexSource: SourceProvider = {
   id: "codex",
   roots,
+  candidates,
   discover: Effect.fn("Codex.discover")(function* (root: SourceRoot) {
-    // Elsewhere the Codex home holds logs, databases and, on Windows, sockets that stat rejects.
-    const files = yield* walkFiles(root, (relativePath) => rolloutPath.test(relativePath), {
-      within: ["sessions", "archived_sessions"],
-      maxDepth: 4,
-    });
+    const files = yield* candidates(root);
     // Checking a compressed head would decompress every finished rollout on every scan. Codex only
     // compresses rollouts it wrote, so the name is enough.
     const checked = yield* Effect.forEach(

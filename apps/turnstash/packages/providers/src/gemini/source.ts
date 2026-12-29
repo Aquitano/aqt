@@ -34,10 +34,11 @@ const kindOf = (head: string): "json" | "jsonl" => {
   return Array.isArray(first["messages"]) ? "json" : "jsonl";
 };
 
+const candidates = (root: SourceRoot) =>
+  walkFiles(root, (relativePath) => sessionFile.test(relativePath), { maxDepth: 3 });
+
 const discover = Effect.fn("Gemini.discover")(function* (root: SourceRoot) {
-  const files = yield* walkFiles(root, (relativePath) => sessionFile.test(relativePath), {
-    maxDepth: 3,
-  });
+  const files = yield* candidates(root);
   const descriptors: Array<SourceDescriptor> = [];
   for (const file of files) {
     const head = yield* readHead(file.absolutePath);
@@ -47,4 +48,4 @@ const discover = Effect.fn("Gemini.discover")(function* (root: SourceRoot) {
   return descriptors;
 });
 
-export const geminiSource: SourceProvider = { id: "gemini", roots, discover };
+export const geminiSource: SourceProvider = { id: "gemini", roots, candidates, discover };

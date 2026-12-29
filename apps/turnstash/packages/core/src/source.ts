@@ -94,16 +94,20 @@ export interface RawRecord {
   readonly payload: string;
 }
 
+type Discover<A> = (
+  root: SourceRoot,
+) => Effect.Effect<
+  ReadonlyArray<A>,
+  PlatformError | Schema.SchemaError,
+  FileSystem.FileSystem | Path.Path
+>;
+
 export interface SourceProvider {
   readonly id: ProviderId;
   readonly roots: (host: HostEnv) => ReadonlyArray<SourceRoot>;
-  readonly discover: (
-    root: SourceRoot,
-  ) => Effect.Effect<
-    ReadonlyArray<SourceDescriptor>,
-    PlatformError | Schema.SchemaError,
-    FileSystem.FileSystem | Path.Path
-  >;
+  readonly discover: Discover<SourceDescriptor>;
+  // Providers that open files during discovery expose the matching paths before that step.
+  readonly candidates?: Discover<{ readonly absolutePath: string }>;
 }
 
 export interface SourceRecordRow {

@@ -110,16 +110,20 @@ const storeRootLabels = new Set(["copilot-cli-store", "copilot-vscode-store"]);
 
 const walkDepth = (root: SourceRoot): number => (storeRootLabels.has(root.label) ? 1 : 2);
 
+const candidates = (root: SourceRoot) =>
+  root.label === "copilot-vscode-chats"
+    ? walkFiles(root, (relativePath) => /^[^/]+\/chatSessions\/[^/]+\.jsonl?$/.test(relativePath), {
+        maxDepth: 3,
+      })
+    : walkFiles(root, accept, { maxDepth: walkDepth(root) });
+
 export const copilotSource: SourceProvider = {
   id: "copilot",
   roots,
+  candidates,
   discover: Effect.fn("Copilot.discover")(function* (root: SourceRoot) {
+    const files = yield* candidates(root);
     if (root.label === "copilot-vscode-chats") {
-      const files = yield* walkFiles(
-        root,
-        (relativePath) => /^[^/]+\/chatSessions\/[^/]+\.jsonl?$/.test(relativePath),
-        { maxDepth: 3 },
-      );
       return files.map((file): SourceDescriptor => ({
         kind: "json",
         root,
@@ -127,7 +131,6 @@ export const copilotSource: SourceProvider = {
         readRecords: readVscodeChat,
       }));
     }
-    const files = yield* walkFiles(root, accept, { maxDepth: walkDepth(root) });
     const descriptors: Array<SourceDescriptor> = [];
     for (const file of files) {
       if (file.relativePath.endsWith(".db")) {

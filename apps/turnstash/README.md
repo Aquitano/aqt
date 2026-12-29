@@ -142,6 +142,12 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 `schedule install` saves the current config, state, and provider path overrides and `PATH` in a private runner beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
 
+### Check local storage
+
+Run `turnstash storage` to compare local provider files with the agent database and its SQLite sidecars. It works offline before enrollment, reads only file metadata and prints no paths.
+
+The report counts files that match provider names and locations, including compressed rollouts and separate archived copies. Each database counts once across all its tables. A file can count even if sync would skip it after reading its contents. The totals show logical file sizes. Actual disk use depends on filesystem allocation and other files on the machine.
+
 ### Read the archive
 
 In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation. Type part of a title, project, branch, session ID or linked T3 thread. Use the arrow keys to pick a conversation, or press Enter on the first action to search messages across all time.

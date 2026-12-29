@@ -43,6 +43,7 @@ import { Providers, providersLayer } from "./providers.ts";
 import { apiClientFor, push, type PushSummary } from "./push.ts";
 import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
+import { storageReport } from "./storage.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
 import {
   ago,
@@ -359,8 +360,8 @@ const checkRoot = Effect.fn("cli.doctor.checkRoot")(function* (
   root: SourceRoot,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const row = (status: string, detail: string, muted = false) => [
-    `${status} ${muted ? dim(root.label) : root.label}`,
+  const row = (icon: string, detail: string, muted = false) => [
+    `${icon} ${muted ? dim(root.label) : root.label}`,
     muted ? dim(detail) : detail,
     dim(home(root.path)),
   ];
@@ -439,6 +440,14 @@ const doctor = Command.make(
   }),
 ).pipe(Command.withDescription("Check provider roots, outbox and server connectivity"));
 
+const storage = Command.make("storage", {}, () =>
+  withSpinner("Measuring local files", () => storageReport(host, paths.stateDb)).pipe(
+    Effect.flatMap(print),
+  ),
+).pipe(
+  Command.withDescription("Compare local provider files with the agent database and journals"),
+);
+
 const every = Flag.String("every").pipe(
   Flag.withDefault("15m"),
   Flag.filterMap(parseEvery, () => "minutes such as 15m or hours such as 1h"),
@@ -478,7 +487,16 @@ const cli = Command.make("turnstash").pipe(
   Command.withDescription(
     "Collects AI coding-agent transcripts and usage on this machine, syncs them to your aqt-turnstash server and reads the archive back",
   ),
-  Command.withSubcommands([enroll, connect, sync, status, doctor, schedule, ...archiveCommands]),
+  Command.withSubcommands([
+    enroll,
+    connect,
+    sync,
+    status,
+    doctor,
+    storage,
+    schedule,
+    ...archiveCommands,
+  ]),
 );
 
 // Failures are printed as one line below; this fails the process without the runtime printing
