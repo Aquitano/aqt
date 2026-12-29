@@ -174,7 +174,7 @@ The server answers only after the migration. With several GB in `source_records`
 
 Compaction is optional and runs only on request. It compresses message bodies, tool inputs and tool outputs in Postgres and removes them from full-text search. You can still open conversations, page through messages, load tool output and export Markdown. Reads can take longer. Turnstash keeps the raw records, metadata and usage totals.
 
-For rows with `compacted = true`, `analytics.messages.text`, `analytics.tools.input` and `analytics.tools.output` return `NULL`. Bookmarking a conversation or normalizing it again restores these fields and full-text search.
+For rows with `compacted = true`, `analytics.messages.text`, `analytics.tools.input` and `analytics.tools.output` return `NULL`. Adding a bookmark or receiving new or edited records restores these fields and full-text search. A parser upgrade repacks threads whose records are still sealed. Like a manual run, this needs temporary disk space. If a rebuilt row is too large to pack, its conversation stays searchable.
 
 After the [upgrade](#upgrade), run these read-only checks. The preview counts conversations that ended more than 90 days ago and received no records in the last 90 days. Opening a conversation does not reset its age. Each candidate must have at least one message, all records sealed, no bookmarks and no pending normalization.
 

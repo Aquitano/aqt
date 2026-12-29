@@ -27,7 +27,8 @@ const Block = Schema.Struct({
   messages: Schema.Array(
     Schema.Struct({
       id: Schema.String,
-      text: Schema.String,
+      body: Schema.NullOr(Schema.String),
+      suffix: Schema.String,
       parts: Schema.Array(part),
     }),
   ),
@@ -54,12 +55,12 @@ export const unpackBlock = (data: Buffer) =>
 type Message = {
   readonly id: string;
   readonly parts: ReadonlyArray<StoredPart>;
-  readonly text: string;
+  readonly body: string | null;
 };
 type Tool = (typeof Block.Type)["tools"][number];
 
 export const packBlock = Effect.fn("Transcripts.packBlock")(function* (
-  messages: ReadonlyArray<Message>,
+  messages: ReadonlyArray<Message & { readonly suffix: string }>,
   tools: ReadonlyArray<Tool>,
 ) {
   const page = { version: 1, messages, tools };
@@ -81,6 +82,7 @@ const bodies = Effect.fn("Transcripts.bodies")(function* (
   conversationId: string,
   rows: ReadonlyArray<Reference>,
   kind: "messages" | "tools",
+  deferOutput?: boolean,
 ) {
   const db = yield* Db;
   const wanted = new Map(
@@ -88,7 +90,7 @@ const bodies = Effect.fn("Transcripts.bodies")(function* (
   );
   const refs = [...new Set(wanted.values())];
   const messages = new Map<string, Message>();
-  const tools = new Map<string, Tool>();
+  const tools = new Map<string, Tool & { readonly deferred: boolean }>();
   // A page of results can refer to calls in many other blocks. Limit live compressed data
   // and keep only the requested bodies after decompressing each block.
   for (const batch of Arr.chunksOf(refs, 4)) {
@@ -103,9 +105,14 @@ const bodies = Effect.fn("Transcripts.bodies")(function* (
       );
     for (const { block, data } of stored) {
       const page = yield* unpackBlock(data);
-      for (const item of page.messages)
-        if (wanted.get(item.id) === block) messages.set(item.id, item);
-      for (const item of page.tools) if (wanted.get(item.id) === block) tools.set(item.id, item);
+      for (const { id, parts, body } of page.messages)
+        if (wanted.get(id) === block) messages.set(id, { id, parts, body });
+      for (const { id, input, output } of page.tools) {
+        if (wanted.get(id) !== block) continue;
+        const deferred =
+          deferOutput === true && output !== null && Buffer.byteLength(output) > 4096;
+        tools.set(id, { id, input, output: deferred ? null : output, deferred });
+      }
     }
   }
   const items = kind === "messages" ? messages : tools;
@@ -122,7 +129,7 @@ export const readMessages = Effect.fn("Transcripts.readMessages")(function* <
   const { messages } = yield* bodies(id, rows, "messages");
   return rows.map(({ block: _block, ...row }) => {
     const message = messages.get(row.id);
-    return message ? { ...row, body: message.text, parts: message.parts } : row;
+    return message ? { ...row, ...message } : row;
   });
 });
 
@@ -133,12 +140,9 @@ export const readTools = Effect.fn("Transcripts.readTools")(function* <
   },
 >(id: string, rows: ReadonlyArray<T>, view?: string) {
   const compact = view === "summary" || view === "compact";
-  const { tools } = yield* bodies(id, compact ? [] : rows, "tools");
+  const { tools } = yield* bodies(id, compact ? [] : rows, "tools", view === "transcript");
   return rows.map(({ block: _block, ...row }) => {
     const tool = tools.get(row.id);
-    if (!tool) return row;
-    const deferred =
-      view === "transcript" && tool.output !== null && Buffer.byteLength(tool.output) > 4096;
-    return { ...row, input: tool.input, output: deferred ? null : tool.output, deferred };
+    return tool ? { ...row, ...tool } : row;
   });
 });

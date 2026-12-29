@@ -84,14 +84,14 @@ export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
     select messages.id as hit_id, messages.id as message_id, messages.conversation_id,
            messages.created_at, false as tool, paradedb.score(messages.id) as score
     from messages ${project}
-    where messages.id @@@ ${matches("text", query.q)} and ${and(shared, role) ?? sql`true`}`;
+    where messages.block is null and messages.id @@@ ${matches("text", query.q)} and ${and(shared, role) ?? sql`true`}`;
   const tools = sql`
     select tool_executions.id as hit_id, messages.id as message_id, messages.conversation_id,
            messages.created_at, true as tool, paradedb.score(tool_executions.id) as score
     from tool_executions join messages on messages.conversation_id = tool_executions.conversation_id
       and messages.message_key = tool_executions.message_key
     ${project}
-    where tool_executions.id @@@ ${matches("output", query.q)} and ${shared ?? sql`true`}`;
+    where tool_executions.block is null and tool_executions.id @@@ ${matches("output", query.q)} and ${shared ?? sql`true`}`;
   const includeTools = query.role === undefined || query.role === "tool";
   const order = orders[query.order ?? "relevance"];
   // Each message has just one text hit. Only tool hits can move it up after the two rankings merge.
@@ -127,12 +127,13 @@ export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
   );
   const snippetOf = new Map(excerpts.flat().map((row) => [row.id, row.snippet]));
   return {
-    hits: page.map(({ hitId, tool: _tool, created_at, score, ...hit }) => ({
-      ...hit,
-      createdAt: new Date(created_at).toISOString(),
-      snippet: snippetOf.get(hitId) ?? "",
-      score: number(score),
-    })),
+    hits: page.map(({ hitId, tool: _tool, created_at, score, ...hit }) =>
+      Object.assign(hit, {
+        createdAt: new Date(created_at).toISOString(),
+        snippet: snippetOf.get(hitId) ?? "",
+        score: number(score),
+      }),
+    ),
     nextCursor: rows.length > limit ? String(offset + limit) : null,
   } satisfies SearchResult;
 });

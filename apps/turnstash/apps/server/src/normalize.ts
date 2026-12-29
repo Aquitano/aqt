@@ -20,6 +20,7 @@ import { and, asc, eq, lte, ne, or, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { Array as Arr, Cause, Effect, Exit, Metric, Predicate, type Schema } from "effect";
 
+import { packTranscript } from "./compact.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { failureSummary } from "./db/errors.ts";
@@ -461,8 +462,6 @@ const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   const analysis = analyzeConversation(normalized);
   yield* replaceMessages(conversationId, normalized, analysis);
   yield* replaceToolExecutions(conversationId, normalized);
-  // Both upserts reset block references. A conversation that resumes becomes searchable again.
-  yield* db.delete(transcriptBlocks).where(eq(transcriptBlocks.conversationId, conversationId));
   yield* replaceRequests(conversationId, provider, normalized, analysis);
   yield* replaceTurns(conversationId, normalized, analysis);
   yield* replaceLimits(conversationId, provider, normalized);
@@ -505,7 +504,16 @@ export const normalizeConversation = Effect.fn("Normalize.conversation")(functio
     return null;
   }
   const machineIds = [...new Set(records.map((row) => row.machineId))];
-  return yield* upsertConversation(provider, normalized, normalizer.parserVersion, machineIds);
+  const id = yield* upsertConversation(provider, normalized, normalizer.parserVersion, machineIds);
+  // Upserts reset block references. A parser upgrade should not warm the whole archive.
+  // A new or edited record arrives inline and makes the conversation searchable again.
+  const replaced = yield* db
+    .delete(transcriptBlocks)
+    .where(eq(transcriptBlocks.conversationId, id))
+    .returning({ block: transcriptBlocks.block });
+  if (replaced.length > 0 && records.every((record) => record.segmentRef !== null))
+    yield* packTranscript(id);
+  return id;
 }, inTransaction);
 
 // A conversation is stale when its parser or its turn analysis predates the code now running.

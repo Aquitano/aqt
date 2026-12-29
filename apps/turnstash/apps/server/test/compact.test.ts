@@ -20,7 +20,10 @@ import { sealConversation } from "../src/segments.ts";
 import {
   archiveClaude,
   claudeKey,
+  claudeRecords,
   dbTest,
+  edited,
+  ingest,
   insertMessages,
   insertTools,
   rowCount,
@@ -49,8 +52,11 @@ dbTest(
         seq: 100,
         messageKey: "ask",
         role: "user",
-        text,
-        parts: [{ type: "text" }, { type: "tool_call", toolKey: "late", name: "echo" }],
+        text: `${text} ExtraSearchSuffix`,
+        parts: [
+          { type: "text", at: 0, length: Array.from(text).length },
+          { type: "tool_call", toolKey: "late", name: "echo" },
+        ],
       },
       ...Array.from({ length: 205 }, (_, i) => ({ seq: i + 101, messageKey: `answer-${i}` })),
       {
@@ -86,6 +92,8 @@ dbTest(
     expect(yield* hits).toBe(1);
     expect((yield* compact).compacted).toBe(1);
     expect(yield* hits).toBe(0);
+    // Negative queries also match rows whose indexed content is empty.
+    expect((yield* search({ q: "NOT absentword" })).hits).toEqual([]);
     expect(yield* read).toEqual(before);
     expect((yield* compact).compacted).toBe(0);
     const bookmark = yield* createBookmark({
@@ -93,6 +101,7 @@ dbTest(
       target: { kind: "message", messageKey: "ask" },
     });
     expect(bookmark.excerpt).toBe(text);
+    expect((yield* search({ q: "ExtraSearchSuffix" })).hits).toHaveLength(1);
     expect(yield* hits).toBe(1);
     expect(yield* read).toEqual(before);
     expect((yield* compact).compacted).toBe(0);
@@ -110,8 +119,19 @@ dbTest("recent arrivals and pending changes keep old threads in search", functio
   expect((yield* compact).candidates).toBe(0);
 });
 
+dbTest("editing a sealed record makes the conversation searchable again", function* () {
+  yield* oldArchive;
+  yield* sealConversation("claude", claudeKey, 7);
+  expect((yield* compact).compacted).toBe(1);
+  const first = claudeRecords()[0]!;
+  yield* ingest([edited(first, first.payload.replace("Read src/index.ts", "ArchiveCompass"))]);
+  yield* normalizeConversation("claude", claudeKey);
+  expect(yield* rowCount(transcriptBlocks)).toBe(0);
+  expect((yield* search({ q: "ArchiveCompass" })).hits).toHaveLength(1);
+});
+
 dbTest(
-  "restoring and normalizing recover the transcript, deleting it leaves no compressed copy",
+  "a parser refresh keeps sealed threads compact, and deletion leaves no compressed copy",
   function* () {
     const id = yield* oldArchive;
     const page = getMessages(id, undefined, 200);
@@ -122,11 +142,8 @@ dbTest(
     expect(yield* page).toEqual(before);
     expect((yield* compact).compacted).toBe(1);
     yield* normalizeConversation("claude", claudeKey);
-    expect(yield* rowCount(transcriptBlocks)).toBe(0);
+    expect(yield* rowCount(transcriptBlocks)).toBeGreaterThan(0);
     expect(yield* page).toEqual(before);
-    const db = yield* Db;
-    yield* db.update(conversations).set({ endedAt: sql`now() - interval '100 days'` });
-    expect((yield* compact).compacted).toBe(1);
     yield* deleteConversation(id);
     expect(yield* rowCount(transcriptBlocks)).toBe(0);
   },

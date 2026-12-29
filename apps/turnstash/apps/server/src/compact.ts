@@ -6,6 +6,7 @@ import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions, transcriptBlocks } from "./db/schema.ts";
 import { uuidValues } from "./db/sql.ts";
+import { messageContent } from "./message-parts.ts";
 import { packBlock, unpackBlock } from "./transcript-blocks.ts";
 
 type Identity = {
@@ -63,14 +64,9 @@ const groups = (rows: ReadonlyArray<{ readonly id: string; readonly bytes: numbe
   return pages;
 };
 
-const compactOne = Effect.fn("Transcripts.compactOne")(function* (
-  identity: Identity,
-  days: number,
-) {
+// The caller holds the lock until both the references and their blocks are committed.
+export const packTranscript = Effect.fn("Transcripts.pack")(function* (id: string) {
   const db = yield* Db;
-  const { id } = identity;
-  yield* lockConversations([identity]);
-  if ((yield* candidates(days, id)).length === 0) return false;
   const content = yield* db
     .select({
       id: messages.id,
@@ -94,11 +90,18 @@ const compactOne = Effect.fn("Transcripts.compactOne")(function* (
   for (const ids of groups(content)) {
     const where = and(eq(messages.conversationId, id), sql`id IN (${uuidValues(ids)})`);
     const rows = yield* db
-      .select({ id: messages.id, parts: messages.parts, text: messages.text })
+      .select({ id: messages.id, text: messages.text, ...messageContent })
       .from(messages)
       .where(where)
       .orderBy(asc(messages.seq));
-    const data = yield* packBlock(rows, []);
+    // Keep the search-only suffix for restoration without retaining it on transcript reads.
+    const page = rows.map(({ id: messageId, parts, body, text }) => ({
+      id: messageId,
+      parts,
+      body,
+      suffix: text.slice(body?.length ?? 0),
+    }));
+    const data = yield* packBlock(page, []);
     yield* db.insert(transcriptBlocks).values({ conversationId: id, block, data });
     yield* db.update(messages).set({ block, parts: [], text: "" }).where(where);
     block++;
@@ -116,6 +119,15 @@ const compactOne = Effect.fn("Transcripts.compactOne")(function* (
     block++;
   }
   return true;
+});
+
+const compactOne = Effect.fn("Transcripts.compactOne")(function* (
+  identity: Identity,
+  days: number,
+) {
+  yield* lockConversations([identity]);
+  if ((yield* candidates(days, identity.id)).length === 0) return false;
+  return yield* packTranscript(identity.id);
 }, inTransaction);
 
 export const compactTranscripts = Effect.fn("Transcripts.compact")(function* (
@@ -153,8 +165,8 @@ export const restoreTranscript = Effect.fn("Transcripts.restore")(function* (id:
     if (!row) return yield* Effect.die("missing transcript block");
     const page = yield* unpackBlock(row.data);
     if (page.messages.length > 0)
-      yield* db.execute(sql`UPDATE messages m SET block = NULL, parts = p.parts, text = p.text
-        FROM jsonb_to_recordset(${JSON.stringify(page.messages)}::jsonb) p(id uuid, parts jsonb, text text)
+      yield* db.execute(sql`UPDATE messages m SET block = NULL, parts = p.parts, text = coalesce(p.body, '') || p.suffix
+        FROM jsonb_to_recordset(${JSON.stringify(page.messages)}::jsonb) p(id uuid, parts jsonb, body text, suffix text)
         WHERE m.id = p.id AND m.conversation_id = ${id} AND m.block = ${block}`);
     if (page.tools.length > 0)
       yield* db.execute(sql`UPDATE tool_executions t SET block = NULL, input = p.input, output = p.output
