@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { rename } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { CurrentActor, ingestGroup, MachineAuth } from "@aqt/turnstash-api";
@@ -12,6 +12,7 @@ import {
   sha256Hex,
   streamIdOf,
   type Tombstone,
+  type WireRecord,
 } from "@aqt/turnstash-core";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, Redacted } from "effect";
@@ -44,7 +45,7 @@ const makeServer = (
   ],
 ) => {
   const applied = new Map<string, IngestResult>();
-  const seenRecords: Array<string> = [];
+  const received: Array<WireRecord> = [];
   const tombstoneQueries: Array<string | null> = [];
   const IngestLive = HttpApiBuilder.group(TestApi, "ingest", (handlers) =>
     handlers
@@ -54,7 +55,7 @@ const makeServer = (
         Effect.sync(() => {
           const stored = applied.get(payload.batchId);
           if (stored) return stored;
-          seenRecords.push(...payload.records.map((record) => record.recordKey));
+          received.push(...payload.records);
           const result = {
             batchId: payload.batchId,
             accepted: payload.records.length,
@@ -86,7 +87,16 @@ const makeServer = (
       Layer.provide(BunHttpServer.layerHttpServices),
     ),
   );
-  return { applied, seenRecords, tombstoneQueries, handler: web.handler, dispose: web.dispose };
+  return {
+    applied,
+    received,
+    get seenRecords(): Array<string> {
+      return received.map((item) => item.recordKey);
+    },
+    tombstoneQueries,
+    handler: web.handler,
+    dispose: web.dispose,
+  };
 };
 
 const source = {
@@ -141,7 +151,8 @@ const writeRollout = async (directory: string, serverUrl: string) => {
   await Bun.write(
     file,
     '{"type":"session_meta","payload":{"id":"test"}}\n' +
-      '{"type":"response_item","payload":{"text":"hello"}}\n'.repeat(2000),
+      '{"type":"response_item","payload":{"text":"hello"}}\n'.repeat(1999) +
+      '{"type":"response_item","payload":{"text":"before"}}\n',
   );
   return file;
 };
@@ -182,6 +193,45 @@ test.each([false, true])("sync sends committed pages early only when opted in (%
     }
   }),
 );
+
+test("an edit read after an overlapping sync reaches the server with a newer timestamp", () =>
+  withDirectory(async (directory) => {
+    const server = makeServer();
+    let firstBatch = true;
+    let overlapExit: number | undefined;
+    let file: string;
+    const listener = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const response = await server.handler(request);
+        if (firstBatch && request.url.endsWith("/batches")) {
+          firstBatch = false;
+          // Hold the acknowledgement until a scheduled sync has read the last page.
+          overlapExit = (await runCli(directory, syncArgs)).exitCode;
+          const contents = await readFile(file, "utf8");
+          await writeFile(file, contents.replace("before", "after!"));
+        }
+        return response;
+      },
+    });
+    try {
+      file = await writeRollout(directory, listener.url.origin);
+      const early = await runCli(directory, [...syncArgs, "--push-during-scan"]);
+      expect(overlapExit).toBe(0);
+      expect(early.exitCode).toBe(0);
+      const versions = server.received.filter(({ payload }) => /before|after!/.test(payload));
+      expect(versions).toHaveLength(2);
+      const [original, edit] = versions;
+      expect(original!.payload).toContain("before");
+      expect(edit!.payload).toContain("after!");
+      expect(edit!.recordKey).toBe(original!.recordKey);
+      expect(Date.parse(edit!.observedAt)).toBeGreaterThan(Date.parse(original!.observedAt));
+    } finally {
+      await listener.stop(true);
+      await server.dispose();
+    }
+  }));
 
 test("failed early pushes leave the whole scan queued for replay without its source", () =>
   withDirectory(async (directory) => {

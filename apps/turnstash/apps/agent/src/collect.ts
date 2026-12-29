@@ -82,6 +82,10 @@ const fingerprintOf = ({ kind }: SourceDescriptor, absolutePath: string, now: nu
 const sourceHashOf = (payload: string, contentHash: string) =>
   Bun.hash(`${pkg.version}\n${contentHash}\n${payload}`).toString(36);
 
+// Another sync can read ahead during an upload. The server discards older observations,
+// so timestamp each page just before reading it.
+const isoNow = Effect.map(DateTime.now, DateTime.formatIso);
+
 const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   provider: ProviderId,
   descriptor: SourceDescriptor,
@@ -93,9 +97,9 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
   const tombstoned = yield* state.tombstonedKeys(provider);
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
 
   const commitChanged = Effect.fn("Agent.commitChanged")(function* (
+    observedAt: string,
     checkpoint: JsonlCheckpoint,
     records: ReadonlyArray<RawRecord | PreparedRecord>,
     skipped: ReadonlyArray<SkippedRecord> = [],
@@ -152,29 +156,32 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
           descriptor.compression,
         );
         while (true) {
+          const observedAt = yield* isoNow;
           const page = yield* readPage();
-          records += yield* commitChanged(page.checkpoint, page.records, page.skipped);
+          records += yield* commitChanged(observedAt, page.checkpoint, page.records, page.skipped);
           if (!page.hasMore) break;
         }
       }).pipe(Effect.scoped);
       break;
     }
     case "json": {
+      const observedAt = yield* isoNow;
       const extracted =
         descriptor.readRecords === undefined
           ? [yield* extractWholeFile(streamId, absolutePath)]
           : yield* descriptor.readRecords(streamId, absolutePath);
-      records += yield* commitChanged({ byteOffset: 0 }, extracted);
+      records += yield* commitChanged(observedAt, { byteOffset: 0 }, extracted);
       break;
     }
     case "sqlite": {
       let after: SqliteKey | undefined;
       while (true) {
+        const observedAt = yield* isoNow;
         const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
           ...(after === undefined ? {} : { after }),
           normalizer,
         });
-        records += yield* commitChanged({ byteOffset: 0 }, page.records, page.skipped);
+        records += yield* commitChanged(observedAt, { byteOffset: 0 }, page.records, page.skipped);
         if (page.nextKey === null) break;
         after = page.nextKey;
       }
@@ -182,7 +189,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     }
   }
   if (!dryRun && fingerprint !== null)
-    yield* state.markScanned(provider, streamId, fingerprint, observedAt);
+    yield* state.markScanned(provider, streamId, fingerprint, yield* isoNow);
   return records;
 });
 
