@@ -8,6 +8,7 @@ import {
   apiClient,
   dbTest,
   insertConversation,
+  insertMessages,
   insertRequests,
   insertTools,
   jsonBody,
@@ -82,3 +83,23 @@ dbTest(
     );
   },
 );
+
+dbTest("the transcript and Argus list a message's requests in the same order", function* () {
+  const request = yield* apiClient();
+  const id = yield* insertConversation();
+  const path = `/conversations/${id}`;
+  const messageKey = "reply";
+  yield* insertMessages(id, [{ messageKey }]);
+  const at = new Date("2026-09-21T10:00:00Z");
+  yield* insertRequests(id, [
+    { messageKey, requestKey: "a", modelId: "last", requestedAt: new Date(at.getTime() + 1) },
+    { messageKey, requestKey: "b#0", modelId: "second", requestedAt: at },
+    { messageKey, requestKey: "b", modelId: "first", requestedAt: at },
+  ]);
+  const models = [{ modelId: "first" }, { modelId: "second" }, { modelId: "last" }];
+  expect(yield* jsonBody(yield* request("GET", path + "/timeline"))).toMatchObject({
+    items: models,
+  });
+  const reply = yield* request("GET", path + "/messages?view=transcript&limit=1");
+  expect(yield* jsonBody(reply)).toMatchObject({ items: [{ requests: models }] });
+});
