@@ -370,12 +370,14 @@ The same staged SQL restore loads both schema version 1 and version 2 dumps. A v
 
 To replace the live archive from a backup, restore the dump and the matching data directory from the same snapshot, stop the server, and prove the staged SQL and blob tree are ready before dropping `bank`. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays on an existing cluster; it lives on the cluster, not in the dump. On a replacement Postgres cluster, set the `bank_query` password as in section 2 before starting the server. Keep `bank` after verification, and read the verify report for missing blobs.
 
-On an empty replacement data directory, install the whole restored tree so tokens, Gmail authorization and the inbox come back with the blobs. When `/data/aqt-bank` already exists, replace only `blobs/` and keep the current tokens, Gmail files and pending inbox files.
+Choose the data-directory mode before dropping `bank`. Set `replace_data_dir=1` on a replacement volume, even if Bank has already created `blobs/`, so tokens, Gmail authorization and the inbox come back with the snapshot. Set `replace_data_dir=0` to restore in place: only `blobs/` is replaced, and the current tokens, Gmail files and pending inbox files stay.
 
 ```sh
 (
     set -eu
     cd /opt/aqt/apps/bank
+    replace_data_dir=0
+    case $replace_data_dir in 0|1) ;; *) echo "replace_data_dir must be 0 or 1" >&2; exit 1 ;; esac
     restore=$(mktemp -d /data/restore.XXXXXX)
     restic -r s3:... restore latest --target "$restore"
     restore_dump="$restore/data/backup/bank.dump"
@@ -395,7 +397,7 @@ On an empty replacement data directory, install the whole restored tree so token
     docker compose exec -T db createdb -U bank -T template0 bank
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /var/lib/postgresql/bank.sql
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
-    if [ ! -e /data/aqt-bank ] || [ -z "$(ls -A /data/aqt-bank)" ]; then
+    if [ "$replace_data_dir" = 1 ]; then
         rm -rf /data/aqt-bank
         cp -a "$restore_data" /data/aqt-bank
     else
