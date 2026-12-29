@@ -370,7 +370,7 @@ The same staged SQL restore loads both schema version 1 and version 2 dumps. A v
 
 To replace the live archive from a backup, restore the dump and the matching data directory from the same snapshot, stop the server, and prove the staged SQL and blob tree are ready before dropping `bank`. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays on an existing cluster; it lives on the cluster, not in the dump. On a replacement Postgres cluster, set the `bank_query` password as in section 2 before starting the server. Keep `bank` after verification, and read the verify report for missing blobs.
 
-On a replacement data volume, install the whole restored data directory so tokens, Gmail authorization and the inbox come back with the blobs. When restoring in place, replace only `blobs/` and keep the current tokens and Gmail files.
+On an empty replacement data directory, install the whole restored tree so tokens, Gmail authorization and the inbox come back with the blobs. When `/data/aqt-bank` already exists, replace only `blobs/` and keep the current tokens, Gmail files and pending inbox files.
 
 ```sh
 (
@@ -395,7 +395,7 @@ On a replacement data volume, install the whole restored data directory so token
     docker compose exec -T db createdb -U bank -T template0 bank
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /var/lib/postgresql/bank.sql
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
-    if [ ! -e /data/aqt-bank/tokens ] && [ ! -d /data/aqt-bank/gmail ]; then
+    if [ ! -e /data/aqt-bank ] || [ -z "$(ls -A /data/aqt-bank)" ]; then
         rm -rf /data/aqt-bank
         cp -a "$restore_data" /data/aqt-bank
     else
