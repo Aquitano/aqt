@@ -364,10 +364,13 @@ The same staged SQL restore loads both schema version 1 and version 2 dumps. A v
         -v "$drill/data/aqt-bank:/data" \
         bank verify
     docker compose exec -T db dropdb -U bank --if-exists bank_drill
+    rm -rf "$drill"
 )
 ```
 
-To replace the live archive from a backup, restore the dump and the matching data directory from the same snapshot, stop the server, and prove the staged SQL is ready before dropping `bank`. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump. Keep `bank` after verification, and read the verify report for missing blobs.
+To replace the live archive from a backup, restore the dump and the matching data directory from the same snapshot, stop the server, and prove the staged SQL and blob tree are ready before dropping `bank`. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays on an existing cluster; it lives on the cluster, not in the dump. On a replacement Postgres cluster, set the `bank_query` password as in section 2 before starting the server. Keep `bank` after verification, and read the verify report for missing blobs.
+
+On a replacement data volume, install the whole restored data directory so tokens, Gmail authorization and the inbox come back with the blobs. When restoring in place, replace only `blobs/` and keep the current tokens and Gmail files.
 
 ```sh
 (
@@ -376,7 +379,9 @@ To replace the live archive from a backup, restore the dump and the matching dat
     restore=$(mktemp -d /data/restore.XXXXXX)
     restic -r s3:... restore latest --target "$restore"
     restore_dump="$restore/data/backup/bank.dump"
+    restore_data="$restore/data/aqt-bank"
     test -r "$restore_dump"
+    test -d "$restore_data/blobs"
     docker compose --profile server --profile ocr stop bank bank-ocr
     docker compose up -d db
     cleanup() { docker compose exec -T db rm -f /var/lib/postgresql/bank.dump /var/lib/postgresql/bank.sql; }
@@ -390,15 +395,23 @@ To replace the live archive from a backup, restore the dump and the matching dat
     docker compose exec -T db createdb -U bank -T template0 bank
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /var/lib/postgresql/bank.sql
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
-    rm -rf /data/aqt-bank/blobs
-    cp -a "$restore/data/aqt-bank/blobs" /data/aqt-bank/blobs
-    chown -R 65532:65532 /data/aqt-bank/blobs
+    if [ ! -e /data/aqt-bank/tokens ] && [ ! -d /data/aqt-bank/gmail ]; then
+        rm -rf /data/aqt-bank
+        cp -a "$restore_data" /data/aqt-bank
+    else
+        rm -rf /data/aqt-bank/blobs.new
+        cp -a "$restore_data/blobs" /data/aqt-bank/blobs.new
+        rm -rf /data/aqt-bank/blobs
+        mv /data/aqt-bank/blobs.new /data/aqt-bank/blobs
+    fi
+    chown -R 65532:65532 /data/aqt-bank
     docker compose run --rm bank migrate
     docker compose run --rm bank verify
+    rm -rf "$restore"
 )
 ```
 
-Mailbox observations, reply headers and threads are rows in the database dump, and `blobs/` holds the mail itself, so a restore needs no further step for mail.
+Mailbox observations, reply headers and threads are rows in the database dump, and `blobs/` holds the mail itself.
 
 ## 8. Full reset (wipe the archive, keep the deployment)
 
