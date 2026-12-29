@@ -70,6 +70,8 @@ The collector trims repeated data before queueing each changed record. Codex kee
 
 Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are sealed: an hourly job packs them into zstd-compressed rows of `record_segments`, which takes about a sixth of the space, and sets `source_records.payload` to NULL. The `source_records` row stays, so a resent record is still recognised, and a record replaced later is stored inline again. Normalizing and reprocessing read both forms. SQL over `source_records.payload` therefore only sees conversations that are still receiving records. Reprocessing keeps an OpenCode file store record whose database row is already sealed. Sealing an existing archive frees the space inside `source_records`; `VACUUM FULL` returns it to the disk. An older server image cannot read sealed records, so set `SEAL_AFTER_DAYS=0` on the first start of this version if you may need to roll back.
 
+To save more space on the server, [compact old transcripts](deploy/README.md#compact-old-transcripts). This optional step compresses message bodies and tool details. You can still open and export those conversations. Bookmark one to restore it to full-text search.
+
 ## Plan limits
 
 The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times and plan tier from it, and never reads an OAuth token. The server therefore holds no provider credentials. Usage is assumed to belong to one account per provider.

@@ -37,6 +37,7 @@ import {
   sourceStreams,
   toolExecutions,
   tombstones,
+  transcriptBlocks,
   valuations,
 } from "./db/schema.ts";
 import { columnsExcept, differsFromExcluded, excluded, textValues, uuidValues } from "./db/sql.ts";
@@ -316,21 +317,25 @@ const replaceRequests = Effect.fn("Normalize.replaceRequests")(function* (
     const rows = yield* db
       .insert(modelRequests)
       .values(
-        batch.map((request) => ({
-          conversationId,
-          provider,
-          messageKey: request.messageKey ?? null,
-          requestKey: request.requestKey,
-          modelRaw: request.modelRaw,
-          ...resolveModel(catalog, request.modelRaw, request.routeHint),
-          routeHint: request.routeHint ?? null,
-          requestedAt: new Date(request.requestedAt),
-          ...request.usage,
-          usageBasis: request.usageBasis,
-          speed: request.speed ?? null,
-          sourceRecordKey: request.sourceRecordKey ?? null,
-          turnIndex: analysis.turnOfRequest.get(request.requestKey) ?? null,
-        })),
+        batch.map((request) =>
+          Object.assign(
+            {
+              conversationId,
+              provider,
+              messageKey: request.messageKey ?? null,
+              requestKey: request.requestKey,
+              modelRaw: request.modelRaw,
+              routeHint: request.routeHint ?? null,
+              requestedAt: new Date(request.requestedAt),
+              usageBasis: request.usageBasis,
+              speed: request.speed ?? null,
+              sourceRecordKey: request.sourceRecordKey ?? null,
+              turnIndex: analysis.turnOfRequest.get(request.requestKey) ?? null,
+            },
+            resolveModel(catalog, request.modelRaw, request.routeHint),
+            request.usage,
+          ),
+        ),
       )
       .onConflictDoUpdate({
         target: [modelRequests.conversationId, modelRequests.requestKey],
@@ -376,20 +381,19 @@ const replaceTurns = Effect.fn("Normalize.replaceTurns")(function* (
     yield* db
       .insert(conversationTurns)
       .values(
-        batch.map(({ index, requestKeys, ...turn }) => {
+        batch.map(({ index, requestKeys, startedAt, userExcerpt, ...turn }) => {
           const first = requestByKey.get(requestKeys[0] ?? "");
-          return {
-            ...turn,
+          return Object.assign(turn, {
             conversationId,
             turnIndex: index,
-            startedAt: new Date(turn.startedAt),
-            userExcerpt: scrubText(turn.userExcerpt),
+            startedAt: new Date(startedAt),
+            userExcerpt: scrubText(userExcerpt),
             primaryModelId:
               first === undefined
                 ? null
                 : resolveModel(catalog, first.modelRaw, first.routeHint).modelId,
             analysisVersion,
-          };
+          });
         }),
       )
       .onConflictDoUpdate({
@@ -457,6 +461,8 @@ const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   const analysis = analyzeConversation(normalized);
   yield* replaceMessages(conversationId, normalized, analysis);
   yield* replaceToolExecutions(conversationId, normalized);
+  // Both upserts reset block references. A conversation that resumes becomes searchable again.
+  yield* db.delete(transcriptBlocks).where(eq(transcriptBlocks.conversationId, conversationId));
   yield* replaceRequests(conversationId, provider, normalized, analysis);
   yield* replaceTurns(conversationId, normalized, analysis);
   yield* replaceLimits(conversationId, provider, normalized);

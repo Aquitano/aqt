@@ -170,6 +170,37 @@ Version 0.12.0 stores record hashes as bytes and no longer stores a cost breakdo
 
 The server answers only after the migration. With several GB in `source_records` that can take longer than the two minutes its health check allows, and `up --wait` then reports the container as unhealthy. Leave it running and follow `turnstash_compose logs -f server` until it prints `Listening on`.
 
+## Compact old transcripts
+
+Compaction is optional and runs only on request. It compresses message bodies, tool inputs and tool outputs in Postgres and removes them from full-text search. You can still open conversations, page through messages, load tool output and export Markdown. Reads can take longer. Turnstash keeps the raw records, metadata and usage totals.
+
+For rows with `compacted = true`, `analytics.messages.text`, `analytics.tools.input` and `analytics.tools.output` return `NULL`. Bookmarking a conversation or normalizing it again restores these fields and full-text search.
+
+After the [upgrade](#upgrade), run these read-only checks. The preview counts conversations that ended more than 90 days ago and received no records in the last 90 days. Opening a conversation does not reset its age. Each candidate must have at least one message, all records sealed, no bookmarks and no pending normalization.
+
+```sh
+turnstash_compose exec -T db sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < deploy/storage.sql
+df -h
+turnstash_compose run --rm server bun run --cwd apps/turnstash/apps/server compact --older-than 90
+```
+
+[Back up](#back-up) before applying changes. Stop older servers and run one maintenance command at a time. Avoid compaction on a nearly full disk. Postgres needs room for new rows, indexes and the write-ahead log before it can reuse space.
+
+Try up to five conversations, oldest first. Turnstash rechecks each candidate and skips the whole conversation if a message or tool execution exceeds the 8 MiB block limit. Only completed writes count toward `--limit`.
+
+```sh
+turnstash_compose run --rm server bun run --cwd apps/turnstash/apps/server compact --older-than 90 --limit 5 --apply
+```
+
+Check the free space again before omitting `--limit 5` to compact the rest. To return space to the filesystem, follow the [vacuum instructions](#reprocess-the-archive) for `messages` and `tool_executions`. Schedule downtime for `VACUUM FULL`. It locks each table and needs room for a copy with its indexes.
+
+To bring transcripts back into search, preview the count with `--restore`. Add `--limit 5 --apply` to restore up to five, or `--apply` alone to restore all. Before downgrading, use the current image to restore all compacted transcripts and repeat the preview to verify that none remain.
+
+```sh
+turnstash_compose run --rm server bun run --cwd apps/turnstash/apps/server compact --restore
+```
+
 ## Reprocess the archive
 
 After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into the `blobs` table, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.

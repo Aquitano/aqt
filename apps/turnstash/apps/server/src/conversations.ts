@@ -56,9 +56,10 @@ import {
 import { commitsForConversation } from "./git.ts";
 import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
 import { deleteConversationSegments } from "./segments.ts";
+import { readMessages, readTools } from "./transcript-blocks.ts";
 import { activeCatalog, costBreakdown } from "./valuation.ts";
 
-const tokens = (count: SQLWrapper) => sql`coalesce(sum(${count}), 0)`.mapWith(Number);
+const tokens = (column: SQLWrapper) => sql`coalesce(sum(${column}), 0)`.mapWith(Number);
 
 export const conversationSummaries = Effect.fn("Conversations.summaries")(function* (
   ids: ReadonlyArray<string>,
@@ -84,13 +85,14 @@ export const conversationSummaries = Effect.fn("Conversations.summaries")(functi
       .where(inArray(conversationMachines.conversationId, ids)),
     (link) => link.conversationId,
   );
-  return rows.map((row): ConversationSummary => ({
-    ...row,
-    startedAt: row.startedAt.toISOString(),
-    endedAt: row.endedAt.toISOString(),
-    costUsd: costs.get(row.id) ?? 0,
-    machineIds: links.get(row.id)?.map((link) => link.machineId) ?? [],
-  }));
+  return rows.map(({ startedAt, endedAt, ...row }): ConversationSummary =>
+    Object.assign(row, {
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+      costUsd: costs.get(row.id) ?? 0,
+      machineIds: links.get(row.id)?.map((link) => link.machineId) ?? [],
+    }),
+  );
 });
 
 const containing = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
@@ -298,6 +300,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
   const rows = yield* db
     .select({
       id: messages.id,
+      block: messages.block,
       messageKey: messages.messageKey,
       seq: messages.seq,
       role: messages.role,
@@ -318,7 +321,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
     )
     .orderBy(backwards ? desc(messages.seq) : asc(messages.seq))
     .limit(limit + 1);
-  const page = rows.slice(0, limit);
+  const page = yield* readMessages(id, rows.slice(0, limit));
   if (backwards) page.reverse();
   const first = page[0];
   const last = page.at(-1);
@@ -346,7 +349,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
     target.view === "transcript"
       ? sql<boolean>`octet_length(${toolExecutions.output}) > 4096`
       : sql<boolean>`false`;
-  const tools = yield* db
+  const executions = yield* db
     .select({
       ...getTableColumns(toolExecutions),
       input: omitDetails ? sql<null>`null` : toolExecutions.input,
@@ -357,22 +360,25 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
     })
     .from(toolExecutions)
     .where(executionsOf(id, page));
+  const tools = yield* readTools(id, executions, target.view);
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
   const requestsByMessage = Map.groupBy(requests, ({ request }) => request.messageKey);
   return {
-    items: page.map(({ body, ...row }) => ({
-      ...row,
-      createdAt: row.createdAt.toISOString(),
-      parts: restoreParts({ body, parts: row.parts }, inputs, omitDetails),
-      requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
-    })),
-    toolExecutions: tools.map(({ deferred: outputDeferred, ...tool }) => ({
-      ...tool,
-      input: target.view === "transcript" ? null : (tool.input ?? null),
-      ...(outputDeferred ? { outputDeferred } : {}),
-      startedAt: tool.startedAt?.toISOString() ?? null,
-      endedAt: tool.endedAt?.toISOString() ?? null,
-    })),
+    items: page.map(({ body, parts, createdAt, ...row }) =>
+      Object.assign(row, {
+        createdAt: createdAt.toISOString(),
+        parts: restoreParts({ body, parts }, inputs, omitDetails),
+        requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
+      }),
+    ),
+    toolExecutions: tools.map(({ deferred: outputDeferred, input, startedAt, endedAt, ...tool }) =>
+      Object.assign(tool, {
+        input: target.view === "transcript" ? null : (input ?? null),
+        ...(outputDeferred ? { outputDeferred: true as const } : {}),
+        startedAt: startedAt?.toISOString() ?? null,
+        endedAt: endedAt?.toISOString() ?? null,
+      }),
+    ),
     previousCursor: hasEarlier && first !== undefined ? String(first.seq) : null,
     nextCursor: hasLater && last !== undefined ? String(last.seq) : null,
   } satisfies MessagePage;
@@ -381,12 +387,19 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
 export const getToolOutput = Effect.fn("Conversations.toolOutput")(function* (id: string) {
   const db = yield* Db;
   const [tool] = yield* db
-    .select({ output: toolExecutions.output })
+    .select({
+      id: toolExecutions.id,
+      conversationId: toolExecutions.conversationId,
+      block: toolExecutions.block,
+      input: sql<null>`null`,
+      output: toolExecutions.output,
+    })
     .from(toolExecutions)
     .where(eq(toolExecutions.id, id));
   if (!tool) return yield* new NotFound({ entity: "tool execution", id });
-  return tool;
-});
+  const [detail] = yield* readTools(tool.conversationId, [tool]);
+  return { output: detail?.output ?? null };
+}, inReadSnapshot);
 
 export const getRequest = Effect.fn("Conversations.request")(function* (id: string) {
   const db = yield* Db;
@@ -446,7 +459,7 @@ export const deleteConversation = Effect.fn("Conversations.delete")(function* (i
   const db = yield* Db;
   const [row] = yield* db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
   if (row === undefined) return yield* new NotFound({ entity: "conversation", id });
-  yield* inTransaction(
+  return yield* inTransaction(
     Effect.gen(function* () {
       const tx = yield* Db;
       yield* lockConversations([{ provider: row.provider, conversationKey: row.conversationKey }]);

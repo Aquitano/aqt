@@ -216,6 +216,19 @@ export type StoredPart =
   | ({ readonly type: "thinking"; readonly redacted?: boolean } & BorrowedText)
   | Omit<Extract<MessagePart, { type: "tool_call" }>, "input">;
 
+// Opt-in cold storage keeps the rows and their stable IDs. Only the transcript bodies move.
+export const transcriptBlocks = pgTable(
+  "transcript_blocks",
+  {
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    block: integer("block").notNull(),
+    data: bytea("data").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.block] })],
+);
+
 export const messages = pgTable(
   "messages",
   {
@@ -229,10 +242,16 @@ export const messages = pgTable(
     role: roleEnum("role").notNull(),
     parentMessageKey: text("parent_message_key"),
     createdAt: timestamptz("created_at").notNull(),
+    block: integer("block"),
     parts: jsonb("parts").$type<ReadonlyArray<StoredPart>>().notNull(),
     text: text("text").notNull(),
   },
   (table) => [
+    foreignKey({
+      name: "messages_transcript_block",
+      columns: [table.conversationId, table.block],
+      foreignColumns: [transcriptBlocks.conversationId, transcriptBlocks.block],
+    }),
     uniqueIndex("messages_identity").on(table.conversationId, table.messageKey),
     index("messages_order").on(table.conversationId, table.seq),
     index("messages_turn_order").on(table.conversationId, table.turnIndex, table.seq),
@@ -250,13 +269,21 @@ export const toolExecutions = pgTable(
     messageKey: text("message_key"),
     toolKey: text("tool_key").notNull(),
     name: text("name").notNull(),
+    block: integer("block"),
     input: jsonb("input").$type<Schema.Json>(),
     output: text("output"),
     status: toolStatusEnum("status").notNull(),
     startedAt: timestamptz("started_at"),
     endedAt: timestamptz("ended_at"),
   },
-  (table) => [uniqueIndex("tool_executions_identity").on(table.conversationId, table.toolKey)],
+  (table) => [
+    foreignKey({
+      name: "tools_transcript_block",
+      columns: [table.conversationId, table.block],
+      foreignColumns: [transcriptBlocks.conversationId, transcriptBlocks.block],
+    }),
+    uniqueIndex("tool_executions_identity").on(table.conversationId, table.toolKey),
+  ],
 );
 
 export const modelRequests = pgTable(

@@ -1,0 +1,308 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "1dcdab5c-2aa2-43b0-b424-a3b63209d287",
+  "prevIds": [
+    "799677cb-d2a7-4e7b-b967-2026efafd21d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "transcript_blocks"
+      ],
+      "writes": [
+        "s|tbl|public.transcript_blocks",
+        "n|tbl|public.transcript_blocks",
+        "e|tbl|public.transcript_blocks",
+        "n|rel|public.transcript_blocks",
+        "n|type|public.transcript_blocks",
+        "n|rel|public.transcript_blocks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "block"
+      ],
+      "writes": [
+        "s|col|public.messages.block",
+        "n|col|public.messages.block",
+        "e|col|public.messages.block"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tool_executions",
+        "block"
+      ],
+      "writes": [
+        "s|col|public.tool_executions.block",
+        "n|col|public.tool_executions.block",
+        "e|col|public.tool_executions.block"
+      ],
+      "reads": [
+        "n|tbl|public.tool_executions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|fk|public.messages.messages_transcript_block",
+        "n|fk|public.messages.messages_transcript_block",
+        "e|fk|public.messages.messages_transcript_block",
+        "n|con|public.messages.messages_transcript_block"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|tbl|public.transcript_blocks",
+        "n|sch|public",
+        "n|col|public.messages.conversation_id",
+        "n|col|public.messages.block",
+        "n|col|public.transcript_blocks.conversation_id",
+        "n|col|public.transcript_blocks.block",
+        "e|uniqueness|public.transcript_blocks.block.conversation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tool_executions"
+      ],
+      "writes": [
+        "s|fk|public.tool_executions.tools_transcript_block",
+        "n|fk|public.tool_executions.tools_transcript_block",
+        "e|fk|public.tool_executions.tools_transcript_block",
+        "n|con|public.tool_executions.tools_transcript_block"
+      ],
+      "reads": [
+        "n|tbl|public.tool_executions",
+        "n|sch|public",
+        "n|tbl|public.transcript_blocks",
+        "n|sch|public",
+        "n|col|public.tool_executions.conversation_id",
+        "n|col|public.tool_executions.block",
+        "n|col|public.transcript_blocks.conversation_id",
+        "n|col|public.transcript_blocks.block",
+        "e|uniqueness|public.transcript_blocks.block.conversation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "transcript_blocks"
+      ],
+      "writes": [
+        "s|fk|public.transcript_blocks.transcript_blocks_conversation_id_conversations_id_fkey",
+        "n|fk|public.transcript_blocks.transcript_blocks_conversation_id_conversations_id_fkey",
+        "e|fk|public.transcript_blocks.transcript_blocks_conversation_id_conversations_id_fkey",
+        "n|con|public.transcript_blocks.transcript_blocks_conversation_id_conversations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_blocks",
+        "n|sch|public",
+        "n|tbl|public.conversations",
+        "n|sch|public",
+        "n|col|public.transcript_blocks.conversation_id",
+        "n|col|public.conversations.id",
+        "e|uniqueness|public.conversations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "transcript_blocks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "block",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tool_executions",
+        "name": "block",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_blocks",
+        "name": "conversation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_blocks",
+        "name": "block",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_blocks",
+        "name": "data",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_transcript_block",
+        "nameExplicit": true,
+        "columns": [
+          "conversation_id",
+          "block"
+        ],
+        "schemaTo": "public",
+        "tableTo": "transcript_blocks",
+        "columnsTo": [
+          "conversation_id",
+          "block"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tool_executions",
+        "name": "tools_transcript_block",
+        "nameExplicit": true,
+        "columns": [
+          "conversation_id",
+          "block"
+        ],
+        "schemaTo": "public",
+        "tableTo": "transcript_blocks",
+        "columnsTo": [
+          "conversation_id",
+          "block"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_blocks",
+        "name": "transcript_blocks_conversation_id_conversations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "conversation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "conversations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_blocks",
+        "name": "transcript_blocks_pkey",
+        "columns": [
+          "conversation_id",
+          "block"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

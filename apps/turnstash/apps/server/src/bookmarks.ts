@@ -3,6 +3,7 @@ import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { deleteById } from "./admin.ts";
+import { restoreTranscript } from "./compact.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { bookmarks, conversations, conversationTurns, messages } from "./db/schema.ts";
@@ -132,6 +133,8 @@ export const createBookmark = Effect.fn("Bookmarks.create")(function* (input: Bo
         return yield* new BadRequest({ message: "The turn anchor must be its first message." });
     }
   }
+  // A new bookmark makes the whole transcript searchable again, including its snippet.
+  yield* restoreTranscript(input.conversationId);
   const [row] = yield* db
     .insert(bookmarks)
     .values({

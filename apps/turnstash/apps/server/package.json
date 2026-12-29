@@ -9,6 +9,7 @@
     "start": "bun src/main.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",
+    "compact": "bun src/compact-main.ts",
     "reprocess": "bun src/reprocess-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"

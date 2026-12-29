@@ -26,10 +26,11 @@ const views: Record<string, string> = {
   turns: `SELECT conversation_id AS session_id, turn_index, started_at, user_excerpt, category, skill, primary_model_id,
           tools, skills, mcp_servers, commands, edits, retries
    FROM conversation_turns`,
-  messages: `SELECT id, conversation_id AS session_id, message_key, seq, turn_index, role, created_at, text
+  messages: `SELECT id, conversation_id AS session_id, message_key, seq, turn_index, role, created_at,
+          CASE WHEN block IS NULL THEN text END AS text, block IS NOT NULL AS compacted
    FROM messages`,
   tools: `SELECT id, conversation_id AS session_id, message_key, name, status, started_at, ended_at,
-          (extract(epoch FROM ended_at - started_at) * 1000)::float8 AS duration_ms, input, output
+          (extract(epoch FROM ended_at - started_at) * 1000)::float8 AS duration_ms, input, output, block IS NOT NULL AS compacted
    FROM tool_executions`,
   machines: `SELECT id, name, os, arch, agent_version, enrolled_at, last_seen_at FROM machines`,
   plans: `SELECT id, provider, name, monthly_price, currency, started_on, ended_on FROM subscription_plans`,

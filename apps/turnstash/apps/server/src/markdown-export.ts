@@ -7,6 +7,7 @@ import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
 import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
+import { readMessages, readTools } from "./transcript-blocks.ts";
 
 const escapeLabel = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]<>#!|]/g, "\\$&");
@@ -42,8 +43,9 @@ const messageMarkdown = (
           return [part.sha256 ? "[Archived image]" : "[Image omitted]"];
         case "thinking":
         case "opaque":
-          return [];
+          break;
       }
+      return [];
     })
     .filter((part) => part.trim() !== "")
     .join("\n\n");
@@ -79,8 +81,14 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
   const turnIndexes = [
     ...new Set(anchors.flatMap((anchor) => (anchor.turnIndex === null ? [] : [anchor.turnIndex]))),
   ];
-  const selected = yield* db
-    .select({ messageKey: messages.messageKey, role: messages.role, ...messageContent })
+  const rows = yield* db
+    .select({
+      id: messages.id,
+      block: messages.block,
+      messageKey: messages.messageKey,
+      role: messages.role,
+      ...messageContent,
+    })
     .from(messages)
     .where(
       and(
@@ -90,19 +98,25 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
       ),
     )
     .orderBy(asc(messages.seq));
+  const selected = yield* readMessages(id, rows);
   const includeTools = input.includeTools ?? false;
   const conversationLink = `${input.sourceOrigin ?? ""}/conversations/${id}`;
   const sourceLink = (messageKey: string) =>
     `${conversationLink}?message=${encodeURIComponent(messageKey).replaceAll("(", "%28").replaceAll(")", "%29")}`;
-  const tools = includeTools
+  const executions = includeTools
     ? yield* db
         .select()
         .from(toolExecutions)
         .where(executionsOf(id, selected))
         .orderBy(asc(toolExecutions.startedAt), asc(toolExecutions.toolKey))
     : [];
+  const tools = yield* readTools(id, executions);
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
-  const parsed = selected.map((row) => ({ ...row, parts: restoreParts(row, inputs) }));
+  const parsed = selected.map((row) => ({
+    messageKey: row.messageKey,
+    role: row.role,
+    parts: restoreParts(row, inputs),
+  }));
   const outputs = new Map(
     tools.flatMap((tool) => (tool.output === null ? [] : [[tool.toolKey, tool.output] as const])),
   );
