@@ -180,6 +180,35 @@ For an agent, start with `turnstash search "words" --sessions --context 2 --json
 
 Before replacing the old executable, run `codeburn schedule uninstall`. Keep the existing config and SQLite state together by setting `TURNSTASH_CONFIG_DIR` and `TURNSTASH_STATE_DIR` to their existing directories. On Linux and macOS, the old defaults are `~/.config/aqt-codeburn` and `~/.local/state/aqt-codeburn`, unless you changed the XDG directories. Replace any `CODEBURN_` environment variable prefix with `TURNSTASH_`, including provider overrides. Run `turnstash status` and confirm the existing enrollment, then run `turnstash sync` and reinstall the schedule. The new schedule uses the Turnstash name and saves those directory overrides. The rename does not move or delete existing data.
 
+### Back up a closed session with Restic
+
+The optional [Restic script](apps/agent/src/restic.ts) backs up one original Codex or Claude Code JSONL file, including inline images and any secrets in the transcript. Restic encrypts the bytes before upload. The script runs separately from sync, leaves the original in place and frees no local space.
+
+Close the session first. Install Restic 0.20 and run `bun install --frozen-lockfile` at the repository root. Choose an existing encrypted repository you trust. For a removable drive, check that it is mounted before you run the script.
+
+```sh
+export RESTIC_PASSWORD_FILE="$HOME/.config/restic/password"
+export RESTIC_REPOSITORY=/Volumes/Backups/turnstash
+```
+
+For S3, set `RESTIC_REPOSITORY=s3:s3.us-west-2.amazonaws.com/example-bucket/turnstash` and configure AWS credentials for Restic. For Google Drive, configure an rclone remote named `drive` and set `RESTIC_REPOSITORY=rclone:drive:turnstash`. Leave `RESTIC_PASSWORD_FILE` set in either case. An unavailable repository stops the command. The script never initializes one.
+
+From the repository root, replace the example source with the path to your closed session. Choose a new recovery path outside the provider's session directories. Use paths without symlinks or `..` segments and a local recovery directory that supports hard links.
+
+```sh
+script=apps/turnstash/apps/agent/src/restic.ts
+source_file="$HOME/.codex/sessions/2026/10/01/rollout-example.jsonl"
+copy="$HOME/recovered-session.jsonl"
+snapshot=$(bun "$script" backup "$source_file") &&
+  printf '%s\n' "$snapshot" &&
+  bun "$script" restore "$snapshot" "$copy" &&
+  cmp "$source_file" "$copy"
+```
+
+Backup reads the whole file back from storage and compares its SHA-256 before printing the full snapshot ID. This costs a full download on remote storage. To find the ID again by filename and date, run `restic snapshots --json --tag turnstash`. A failed check can leave an unverified snapshot in the repository.
+
+Restore requires the full ID. It checks the recovered bytes against the SHA-256 in the encrypted snapshot before creating the requested file and never overwrites an existing path. Before any manual cleanup, compare the restored file and verify that the provider can reopen the session. It may need the exact original path and other local state.
+
 ## Development
 
 Turnstash is part of the aqt workspace. From the repository root:
