@@ -329,41 +329,90 @@ restic -r s3:... forget --keep-daily 14 --keep-weekly 8 --keep-monthly 24 --prun
 30 4 * * *  /usr/local/bin/bank-backup >> /var/log/bank-backup.log 2>&1
 ```
 
-Restore drill: `restic restore latest`, restore the dump into the Compose `db` service, point `BANK_DATA_DIR` at the restored directory, then migrate and verify with the current image. `bank verify` hashes every content that an attachment, a library file or a raw input refers to, and reports bytes that are missing, corrupt or the wrong size. Do this once before trusting the setup.
+Restore drill: restore a snapshot into a scratch database and a scratch data directory, then migrate and verify. Leave the live `bank` database and `BANK_DATA_DIR` alone. `bank verify` hashes every content that an attachment, a library file or a raw input refers to, and reports bytes that are missing, corrupt or the wrong size. Do this once before trusting the setup.
 
-Stop the server first. Recreate `bank` from `template0`: ParadeDB installs objects in the default template, and restoring a dump that recreates them into a database cloned from that template fails. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump.
+The drill uses the Compose `db` service. Recreate the scratch database from `template0`: ParadeDB installs objects in the default template, and restoring a dump that recreates them into a database cloned from that template fails. Point the CLI at `bank_drill` and at the restored blobs. Clear `BANK_QUERY_DATABASE_URL` for these commands so they do not open the live query login.
 
 ```sh
 (
     set -eu
     cd /opt/aqt/apps/bank
-    docker compose --profile server --profile ocr stop bank bank-ocr
+    set -a
+    . ./.env
+    set +a
+    drill=/data/restore-drill
+    restic -r s3:... restore latest --target "$drill"
     docker compose up -d db
-    docker compose exec -T db dropdb -U bank --force --if-exists bank
-    docker compose exec -T db createdb -U bank -T template0 bank
-    docker compose exec -T db pg_restore -U bank -d bank --no-owner --no-privileges --exit-on-error < bank.dump
-    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
-    docker compose run --rm bank migrate
-    docker compose run --rm bank verify
+    docker compose exec -T db dropdb -U bank --if-exists bank_drill
+    docker compose exec -T db createdb -U bank -T template0 bank_drill
+    docker compose exec -T db pg_restore -U bank -d bank_drill --no-owner --no-privileges --exit-on-error < "$drill/data/backup/bank.dump"
+    docker compose run --rm --no-deps \
+        -e DATABASE_URL="postgres://bank:${POSTGRES_PASSWORD}@db:5432/bank_drill?sslmode=disable" \
+        -e BANK_QUERY_DATABASE_URL= \
+        -v "$drill/data/aqt-bank:/data" \
+        bank migrate
+    docker compose run --rm --no-deps \
+        -e DATABASE_URL="postgres://bank:${POSTGRES_PASSWORD}@db:5432/bank_drill?sslmode=disable" \
+        -e BANK_QUERY_DATABASE_URL= \
+        -v "$drill/data/aqt-bank:/data" \
+        bank verify
+    docker compose exec -T db dropdb -U bank --if-exists bank_drill
 )
 ```
 
-A dump taken at schema version 1 is complete, but `pg_restore` cannot create `messages` from it. Restore such a dump into an empty database through psql, with a search path its functions can use. Write the SQL to a file first so a failed `pg_restore` cannot look like success, rewrite the search path, then apply it with `ON_ERROR_STOP`. The restored database is still at schema version 1, so migrate with the current image before `bank verify`. To roll back to a version-1 build instead, restore the same way and verify with that matching image; do not migrate.
+A dump taken at schema version 1 is complete, but `pg_restore` cannot create `messages` from it. Restore such a dump into an empty database through psql, with a search path its functions can use. Copy the dump onto the Postgres volume, which is the encrypted disk, write SQL there, rewrite the search path, then apply it with `ON_ERROR_STOP`. A failed `pg_restore` stops the script before psql runs. The restored database is still at schema version 1, so migrate with the current image before `bank verify`. To roll back to a version-1 build instead, restore the same way and verify with that matching image; do not migrate.
 
 ```sh
 (
     set -eu
     cd /opt/aqt/apps/bank
+    set -a
+    . ./.env
+    set +a
+    drill=/data/restore-drill
+    restic -r s3:... restore latest --target "$drill"
+    docker compose up -d db
+    docker compose exec -T db dropdb -U bank --if-exists bank_drill
+    docker compose exec -T db createdb -U bank -T template0 bank_drill
+    cleanup() { docker compose exec -T db rm -f /var/lib/postgresql/bank.dump /var/lib/postgresql/bank.sql; }
+    trap cleanup EXIT
+    docker compose cp "$drill/data/backup/bank.dump" db:/var/lib/postgresql/bank.dump
+    docker compose exec -T db pg_restore --list /var/lib/postgresql/bank.dump >/dev/null
+    docker compose exec -T db pg_restore --no-owner --no-privileges -f /var/lib/postgresql/bank.sql /var/lib/postgresql/bank.dump
+    docker compose exec -T db sed -i "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" /var/lib/postgresql/bank.sql
+    docker compose exec -T db grep -q "set_config('search_path', 'public', false)" /var/lib/postgresql/bank.sql
+    docker compose exec -T db psql -U bank -d bank_drill -v ON_ERROR_STOP=1 -f /var/lib/postgresql/bank.sql
+    docker compose run --rm --no-deps \
+        -e DATABASE_URL="postgres://bank:${POSTGRES_PASSWORD}@db:5432/bank_drill?sslmode=disable" \
+        -e BANK_QUERY_DATABASE_URL= \
+        -v "$drill/data/aqt-bank:/data" \
+        bank migrate
+    docker compose run --rm --no-deps \
+        -e DATABASE_URL="postgres://bank:${POSTGRES_PASSWORD}@db:5432/bank_drill?sslmode=disable" \
+        -e BANK_QUERY_DATABASE_URL= \
+        -v "$drill/data/aqt-bank:/data" \
+        bank verify
+    docker compose exec -T db dropdb -U bank --if-exists bank_drill
+)
+```
+
+To replace the live archive from a backup, stop the server, prove the dump is readable, then recreate `bank` from `template0` and restore. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump. Use the version-1 SQL path above when the dump is schema version 1, targeting `bank` instead of `bank_drill`.
+
+```sh
+(
+    set -eu
+    cd /opt/aqt/apps/bank
+    restore_dump=/data/backup/bank.dump
+    test -r "$restore_dump"
     docker compose --profile server --profile ocr stop bank bank-ocr
     docker compose up -d db
+    cleanup() { docker compose exec -T db rm -f /var/lib/postgresql/bank.dump; }
+    trap cleanup EXIT
+    docker compose cp "$restore_dump" db:/var/lib/postgresql/bank.dump
+    docker compose exec -T db pg_restore --list /var/lib/postgresql/bank.dump >/dev/null
     docker compose exec -T db dropdb -U bank --force --if-exists bank
     docker compose exec -T db createdb -U bank -T template0 bank
-    docker compose cp bank.dump db:/tmp/bank.dump
-    docker compose exec -T db pg_restore --no-owner --no-privileges -f /tmp/bank.sql /tmp/bank.dump
-    docker compose exec -T db sed -i "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" /tmp/bank.sql
-    docker compose exec -T db grep -q "set_config('search_path', 'public', false)" /tmp/bank.sql
-    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /tmp/bank.sql
-    docker compose exec -T db rm -f /tmp/bank.dump /tmp/bank.sql
+    docker compose exec -T db pg_restore -U bank -d bank --no-owner --no-privileges --exit-on-error /var/lib/postgresql/bank.dump
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
     docker compose run --rm bank migrate
     docker compose run --rm bank verify
