@@ -1,4 +1,5 @@
 import {
+  filePathOf,
   type HostEnv,
   isExcludedPath,
   type SourceDescriptor,
@@ -26,33 +27,44 @@ const transcriptNames = ["transcript_full.jsonl", "transcript.jsonl"] as const;
 
 // Only the usage rows are read from SQLite; tool arguments and the workspace path live in the plain-text
 // transcript, which is what secret redaction can inspect.
+const discover = Effect.fn("Antigravity.discover")(function* (
+  root: SourceRoot,
+  transcripts: "preferred" | "all" = "preferred",
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entries = yield* listDirectory(path.join(root.path, "conversations"));
+  const descriptors: Array<SourceDescriptor> = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".db") || isExcludedPath(entry)) continue;
+    const conversationId = entry.slice(0, -3);
+    const relativePath = `conversations/${entry}`;
+    descriptors.push({
+      kind: "sqlite",
+      root,
+      relativePath,
+      table: "gen_metadata",
+      keyColumn: "idx",
+    });
+    for (const name of transcriptNames) {
+      const transcript = `brain/${conversationId}/.system_generated/logs/${name}`;
+      if (yield* fs.exists(path.join(root.path, transcript))) {
+        descriptors.push({ kind: "jsonl", root, relativePath: transcript });
+        if (transcripts === "preferred") break;
+      }
+    }
+  }
+  return descriptors;
+});
+
 export const antigravitySource: SourceProvider = {
   id: "antigravity",
   roots,
-  discover: Effect.fn("Antigravity.discover")(function* (root: SourceRoot) {
-    const fs = yield* FileSystem.FileSystem;
+  discover,
+  candidates: Effect.fn("Antigravity.candidates")(function* (root: SourceRoot) {
     const path = yield* Path.Path;
-    const entries = yield* listDirectory(path.join(root.path, "conversations"));
-    const descriptors: Array<SourceDescriptor> = [];
-    for (const entry of entries) {
-      if (!entry.endsWith(".db") || isExcludedPath(entry)) continue;
-      const conversationId = entry.slice(0, -3);
-      const relativePath = `conversations/${entry}`;
-      descriptors.push({
-        kind: "sqlite",
-        root,
-        relativePath,
-        table: "gen_metadata",
-        keyColumn: "idx",
-      });
-      for (const name of transcriptNames) {
-        const transcript = `brain/${conversationId}/.system_generated/logs/${name}`;
-        if (yield* fs.exists(path.join(root.path, transcript))) {
-          descriptors.push({ kind: "jsonl", root, relativePath: transcript });
-          break;
-        }
-      }
-    }
-    return descriptors;
+    return (yield* discover(root, "all")).map((file) => ({
+      absolutePath: path.join(root.path, filePathOf(file)),
+    }));
   }),
 };

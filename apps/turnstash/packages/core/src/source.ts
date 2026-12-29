@@ -106,7 +106,7 @@ export interface SourceProvider {
   readonly id: ProviderId;
   readonly roots: (host: HostEnv) => ReadonlyArray<SourceRoot>;
   readonly discover: Discover<SourceDescriptor>;
-  // Providers that open files during discovery expose the matching paths before that step.
+  // List all matching paths before discovery opens files or selects a preferred copy.
   readonly candidates?: Discover<{ readonly absolutePath: string }>;
 }
 
