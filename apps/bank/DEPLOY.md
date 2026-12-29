@@ -396,7 +396,7 @@ A dump taken at schema version 1 is complete, but `pg_restore` cannot create `me
 )
 ```
 
-To replace the live archive from a backup, stop the server, prove the dump is readable, then recreate `bank` from `template0` and restore. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump. Use the version-1 SQL path above when the dump is schema version 1, targeting `bank` instead of `bank_drill`.
+To replace the live archive from a backup, stop the server, prove the dump is readable, then recreate `bank` from `template0` and restore. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump. Keep `bank` after verification.
 
 ```sh
 (
@@ -413,6 +413,32 @@ To replace the live archive from a backup, stop the server, prove the dump is re
     docker compose exec -T db dropdb -U bank --force --if-exists bank
     docker compose exec -T db createdb -U bank -T template0 bank
     docker compose exec -T db pg_restore -U bank -d bank --no-owner --no-privileges --exit-on-error /var/lib/postgresql/bank.dump
+    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
+    docker compose run --rm bank migrate
+    docker compose run --rm bank verify
+)
+```
+
+A schema-version-1 dump uses the same staged SQL as the drill, restored into `bank`. Do not drop `bank` after verification.
+
+```sh
+(
+    set -eu
+    cd /opt/aqt/apps/bank
+    restore_dump=/data/backup/bank.dump
+    test -r "$restore_dump"
+    docker compose --profile server --profile ocr stop bank bank-ocr
+    docker compose up -d db
+    cleanup() { docker compose exec -T db rm -f /var/lib/postgresql/bank.dump /var/lib/postgresql/bank.sql; }
+    trap cleanup EXIT
+    docker compose cp "$restore_dump" db:/var/lib/postgresql/bank.dump
+    docker compose exec -T db pg_restore --list /var/lib/postgresql/bank.dump >/dev/null
+    docker compose exec -T db pg_restore --no-owner --no-privileges -f /var/lib/postgresql/bank.sql /var/lib/postgresql/bank.dump
+    docker compose exec -T db sed -i "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" /var/lib/postgresql/bank.sql
+    docker compose exec -T db grep -q "set_config('search_path', 'public', false)" /var/lib/postgresql/bank.sql
+    docker compose exec -T db dropdb -U bank --force --if-exists bank
+    docker compose exec -T db createdb -U bank -T template0 bank
+    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /var/lib/postgresql/bank.sql
     docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
     docker compose run --rm bank migrate
     docker compose run --rm bank verify
