@@ -33,6 +33,7 @@ export interface CollectOptions {
   readonly providers?: ReadonlyArray<ProviderId> | undefined;
   readonly dryRun?: boolean | undefined;
   readonly onProgress?: ((progress: CollectProgress) => Effect.Effect<void>) | undefined;
+  readonly onCommit?: ((records: ReadonlyArray<WireRecord>) => Effect.Effect<void>) | undefined;
 }
 
 export interface CollectError {
@@ -86,7 +87,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   descriptor: SourceDescriptor,
   absolutePath: string,
   fingerprint: string | null,
-  dryRun: boolean,
+  { dryRun, onCommit }: CollectOptions,
 ) {
   const state = yield* AgentState.Service;
   const normalizer = (yield* Providers).normalizers[provider];
@@ -125,7 +126,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const ready = prepared ? source : prepareForSync(source, normalizer);
       return [{ ...ready, provider, observedAt }];
     });
-    if (!dryRun)
+    if (!dryRun) {
       yield* state.commitScan(
         provider,
         streamId,
@@ -135,6 +136,8 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         skipped,
         sourceHashes,
       );
+      if (onCommit && changed.length > 0) yield* onCommit(changed);
+    }
     return changed.length;
   });
 
@@ -186,10 +189,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
 const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   source: SourceProvider,
   root: SourceRoot,
-  dryRun: boolean,
-  onProgress: (progress: CollectProgress) => Effect.Effect<void>,
+  options: CollectOptions,
 ) {
   const errors: Array<CollectError> = [];
+  const onProgress = options.onProgress ?? (() => Effect.void);
   yield* onProgress({ provider: source.id, scanned: 0, total: 0 });
   const discovered = yield* source.discover(root).pipe(Effect.result);
   if (Result.isFailure(discovered)) {
@@ -209,7 +212,7 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
       descriptor,
       absolutePath,
       fingerprint,
-      dryRun,
+      options,
     ).pipe(Effect.result);
     if (Result.isFailure(scanned)) {
       errors.push({
@@ -235,12 +238,7 @@ export const collect = Effect.fn("Agent.collect")(function* (options: CollectOpt
   for (const source of selected) {
     const summary = { streams: 0, records: 0 };
     for (const root of source.roots(options.host)) {
-      const scanned = yield* scanRoot(
-        source,
-        root,
-        options.dryRun ?? false,
-        options.onProgress ?? (() => Effect.void),
-      );
+      const scanned = yield* scanRoot(source, root, options);
       summary.streams += scanned.streams;
       summary.records += scanned.records;
       errors.push(...scanned.errors);
