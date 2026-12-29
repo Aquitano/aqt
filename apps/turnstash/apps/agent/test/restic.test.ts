@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, watch } from "node:fs";
 import { mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -87,6 +87,59 @@ test.skipIf(!Bun.which("restic"))(
 
 const summary = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ snapshot_id: Schema.String })),
+);
+
+test.skipIf(!Bun.which("restic"))(
+  "compressed backups keep the project path private and restore the original zstd bytes",
+  () =>
+    withDirectory(async (directory) => {
+      const { cwd, env, run } = commands(directory);
+      expect(Bun.spawnSync(["restic", "init"], { cwd, env }).exitCode).toBe(0);
+      const source = join(directory, "private-project", "session.jsonl.zst");
+      const bytes = Bun.zstdCompressSync(Buffer.from('{"text":"private-data"}\n'));
+      await Bun.write(source, bytes);
+      const { stdout: id } = run("backup", source);
+      expect(id).toMatch(fullId);
+      const stored = Bun.spawnSync(["restic", "cat", "snapshot", id], { cwd, env });
+      if (process.platform !== "win32") {
+        expect(JSON.parse(stored.stdout.toString())).toMatchObject({ paths: [source] });
+      }
+      expect(run("restore", id, "wrong.jsonl").exit).toBe(1);
+      expect(existsSync(join(cwd, "wrong.jsonl"))).toBe(false);
+      expect(run("restore", id, "copy.jsonl.zst").exit).toBe(0);
+      expect(await readFile(join(cwd, "copy.jsonl.zst"))).toEqual(Buffer.from(bytes));
+    }),
+  30_000,
+);
+
+test.skipIf(!Bun.which("restic") || process.platform === "win32")(
+  "interrupting a restore after it creates the staging file leaves the directory empty",
+  () =>
+    withDirectory(async (directory) => {
+      const { cwd, env, run } = commands(directory);
+      expect(Bun.spawnSync(["restic", "init"], { cwd, env }).exitCode).toBe(0);
+      await writeFile(join(cwd, "session.jsonl"), '{"text":"private-data"}\n');
+      const { stdout: id } = run("backup", "session.jsonl");
+      const recovery = join(cwd, "recovery");
+      await mkdir(recovery);
+      const child = Bun.spawn([process.execPath, script, "restore", id, "recovery/copy.jsonl"], {
+        cwd,
+        env,
+        stderr: "pipe",
+      });
+      const watcher = watch(recovery, () => {
+        watcher.close();
+        child.kill("SIGINT");
+      });
+      try {
+        expect(await child.exited).toBe(1);
+        expect(await new Response(child.stderr).text()).toContain("interrupted");
+        expect(await readdir(recovery)).toEqual([]);
+      } finally {
+        watcher.close();
+      }
+    }),
+  30_000,
 );
 
 test.skipIf(!Bun.which("restic"))(

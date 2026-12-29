@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { type FileHandle, link, open, unlink } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
 import { Schema } from "effect";
 
 const hex = /^[a-f0-9]{64}$/;
+const sessionName = /^[^/]+\.jsonl(?:\.zst)?$/;
 const summary = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ snapshot_id: Schema.String.check(Schema.isPattern(hex)) })),
 );
@@ -15,6 +16,7 @@ const snapshot = Schema.decodeUnknownSync(
   ),
 );
 const restic = ["restic", "--no-cache", "--quiet"];
+const cancellation = new AbortController();
 
 class Problem extends Error {}
 
@@ -34,7 +36,7 @@ async function sha256(bytes: AsyncIterable<Uint8Array>) {
 
 // Positional reads leave the descriptor at byte zero for Restic's stdin.
 function fileHash(file: FileHandle) {
-  return sha256(file.createReadStream({ start: 0, autoClose: false }));
+  return sha256(file.createReadStream({ start: 0, autoClose: false, signal: cancellation.signal }));
 }
 
 async function verify(id: string, name: string, expected: string, target?: FileHandle) {
@@ -42,6 +44,7 @@ async function verify(id: string, name: string, expected: string, target?: FileH
     stdin: "ignore",
     stdout: target?.fd ?? "pipe",
     stderr: "ignore",
+    signal: cancellation.signal,
   });
   const streamed = dump.stdout instanceof ReadableStream ? await sha256(dump.stdout) : undefined;
   if ((await dump.exited) !== 0) throw new Problem("Restic could not read the snapshot.");
@@ -58,7 +61,7 @@ async function backup(path: string) {
   const before = await file.stat({ bigint: true });
   if (!before.isFile() || !before.size) throw new Problem("Choose a nonempty session file.");
   const hash = await fileHash(file);
-  const name = basename(path);
+  const name = sep === "/" ? path : `/${path.replaceAll(sep, "/")}`;
   const { snapshot_id: id } = summary(
     metadata(
       [
@@ -74,7 +77,7 @@ async function backup(path: string) {
       file.fd,
     ),
   );
-  await verify(id, `/${name}`, hash);
+  await verify(id, name, hash);
   const after = lstatSync(path, { bigint: true });
   if (
     before.dev !== after.dev ||
@@ -97,14 +100,25 @@ async function restore(id: string, path: string) {
     tags,
   } = snapshot(metadata(["cat", "snapshot", id]));
   const hash = tags.find((tag) => tag.startsWith("sha256:"))?.slice(7);
-  if (!tags.includes("turnstash") || !hash || !hex.test(hash) || !/^\/[^/]+\.jsonl$/.test(name)) {
+  if (
+    !tags.includes("turnstash") ||
+    !hash ||
+    !hex.test(hash) ||
+    !name.startsWith("/") ||
+    !sessionName.test(basename(name))
+  ) {
     throw new Problem("Choose a Turnstash session snapshot.");
   }
+  if (extname(name) !== extname(path))
+    throw new Problem("Match the original .jsonl or .jsonl.zst suffix.");
   const temporary = join(dirname(path), `.turnstash-${crypto.randomUUID()}`);
+  process.on("SIGINT", () => cancellation.abort());
+  process.on("SIGTERM", () => cancellation.abort());
   await using file = await open(temporary, "wx+", 0o600);
   try {
     await verify(id, name, hash, file);
     await file.sync();
+    cancellation.signal.throwIfAborted();
     // A hard link publishes the verified bytes only if the destination is still free.
     await link(temporary, path);
   } finally {
@@ -114,17 +128,21 @@ async function restore(id: string, path: string) {
 
 function sessionPath(input: string) {
   const path = resolve(input);
+  const parent = dirname(path);
+  const physical =
+    process.platform === "darwin" ? parent.replace(/^\/(tmp|var)(?=\/|$)/, "/private/$1") : parent;
   if (
-    extname(input) !== ".jsonl" ||
+    !sessionName.test(basename(path)) ||
     input.split(/[\\/]/).includes("..") ||
-    realpathSync(dirname(path)) !== dirname(path)
+    realpathSync(parent) !== physical
   ) {
-    throw new Problem("Use a .jsonl path without symlinks or '..' segments.");
+    throw new Problem("Use a .jsonl or .jsonl.zst path without symlinks or '..' segments.");
   }
   return path;
 }
 
-const usage = "Usage: restic.ts backup CLOSED.jsonl | restic.ts restore SNAPSHOT_ID NEW.jsonl";
+const usage =
+  "Usage: restic.ts backup CLOSED.jsonl[.zst] | restic.ts restore SNAPSHOT_ID NEW.jsonl[.zst]";
 const args = process.argv.slice(2);
 const [action, input, output] = args;
 try {
@@ -134,8 +152,10 @@ try {
     await restore(input, sessionPath(output));
   else throw new Problem(usage);
 } catch (error) {
-  console.error(
-    error instanceof Problem ? error.message : "Check Restic, file permissions and paths.",
-  );
+  if (cancellation.signal.aborted) console.error("Restore interrupted.");
+  else
+    console.error(
+      error instanceof Problem ? error.message : "Check Restic, file permissions and paths.",
+    );
   process.exitCode = 1;
 }

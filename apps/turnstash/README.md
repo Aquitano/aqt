@@ -182,7 +182,7 @@ Before replacing the old executable, run `codeburn schedule uninstall`. Keep the
 
 ### Back up a closed session with Restic
 
-The optional [Restic script](apps/agent/src/restic.ts) backs up one original Codex or Claude Code JSONL file, including inline images and any secrets in the transcript. Restic encrypts the bytes before upload. The script runs separately from sync, leaves the original in place and frees no local space.
+The optional [Restic script](apps/agent/src/restic.ts) backs up one original Codex or Claude Code session, including inline images and any secrets in the transcript. It preserves both `.jsonl` and `.jsonl.zst` files byte for byte. Restic encrypts the contents and original path before upload. The script runs separately from sync, leaves the original in place and frees no local space.
 
 Close the session first. Install Restic 0.20 and run `bun install --frozen-lockfile` at the repository root. Choose an existing encrypted repository you trust. For a removable drive, check that it is mounted before you run the script.
 
@@ -193,7 +193,9 @@ export RESTIC_REPOSITORY=/Volumes/Backups/turnstash
 
 For S3, set `RESTIC_REPOSITORY=s3:s3.us-west-2.amazonaws.com/example-bucket/turnstash` and configure AWS credentials for Restic. For Google Drive, configure an rclone remote named `drive` and set `RESTIC_REPOSITORY=rclone:drive:turnstash`. Leave `RESTIC_PASSWORD_FILE` set in either case. An unavailable repository stops the command. The script never initializes one.
 
-From the repository root, replace the example source with the path to your closed session. Choose a new recovery path outside the provider's session directories. Use paths without symlinks or `..` segments and a local recovery directory that supports hard links.
+Restic writes temporary pack files even with `--no-cache`. If disk space is tight, set `export TMPDIR=/Volumes/Backups/restic-tmp` before backup. Choose an existing writable directory with free space outside the repository.
+
+From the repository root, replace the example source with the path to your closed session. Choose a new recovery path with the same suffix outside the provider's session directories. Use paths without symlinks or `..` segments and a local recovery directory that supports hard links.
 
 ```sh
 script=apps/turnstash/apps/agent/src/restic.ts
@@ -205,9 +207,11 @@ snapshot=$(bun "$script" backup "$source_file") &&
   cmp "$source_file" "$copy"
 ```
 
-Backup reads the whole file back from storage and compares its SHA-256 before printing the full snapshot ID. This costs a full download on remote storage. To find the ID again by filename and date, run `restic snapshots --json --tag turnstash`. A failed check can leave an unverified snapshot in the repository.
+Backup reads the whole file back from storage and compares its SHA-256 before printing the full snapshot ID. This costs a full download on remote storage. A failed check can leave an unverified snapshot in the repository.
 
-Restore requires the full ID. It checks the recovered bytes against the SHA-256 in the encrypted snapshot before creating the requested file and never overwrites an existing path. Before any manual cleanup, compare the restored file and verify that the provider can reopen the session. It may need the exact original path and other local state.
+Restore requires the full ID. It checks the recovered bytes against the SHA-256 in the encrypted snapshot before creating the requested file and never overwrites an existing path. Ctrl-C clears the temporary copy. A power loss or forced kill can leave a private `.turnstash-*` file in the recovery directory.
+
+Before any manual cleanup, save the ID with the original absolute path in a private place, compare the restored file and verify that the provider can reopen the session. Claude Code may need the exact project directory and other local state. To recover the path or ID, run `restic snapshots --json --tag turnstash` in a private terminal.
 
 ## Development
 
