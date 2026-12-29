@@ -48,6 +48,7 @@ import {
   projectRows,
 } from "./stats.ts";
 import { applyT3Batch } from "./t3.ts";
+import { getTimeline } from "./timeline.ts";
 import {
   activateCatalog,
   deleteRule,
@@ -148,6 +149,9 @@ const ReadLive = HttpApiBuilder.group(Api, "read", (handlers) =>
     .handle("limitDrain", ({ query }) => limitDrain(query).pipe(databaseFailure))
     .handle("listConversations", ({ query }) => listConversations(query).pipe(databaseFailure))
     .handle("getConversation", ({ params }) => getConversation(params.id).pipe(databaseFailure))
+    .handle("getTimeline", ({ params, query }) =>
+      getTimeline(params.id, query).pipe(databaseFailure),
+    )
     .handle("getMessages", ({ params, query }) =>
       getMessages(params.id, query.cursor, query.limit ?? 200, query).pipe(databaseFailure),
     )

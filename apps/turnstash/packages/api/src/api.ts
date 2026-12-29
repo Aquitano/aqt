@@ -72,6 +72,8 @@ import {
   SubscriptionPlanChange,
   SubscriptionPlanInput,
   SubscriptionPlanPatch,
+  TimelinePage,
+  TimelineQuery,
   TokenScope,
   UnpricedModelRow,
   Uuid,
@@ -93,6 +95,12 @@ export class BadRequest extends Schema.TaggedError<BadRequest>()(
   "BadRequest",
   { message: Schema.String },
   { httpApiStatus: 400 },
+) {}
+
+export class TimelineChanged extends Schema.TaggedError<TimelineChanged>()(
+  "TimelineChanged",
+  {},
+  { httpApiStatus: 409 },
 ) {}
 
 // Two periods of one provider on the same day would count that day's plan cost twice.
@@ -226,6 +234,12 @@ const readGroup = HttpApiGroup.make("read")
       params: { id: Uuid },
       success: ConversationDetail,
       error: NotFound,
+    }),
+    HttpApiEndpoint.get("getTimeline", "/conversations/:id/timeline", {
+      params: { id: Uuid },
+      query: TimelineQuery,
+      success: TimelinePage,
+      error: [NotFound, BadRequest, TimelineChanged],
     }),
     HttpApiEndpoint.get("getMessages", "/conversations/:id/messages", {
       params: { id: Uuid },
