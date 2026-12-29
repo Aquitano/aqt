@@ -329,21 +329,48 @@ restic -r s3:... forget --keep-daily 14 --keep-weekly 8 --keep-monthly 24 --prun
 30 4 * * *  /usr/local/bin/bank-backup >> /var/log/bank-backup.log 2>&1
 ```
 
-Restore drill: `restic restore latest`, `pg_restore -d bank bank.dump`, point `BANK_DATA_DIR` at the restored dir, then `docker compose run --rm bank verify`. It hashes every content that an attachment, a library file or a raw input refers to, and reports bytes that are missing, corrupt or the wrong size. Do this once before trusting the setup.
+Restore drill: `restic restore latest`, restore the dump into the Compose `db` service, point `BANK_DATA_DIR` at the restored directory, then migrate and verify with the current image. `bank verify` hashes every content that an attachment, a library file or a raw input refers to, and reports bytes that are missing, corrupt or the wrong size. Do this once before trusting the setup.
 
-A dump taken at schema version 1 is complete, but `pg_restore` cannot create `messages` from it. Restore such a dump into an empty database through psql, with a search path its functions can use:
+Stop the server first. Recreate `bank` from `template0`: ParadeDB installs objects in the default template, and restoring a dump that recreates them into a database cloned from that template fails. `--no-privileges` leaves the query login without `SELECT`, so provision `deploy/query-role.sql` again after the restore. The role's password stays; it lives on the cluster, not in the dump.
 
 ```sh
-pg_restore --no-owner --no-privileges -f - bank.dump \
-    | sed "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" \
-    | psql -U bank -d bank
+(
+    set -eu
+    cd /opt/aqt/apps/bank
+    docker compose --profile server --profile ocr stop bank bank-ocr
+    docker compose up -d db
+    docker compose exec -T db dropdb -U bank --force --if-exists bank
+    docker compose exec -T db createdb -U bank -T template0 bank
+    docker compose exec -T db pg_restore -U bank -d bank --no-owner --no-privileges --exit-on-error < bank.dump
+    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
+    docker compose run --rm bank migrate
+    docker compose run --rm bank verify
+)
+```
+
+A dump taken at schema version 1 is complete, but `pg_restore` cannot create `messages` from it. Restore such a dump into an empty database through psql, with a search path its functions can use. Write the SQL to a file first so a failed `pg_restore` cannot look like success, rewrite the search path, then apply it with `ON_ERROR_STOP`. The restored database is still at schema version 1, so migrate with the current image before `bank verify`. To roll back to a version-1 build instead, restore the same way and verify with that matching image; do not migrate.
+
+```sh
+(
+    set -eu
+    cd /opt/aqt/apps/bank
+    docker compose --profile server --profile ocr stop bank bank-ocr
+    docker compose up -d db
+    docker compose exec -T db dropdb -U bank --force --if-exists bank
+    docker compose exec -T db createdb -U bank -T template0 bank
+    docker compose cp bank.dump db:/tmp/bank.dump
+    docker compose exec -T db pg_restore --no-owner --no-privileges -f /tmp/bank.sql /tmp/bank.dump
+    docker compose exec -T db sed -i "s/^SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public', false);/" /tmp/bank.sql
+    docker compose exec -T db grep -q "set_config('search_path', 'public', false)" /tmp/bank.sql
+    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 -f /tmp/bank.sql
+    docker compose exec -T db rm -f /tmp/bank.dump /tmp/bank.sql
+    docker compose exec -T db psql -U bank -d bank -v ON_ERROR_STOP=1 < deploy/query-role.sql
+    docker compose run --rm bank migrate
+    docker compose run --rm bank verify
+)
 ```
 
 Mailbox observations, reply headers and threads are rows in the database dump, and `blobs/` holds the mail itself, so a restore needs no further step for mail.
-
-```sh
-docker compose run --rm bank verify           # read-only report
-```
 
 ## 8. Full reset (wipe the archive, keep the deployment)
 
