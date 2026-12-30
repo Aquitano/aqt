@@ -171,6 +171,7 @@ const outputTextOf = (value: Schema.Json | undefined): string | null => {
 const failedShell = /^Exit code: (?!0\n)-?\d+\nWall time: /;
 const failedProcess = /^(?:Chunk ID: .*\n)?Wall time: .*\nProcess exited with code (?!0\n)-?\d+\n/;
 const failedScript = /^Script failed\nWall time /;
+const runningScript = /^Script running with cell ID (\S+)\n/;
 
 // A command result a script printed whole, which starts a line of the script's output.
 const failedResult =
@@ -322,6 +323,8 @@ const normalize = (
   const tools = toolLog();
   // Code-mode scripts whose output has not arrived, with the time each one started.
   const openScripts = new Map<string, number>();
+  // Start times of scripts that returned while still running, by cell id; a later wait continues one.
+  const runningScripts = new Map<string, number>();
   const requests: Array<NormalizedRequest> = [];
   const requestKeys = new Set<string>();
 
@@ -386,7 +389,9 @@ const normalize = (
       [{ type: "tool_call", toolKey, name, input }],
     );
     tools.record(toolKey, { messageKey, name, input, status, startedAt: at });
-    if (name === "exec" || name === "wait") openScripts.set(toolKey, Date.parse(at));
+    const cellId = name === "wait" && isObject(input) ? stringOf(input["cell_id"]) : undefined;
+    if (name === "exec" || name === "wait")
+      openScripts.set(toolKey, runningScripts.get(cellId ?? "") ?? Date.parse(at));
   };
 
   // A script may print no exit code, and the event of a command it ran does not name the script.
@@ -410,6 +415,9 @@ const normalize = (
       outputFailed(opened?.name, output) || opened?.status === "error"
         ? "error"
         : (toolStatusOf(envelope.payload["status"]) ?? "ok");
+    const scriptStart = openScripts.get(toolKey);
+    const cellId = runningScript.exec(output ?? "")?.[1];
+    if (scriptStart !== undefined && cellId !== undefined) runningScripts.set(cellId, scriptStart);
     openScripts.delete(toolKey);
     const messageKey = pushMessage(stringOf(envelope.payload["id"]) ?? envelope.key, "tool", at, [
       { type: "tool_result", toolKey, output, isError: status === "error" },

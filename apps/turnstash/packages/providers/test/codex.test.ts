@@ -268,6 +268,37 @@ test("an MCP tool that returns a log starting with a shell header did not fail",
   );
 });
 
+const waited = (call_id: string, cell_id: string) =>
+  [
+    "response_item",
+    { type: "function_call", call_id, name: "wait", arguments: JSON.stringify({ cell_id }) },
+  ] as const;
+
+test("a command that started before a wait and exited nonzero during it fails the wait", () => {
+  const running = "Script running with cell ID 7\nWall time 9 seconds\nOutput:\n";
+  const leftOver = [called("exec"), returned(running), waited("call_2", "7")] as const;
+  expect(statuses(...leftOver, ended(1, 0), returned(printed, "call_2"))).toEqual(["ok", "error"]);
+  // A wait that comes back early leaves the script to the next one.
+  expect(
+    statuses(
+      ...leftOver,
+      returned(running, "call_2"),
+      waited("call_3", "7"),
+      ended(1, 0),
+      returned(printed, "call_3"),
+    ),
+  ).toEqual(["ok", "ok", "error"]);
+  expect(
+    statuses(
+      called("exec"),
+      returned(running),
+      waited("call_2", "8"),
+      ended(1, 0),
+      returned(printed, "call_2"),
+    ),
+  ).toEqual(["ok", "ok"]);
+});
+
 test("a script failed when a command it alone can have started exited nonzero", () => {
   expect(statuses(called("exec"), ended(1, 0), returned(printed))).toEqual(["error"]);
   expect(statuses(called("exec"), ended(0, 0), returned(printed))).toEqual(["ok"]);
