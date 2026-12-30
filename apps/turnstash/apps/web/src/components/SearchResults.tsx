@@ -145,7 +145,7 @@ const Context = ({
         <div className="mt-2">
           <CopyField
             label="CLI command"
-            text={`turnstash sessions messages ${hit.conversationId} --around ${hit.seq} --limit 7 --compact --json`}
+            text={`turnstash read ${hit.conversationId} --position ${hit.seq}`}
           />
         </div>
       </details>

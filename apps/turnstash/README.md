@@ -156,11 +156,10 @@ read -r -s TURNSTASH_READ_TOKEN
 printf '\n'
 export TURNSTASH_READ_TOKEN
 turnstash sessions list --query "invoice" --limit 10
-turnstash search "pricing catalog" --role user --sort newest --sessions --context 2 --json
-turnstash search "migration" --session <id> --limit 5
+turnstash find "relation source_records does not exist"
+turnstash find "why did the sync stop" --project turnstash --since 2026-10-01
+turnstash read <id> --position 42
 turnstash sessions show <id>
-turnstash sessions messages <id> --around 42 --compact --json
-turnstash sessions messages <id> --tail --limit 10
 turnstash sessions export <id> --tools > session.md
 turnstash insights --from 2026-09-01 --project <key>
 turnstash stats --from 2026-09-01
@@ -168,9 +167,24 @@ turnstash analysis --provider codex
 turnstash sql "select model_id, sum(cost_usd) from requests group by 1 order by 2 desc nulls last"
 ```
 
-The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `search`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
+The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
 
-For an agent, start with `turnstash search "words" --sessions --context 2 --json`. `--context` takes 1 to 5 messages on each side of each hit. It returns up to 500 characters per message and defaults to five hits. Filters apply to the matches. Nearby messages can fall outside the selected role or date range. Pass a hit's `conversationId` to `sessions messages` with `--message <messageKey>` for a stable link or `--around <seq>` for the printed number. Both positions return up to 11 messages by default. Use `--compact --json` for text, tool names, statuses and image references without thinking blocks, tool payloads or request details. Use `--tail`, `--before` or `--cursor` to page from a different position. Search also returns a `nextCursor` for the same query and filters.
+### Lookups for coding agents
+
+`turnstash find` answers "did we already have this, and how was it solved?" in one call. It prints one hit per session with its id and position, project, machine and date, the first request, the matching excerpt and where it comes from, how the session ended, and linked commits and pull requests. A plain question works: filler words are ignored, any other word can match, and the best message decides a session's place. Subagents and forks share one hit with their session, and the session that asks is left out. The answer holds at most 10 sessions and 8 KB.
+
+`turnstash read <id>` prints the messages around `--position`, or the end of the session, with commands and their output. A page holds at most 50 items and 30,000 bytes. Cut text names the `--text-offset` that continues it, and the last line names the `--before` and `--after` of the neighbouring pages.
+
+`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs `TURNSTASH_READ_TOKEN`, and `TURNSTASH_SERVER` on a machine that is not enrolled:
+
+```sh
+claude mcp add --scope user turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
+codex mcp add turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
+```
+
+[The skill](skill/turnstash/SKILL.md) tells agents when to look. Copy `skill/turnstash` to `~/.claude/skills` or `~/.agents/skills`.
+
+`find` and `read` replaced `turnstash search` and `turnstash sessions messages`.
 
 **Analysis** and `turnstash insights` summarize usage in the selected window and point to examples of repeated edits, unusually long turns and cache rewrites. A retry means another edit to a file after a shell command that did more than inspect files. It does not imply failure. The model comparison excludes turns with requests outside the date range. Activity totals still include every request in the range. Suggestions require at least ten fully priced turns per model in the same task category and a difference of at least 25% in average cost per turn. The first model to answer gets the whole turn's cost. Compare outcomes on similar tasks before switching. These checks use archive counts and prices locally and send no transcript to a model.
 
