@@ -300,6 +300,25 @@ test("requests carry the speed of the service tier in force, and a tier without 
   ]);
 });
 
+const settingsOf = (thread_id: string, service_tier: string) =>
+  [
+    "event_msg",
+    { type: "thread_settings_applied", thread_id, thread_settings: { service_tier } },
+  ] as const;
+
+test("a parent's settings copied into a fork leave the speed of the fork's requests alone", () => {
+  const parent = "00000000-0000-7000-0000-00000000aaaa";
+  const own = "00000000-0000-7000-0000-00000000bbbb";
+  const conversation = rolloutOf(
+    settingsOf(parent, "priority"),
+    usageRecord("before"),
+    settingsOf(own, "ultrafast"),
+    settingsOf(parent, "priority"),
+    usageRecord("after"),
+  );
+  expect(conversation.requests.map((request) => request.speed)).toEqual([undefined, "ultrafast"]);
+});
+
 test("a token_usage_record is the request and the token_count that follows it is ignored", async () => {
   const rows = await rowsOf(guardian);
   const conversation = normalized(rows);

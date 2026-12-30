@@ -275,13 +275,13 @@ const normalize = (
   if (startedAt === undefined || endedAt === undefined) return null;
 
   const parentConversationKey = meta === undefined ? undefined : parentKeyOf(meta, conversationKey);
-  const isOwnUsageRecord = (envelope: Envelope) => {
-    const threadId = stringOf(envelope.payload["thread_id"]);
-    return (
-      envelope.type === "token_usage_record" &&
-      (threadId === undefined || threadId.toLowerCase() === conversationKey.toLowerCase())
-    );
+  // A fork can hold copies of the parent's records, which keep the parent's thread id.
+  const isOwn = (payload: Schema.JsonObject) => {
+    const threadId = stringOf(payload["thread_id"]);
+    return threadId === undefined || threadId.toLowerCase() === conversationKey.toLowerCase();
   };
+  const isOwnUsageRecord = (envelope: Envelope) =>
+    envelope.type === "token_usage_record" && isOwn(envelope.payload);
   const hasUsageRecords = envelopes.some(isOwnUsageRecord);
   const git = meta?.["git"];
   const routeHint = stringOf(meta?.["model_provider"]);
@@ -527,7 +527,7 @@ const normalize = (
         const kind = stringOf(envelope.payload["type"]);
         if (kind === "thread_settings_applied") {
           const settings = envelope.payload["thread_settings"];
-          if (isObject(settings)) {
+          if (isObject(settings) && isOwn(envelope.payload)) {
             settingsModel = stringOf(settings["model"]) ?? settingsModel;
             speed = speedOfTier(settings["service_tier"]);
           }
