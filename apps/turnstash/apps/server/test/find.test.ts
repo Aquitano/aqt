@@ -40,6 +40,12 @@ const callPart = (index: number) => ({
   name: "Bash",
 });
 
+const resultOf = (toolKey: string) => ({
+  messageKey: toolKey,
+  role: "tool" as const,
+  parts: [{ type: "tool_result" as const, toolKey, output: null }],
+});
+
 const seed = Effect.fn("test.seedSessions")(function* (list: ReadonlyArray<EvalSession>) {
   const start = Date.parse("2026-09-21T10:00:00Z");
   const ids = new Map(list.map(({ name }) => [name, crypto.randomUUID()]));
@@ -260,6 +266,23 @@ dbTest("read starts at how the session ended, not at its last reply", function* 
   ]);
   const { items } = yield* readSession(id, {});
   expect(items.at(-1)?.text).toContain("[failed output] EBULB: no glass");
+});
+
+dbTest("read shows a result whose call is missing, and any other only with its call", function* () {
+  const id = yield* insertConversation();
+  yield* insertMessages(id, [
+    { messageKey: "call", text: "lamp on", parts: [callPart(0)] },
+    resultOf("call-0"),
+    resultOf("orphan"),
+  ]);
+  yield* insertTools(id, [
+    { messageKey: "call", toolKey: "call-0", output: "The lamp is on" },
+    { messageKey: "orphan", toolKey: "orphan", output: "The fuse is out" },
+  ]);
+  const { items } = yield* readSession(id, {});
+  expect(items.map((item) => item.position)).toEqual([0, 2]);
+  expect(items[0]?.text).toContain("The lamp is on");
+  expect(items[1]?.text).toContain("The fuse is out");
 });
 
 dbTest("read pages through a session without an empty page or a lost character", function* () {

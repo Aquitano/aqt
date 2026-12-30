@@ -135,11 +135,16 @@ export const lastReply = Effect.fn("Transcript.lastReply")(function* (id: string
   return reply;
 });
 
+// Output is shown with its call, unless the call is missing and the execution names the result's own message.
 const shownIn = (id: string) =>
   and(
     eq(messages.conversationId, id),
     ne(messages.role, "system"),
-    or(ne(messages.role, "tool"), ne(messages.text, "")),
+    or(
+      ne(messages.role, "tool"),
+      ne(messages.text, ""),
+      sql`${messages.messageKey} in (select message_key from tool_executions where conversation_id = ${id}::uuid)`,
+    ),
   );
 
 const page = Effect.fn("Transcript.page")(function* (
