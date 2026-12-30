@@ -1,10 +1,4 @@
-import {
-  BadRequest,
-  type FindHit,
-  findLimits,
-  type FindQuery,
-  type FindResult,
-} from "@aqt/turnstash-api";
+import { BadRequest, findLimits, type FindQuery, type FindResult } from "@aqt/turnstash-api";
 import { and, asc, eq, lt, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
@@ -35,6 +29,8 @@ const defaultSessions = 5;
 const staleAfterMs = 3 * 86_400_000;
 const maxWords = 24;
 const weighedMessages = 500;
+// One long session would otherwise fill all of them, and the largest answer needs this many families.
+const weighedPerFamily = weighedMessages / findLimits.sessions;
 // Commands repeat paths and file names, and BM25 favours them for being short. An error in successful output is
 // often only quoted in code or a log. Prose and failures say what happened.
 const faintWeight = 0.7;
@@ -148,11 +144,14 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       from tool_executions t
       join messages m on m.conversation_id = t.conversation_id and m.message_key = t.message_key
       where ${isSearchedOutput(sql`t`)} and t.id @@@ ${matching("output")}
-    ), nearest as (
-      select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.failed, hits.score
+    ), matched as (
+      select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.failed, hits.score,
+        row_number() over (partition by f.family order by hits.score desc, f.message_count desc, hits.tool, hits.message_id) as place
       from hits join families f on f.id = hits.conversation_id
       where ${wanted}
-      order by hits.score desc limit ${weighedMessages}
+    ), nearest as (
+      select * from matched where place <= ${weighedPerFamily}
+      order by score desc limit ${weighedMessages}
     ), weighed as (
       select nearest.*, case
         when failed or not tool and jsonb_path_exists(m.parts, '$[*] ? (@.type == "text")') then score
@@ -170,10 +169,7 @@ const bestMatches = Effect.fn("Find.matches")(function* (
 });
 
 /** The part of the passages that holds the most different words, starting a little before the first of them. */
-export const excerptOf = (
-  passages: ReadonlyArray<Passage>,
-  words: ReadonlyArray<string>,
-): Passage => {
+export const excerptOf = (passages: ReadonlyArray<Passage>, words: ReadonlyArray<string>) => {
   const wanted = words.map((word) => word.toLowerCase());
   let best = { count: 0, source: passages[0]?.source ?? "reply", start: 0, text: "" };
   for (const { source, text } of passages) {
@@ -197,10 +193,13 @@ export const excerptOf = (
     }
   }
   if (best.count === 0) best = { ...best, text: passages[0]?.text ?? "" };
-  const start = boundary(best.text, Math.max(0, best.start - 120));
   return {
     source: best.source,
-    text: `${start === 0 ? "" : "…"}${cut(best.text.slice(start), excerptChars)}`,
+    // A shorter excerpt also has less before the match, so that it still shows the match.
+    excerpt: (chars: number) => {
+      const start = boundary(best.text, Math.max(0, best.start - Math.floor(chars / 6)));
+      return `${start === 0 ? "" : "…"}${cut(best.text.slice(start), chars)}`;
+    },
   };
 };
 
@@ -228,7 +227,7 @@ const describe = Effect.fn("Find.describe")(function* (match: Match, words: Read
   if (session === undefined || row === undefined) return [];
   const [passages = []] = yield* passagesOf(id, [row]);
   // Output without an error is not searched, so it cannot be why this message matched.
-  const { source, text } = excerptOf(
+  const { source, excerpt } = excerptOf(
     passages.filter(
       (passage) => passage.source !== "output" || row.role === "tool" || showsError(passage.text),
     ),
@@ -268,12 +267,12 @@ const describe = Effect.fn("Find.describe")(function* (match: Match, words: Read
       date: session.startedAt.toISOString(),
       request: yield* requestOf(id),
       source,
-      excerpt: text,
+      excerpt,
       outcome: outcome.length === 0 ? null : flat(outcome.join("\n")),
       commits: linked.map(({ sha, subject }) => `${sha.slice(0, 8)} ${cut(subject, 80)}`),
       pullRequests: [...new Set(threads.flatMap((thread) => thread.pullRequests))],
     },
-  ] satisfies ReadonlyArray<FindHit>;
+  ];
 });
 
 export const find = Effect.fn("Find.run")(function* (query: FindQuery) {
@@ -294,7 +293,7 @@ export const find = Effect.fn("Find.run")(function* (query: FindQuery) {
       ...hit,
       project: hit.project === null ? null : cut(hit.project, 100),
       request: cut(hit.request, chars * 0.35),
-      excerpt: cut(hit.excerpt, chars),
+      excerpt: hit.excerpt(chars),
       outcome: hit.outcome === null ? null : cut(hit.outcome, chars * 0.7),
       commits: hit.commits.slice(0, links),
       pullRequests: hit.pullRequests.slice(0, links),

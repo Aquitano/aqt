@@ -199,6 +199,42 @@ dbTest("a hit carries what an agent needs to judge it, within the size limit", f
   expect((yield* find({ query: "\" ? ' \\ (" })).hits).toEqual([]);
 });
 
+dbTest("one long session does not hide the others", function* () {
+  const [long = "", short = ""] = yield* insertConversations(
+    {},
+    { startedAt: new Date("2026-09-20T10:00:00Z") },
+  );
+  const asked = { role: "user" as const, text: "Look at the harbour", parts: whole };
+  yield* insertMessages(long, [
+    asked,
+    ...Array.from({ length: 600 }, () => ({ text: "anchor chain", parts: whole })),
+  ]);
+  yield* insertMessages(short, [
+    asked,
+    { text: "After the storm the anchor was moved to the other pier", parts: whole },
+  ]);
+  const { hits } = yield* find({ query: "anchor chain" });
+  expect(hits.map((hit) => hit.session)).toEqual([long, short]);
+});
+
+dbTest("every excerpt shows its match when ten hits share the space", function* () {
+  const wide = "灯".repeat(600);
+  const start = Date.parse("2026-09-21T10:00:00Z");
+  const ids = Array.from({ length: 10 }, () => crypto.randomUUID());
+  yield* insertConversations(
+    ...ids.map((id, index) => ({ id, conversationKey: id, startedAt: new Date(start + index) })),
+  );
+  for (const id of ids)
+    yield* insertMessages(id, [
+      { role: "user", text: wide, parts: whole },
+      { text: `${wide} compass ${wide}`, parts: whole },
+    ]);
+  const result = yield* find({ query: "compass", limit: 10 });
+  expect(result.hits).toHaveLength(10);
+  expect(result.hits.filter((hit) => !hit.excerpt.includes("compass"))).toEqual([]);
+  expect(bytesOf(result)).toBeLessThanOrEqual(findLimits.bytes);
+});
+
 dbTest("read starts at how the session ended, not at its last reply", function* () {
   const id = yield* insertConversation();
   const minute = (value: number) => new Date(Date.parse("2026-09-21T10:00:00Z") + value * 60_000);
