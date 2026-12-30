@@ -1,9 +1,9 @@
 import type { CurrentLimitsReport, LimitWindow } from "@aqt/turnstash-api";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 
 import { hourMs } from "../src/limits-model";
-import { quotaAlertsOf } from "../src/quota/alerts";
-import { defaultPreferences, receiptMatchesAlert } from "../src/quota/storage";
+import { type QuotaAlert, quotaAlertsOf } from "../src/quota/alerts";
+import { defaultPreferences, receiptMatchesAlert, rememberAlert } from "../src/quota/storage";
 
 const now = Date.UTC(2026, 10, 5, 12);
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -33,6 +33,7 @@ const reportOf = (...windows: ReadonlyArray<LimitWindow>): CurrentLimitsReport =
   providers: [
     {
       provider: "claude",
+      account: null,
       windows,
     },
   ],
@@ -177,4 +178,36 @@ test("a receipt matches expanded history but not a replacement window or another
     receiptMatchesAlert(receipt, { ...earlier, id: "replacement", firstObservedAtMs: now }),
   ).toBe(false);
   expect(receiptMatchesAlert(receipt, { ...earlier, kind: "unused" })).toBe(false);
+});
+
+test("a dismissed alert stays dismissed when a second account opens a window", () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
+  const [first, second] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"];
+  const low = { provider: "claude" as const, account: first, windows: [windowOf()] };
+  const other = {
+    provider: "claude" as const,
+    account: second,
+    windows: [windowOf({ firstObservedAt: iso(now - hourMs / 2) })],
+  };
+  const alertsOf = (...providers: CurrentLimitsReport["providers"]) =>
+    quotaAlertsOf({ generatedAt: iso(now), providers }, enabled, now);
+  const dismissedIn = (key: string, ...providers: CurrentLimitsReport["providers"]) => {
+    const [alert] = alertsOf(...providers);
+    if (alert === undefined) throw new Error("Expected a low quota alert");
+    const receipts = rememberAlert(key, alert, now);
+    return (candidate: QuotaAlert) =>
+      receipts.some((receipt) => receiptMatchesAlert(receipt, candidate));
+  };
+  const dismissedAlone = dismissedIn("alone", low);
+  expect(alertsOf(low, other).map(dismissedAlone)).toEqual([true, false]);
+  const reachingBack = {
+    ...other,
+    windows: [windowOf({ firstObservedAt: iso(now - 2 * hourMs) })],
+  };
+  expect(alertsOf(reachingBack).map(dismissedAlone)).toEqual([false]);
+  const dismissedUnnamed = dismissedIn("unnamed", { ...low, account: null });
+  expect(alertsOf(low).map(dismissedUnnamed)).toEqual([true]);
+  const dismissedAmongTwo = dismissedIn("two", low, other);
+  expect(alertsOf(low).map(dismissedAmongTwo)).toEqual([true]);
+  vi.unstubAllGlobals();
 });
