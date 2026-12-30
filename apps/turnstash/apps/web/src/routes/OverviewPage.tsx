@@ -1,4 +1,3 @@
-import type { PlanCost, ProviderId } from "@aqt/turnstash-api";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon } from "lucide-react";
@@ -9,7 +8,6 @@ import { LimitsStrip } from "../components/LimitsStrip";
 import { Page } from "../components/Page";
 import { StatsView } from "../components/StatsView";
 import { FilterBar, useFilters } from "../filters";
-import { sumCosts } from "../limits-model";
 import { dateBounds, heatmapRange } from "../period";
 import { dailyQuery, limitsOverviewQuery, rangeFilter, statsQuery } from "../queries";
 import { usePreviousOverall } from "../trend";
@@ -38,9 +36,9 @@ export const OverviewPage = () => {
         <RequestFailure error={unauthorized} />
       </Page>
     );
-  const expired = new Map<ProviderId, ReadonlyArray<PlanCost>>();
-  for (const { provider, expiredValue } of limits.data?.providers ?? [])
-    expired.set(provider, sumCosts([...(expired.get(provider) ?? []), ...expiredValue]));
+  const expired = new Map(
+    (limits.data?.providers ?? []).map((provider) => [provider.provider, provider.expiredValue]),
+  );
 
   return (
     <Page>

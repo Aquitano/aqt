@@ -20,7 +20,7 @@ interface OfAccount {
 // one, and stay apart when it has several.
 export const withKnownAccounts = <A extends OfAccount>(
   rows: ReadonlyArray<A>,
-  named: ReadonlyArray<OfAccount> = rows,
+  named: ReadonlyArray<OfAccount>,
 ): ReadonlyArray<A> => {
   const known = new Map<ProviderId, Set<string>>();
   for (const { provider, account } of named)
@@ -32,6 +32,15 @@ export const withKnownAccounts = <A extends OfAccount>(
       : row;
   });
 };
+
+/** Every account ever named, so that neither a date range nor an expired window changes whose a reading is. */
+export const namedAccounts = Effect.fn("Limits.namedAccounts")(function* () {
+  const db = yield* Db;
+  return yield* db
+    .selectDistinct({ provider: limitSamples.provider, account: limitSamples.account })
+    .from(limitSamples)
+    .where(isNotNull(limitSamples.account));
+});
 
 export const accountsOf = (rows: ReadonlyArray<OfAccount>): ReadonlyArray<OfAccount> =>
   [
@@ -96,13 +105,7 @@ export const currentLimitWindows = Effect.fn("Limits.currentWindows")(function* 
       );
     for (const sample of batch) samples.push(sample);
   }
-  // An account without a current window still counts as one the provider has.
-  const named = samples.some((sample) => sample.account === null)
-    ? yield* db
-        .selectDistinct({ provider: limitSamples.provider, account: limitSamples.account })
-        .from(limitSamples)
-        .where(isNotNull(limitSamples.account))
-    : samples;
+  const named = samples.some((sample) => sample.account === null) ? yield* namedAccounts() : [];
   const byAccount = Arr.groupBy(
     withKnownAccounts(samples, named),
     (sample) => `${windowKey(sample)}:${sample.account ?? ""}`,

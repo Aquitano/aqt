@@ -687,11 +687,13 @@ const CurrentLimitWindow = Schema.Struct({
 // Points are included for windows overlapping the requested span and all open windows, which support current
 // burn estimates while browsing history. Other windows carry totals only. Cost covers the
 // requests between the window's first and last reading, the stretch its percentages describe.
+// Spend and expired value are null when the provider has several accounts, because requests name none.
 export const LimitWindow = Schema.Struct({
   ...CurrentLimitWindow.fields,
-  ...spend,
+  requests: Schema.NullOr(Schema.Natural),
+  costUsd: Schema.NullOr(Money),
   costPerPercentUsd: Schema.NullOr(Money),
-  expiredValue: Schema.Array(PlanCost),
+  expiredValue: Schema.NullOr(Schema.Array(PlanCost)),
 });
 export type LimitWindow = typeof LimitWindow.Type;
 
@@ -743,7 +745,7 @@ export const ProviderLimitsSummary = Schema.Struct({
       windows: Schema.Array(LimitSummaryWindow),
     }),
   ),
-  expiredValue: Schema.Array(PlanCost),
+  expiredValue: Schema.NullOr(Schema.Array(PlanCost)),
 });
 export type ProviderLimitsSummary = typeof ProviderLimitsSummary.Type;
 

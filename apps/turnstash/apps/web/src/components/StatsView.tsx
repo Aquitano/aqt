@@ -27,7 +27,7 @@ export const StatsView = ({
   readonly hideProjects?: boolean;
   readonly hideMachines?: boolean;
   readonly showSubscriptions?: boolean;
-  readonly expired?: ReadonlyMap<ProviderId, ReadonlyArray<PlanCost>>;
+  readonly expired?: ReadonlyMap<ProviderId, ReadonlyArray<PlanCost> | null>;
 }) => {
   if (stats.overall.conversations === 0) {
     return (

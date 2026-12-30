@@ -17,6 +17,7 @@ import {
   accountsOf,
   iso,
   limitWindowView,
+  namedAccounts,
   sameAccount,
   windowsOfSamples,
   withKnownAccounts,
@@ -200,12 +201,20 @@ const limitHistory = Effect.fn("Limits.history")(function* (query: LimitsQuery) 
   const inHistory = (time: AnyColumn<{ data: Date }>) =>
     or(and(gte(time, since), until && lte(time, until)), gte(time, recentSince));
 
+  const named = yield* namedAccounts();
+  // Requests and plan prices name no account, so what one of several accounts spent is unknown.
+  const shared = new Set(
+    [...Map.groupBy(named, ({ provider }) => provider)].flatMap(([provider, own]) =>
+      own.length > 1 ? [provider] : [],
+    ),
+  );
   const samples = withKnownAccounts(
     yield* db
       .select()
       .from(limitSamples)
       .where(or(inHistory(limitSamples.observedAt), inHistory(limitSamples.resetsAt)))
       .orderBy(asc(limitSamples.observedAt)),
+    named,
   );
   const plans = yield* db.select().from(subscriptionPlans);
 
@@ -226,6 +235,8 @@ const limitHistory = Effect.fn("Limits.history")(function* (query: LimitsQuery) 
     spanFromMs,
     spanToMs,
     inHistory,
+    named,
+    shared,
     samples,
     accounts,
     located,
@@ -258,24 +269,24 @@ const expiredValuesOf = (
 
 export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQuery) {
   const db = yield* Db;
-  const { nowMs, spanFromMs, spanToMs, inHistory, samples, located, plans } =
+  const { nowMs, spanFromMs, spanToMs, inHistory, named, shared, samples, located, plans } =
     yield* limitHistory(query);
   const hitRows = yield* db.select().from(limitHits).where(inHistory(limitHits.occurredAt));
   // A hit never names its account.
-  const hits = withKnownAccounts([
-    ...samples.map(({ provider, account }) => ({ provider, account, hit: null })),
-    ...hitRows.map((hit) => ({ provider: hit.provider, account: null, hit })),
-  ]);
+  const hits = withKnownAccounts(
+    [
+      ...samples.map(({ provider, account }) => ({ provider, account, hit: null })),
+      ...hitRows.map((hit) => ({ provider: hit.provider, account: null, hit })),
+    ],
+    named,
+  );
   const expired = expiredValuesOf(located, plans);
   const costs = yield* windowCosts(located);
-  // Requests name no account, so with several accounts one's rise cannot be priced.
-  const named = Map.groupBy(
-    accountsOf(samples).filter(({ account }) => account !== null),
-    ({ provider }) => provider,
-  );
   const views = located.map((window, index) => {
     const { provider, account, windowMinutes, built } = window;
-    const cost = costs.get(index) ?? { costUsd: 0, deltaCostUsd: 0, requests: 0 };
+    const cost = shared.has(provider)
+      ? null
+      : (costs.get(index) ?? { costUsd: 0, deltaCostUsd: 0, requests: 0 });
     const rose = built.usedPercent - built.firstUsedPercent;
     const inSpan = built.endedAtMs >= spanFromMs && built.startsAtMs < spanToMs;
     const view: LimitWindow = {
@@ -284,15 +295,13 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
         built,
         inSpan || built.outcome === "open" ? built.points : [],
       ),
-      costUsd: cost.costUsd,
-      requests: cost.requests,
+      costUsd: cost?.costUsd ?? null,
+      requests: cost?.requests ?? null,
       costPerPercentUsd:
-        (named.get(provider)?.length ?? 0) < 2 &&
-        rose >= minimumPercentForRate &&
-        cost.deltaCostUsd > 0
+        cost !== null && rose >= minimumPercentForRate && cost.deltaCostUsd > 0
           ? cost.deltaCostUsd / rose
           : null,
-      expiredValue: expired.get(window) ?? [],
+      expiredValue: shared.has(provider) ? null : (expired.get(window) ?? []),
     };
     return { provider, account, view };
   });
@@ -332,7 +341,8 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
 });
 
 export const limitsOverview = Effect.fn("Limits.overview")(function* (query: LimitsQuery) {
-  const { nowMs, spanFromMs, spanToMs, accounts, located, plans } = yield* limitHistory(query);
+  const { nowMs, spanFromMs, spanToMs, shared, accounts, located, plans } =
+    yield* limitHistory(query);
   const expired = expiredValuesOf(located, plans);
   return {
     generatedAt: iso(nowMs),
@@ -361,7 +371,9 @@ export const limitsOverview = Effect.fn("Limits.overview")(function* (query: Lim
               },
             ],
           })),
-        expiredValue: [...totals].map(([currency, amount]) => ({ currency, amount })),
+        expiredValue: shared.has(entry.provider)
+          ? null
+          : [...totals].map(([currency, amount]) => ({ currency, amount })),
       };
     }),
   } satisfies LimitsOverview;

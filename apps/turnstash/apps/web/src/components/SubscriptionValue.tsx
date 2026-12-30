@@ -18,9 +18,13 @@ export const SubscriptionValueTable = ({
   expired,
 }: {
   readonly rows: ReadonlyArray<SubscriptionValue>;
-  readonly expired?: ReadonlyMap<ProviderId, ReadonlyArray<PlanCost>> | undefined;
+  readonly expired?: ReadonlyMap<ProviderId, ReadonlyArray<PlanCost> | null> | undefined;
 }) => {
-  const showExpired = rows.some((row) => (expired?.get(row.provider) ?? []).length > 0);
+  const expiredText = ({ provider }: SubscriptionValue) => {
+    const value = expired?.get(provider);
+    return value === null ? "Unknown" : moneyList(value ?? []);
+  };
+  const showExpired = rows.some((row) => expiredText(row) !== "");
   const totalApi = rows.reduce((sum, row) => sum + row.apiUsd, 0);
   return (
     <Section
@@ -76,7 +80,7 @@ export const SubscriptionValueTable = ({
                 )}
                 {showExpired && (
                   <Td numeric secondary>
-                    {moneyList(expired?.get(row.provider) ?? [])}
+                    {expiredText(row)}
                   </Td>
                 )}
               </TableRow>

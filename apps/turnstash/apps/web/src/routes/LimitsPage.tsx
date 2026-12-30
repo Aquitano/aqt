@@ -143,10 +143,12 @@ const SpendList = <A extends { readonly costUsd: number }>({
 
 const DrainDetails = ({
   provider,
+  shared,
   selection,
   onClear,
 }: {
   readonly provider: ProviderId;
+  readonly shared: boolean;
   readonly selection: LimitSpan;
   readonly onClear: () => void;
 }) => {
@@ -166,6 +168,7 @@ const DrainDetails = ({
             <span className="ml-2 font-normal text-muted-foreground">
               {usd(drain.data.costUsd)} at API rates, {int(drain.data.requests)}{" "}
               {drain.data.requests === 1 ? "request" : "requests"}
+              {shared && ` across all ${providerLabels[provider]} accounts`}
             </span>
           )}
         </p>
@@ -562,6 +565,7 @@ const LimitCard = ({
       {selection !== null && (
         <DrainDetails
           provider={limits.provider}
+          shared={latest.costUsd === null}
           selection={selection}
           onClear={() => setSelection(null)}
         />
@@ -609,13 +613,16 @@ const WindowLedger = ({
     )
     .toSorted((a, b) => Date.parse(b.window.endedAt) - Date.parse(a.window.endedAt));
   if (rows.length === 0) return null;
-  const expiredTotal = sumCosts(rows.flatMap(({ window }) => window.expiredValue));
+  const expiredTotal = sumCosts(rows.flatMap(({ window }) => window.expiredValue ?? []));
+  const costed = rows.every(({ window }) => window.expiredValue !== null)
+    ? "all rows"
+    : "the rows with a known cost";
   return (
     <Section
       title="How each window ended"
       note={
         expiredTotal.length > 0
-          ? `${moneyList(expiredTotal)} of plan cost expired unused across all rows, counted once on the longest active window`
+          ? `${moneyList(expiredTotal)} of plan cost expired unused across ${costed}, counted once on the longest active window`
           : "quota left when each window closed"
       }
     >
@@ -649,8 +656,14 @@ const WindowLedger = ({
           },
           {
             header: "API value",
-            value: ({ window }) => (window.requests === 0 ? null : window.costUsd),
-            format: usd,
+            numeric: true,
+            sortBy: ({ window }) => (window.requests === 0 ? null : window.costUsd),
+            render: ({ window }) =>
+              window.costUsd === null
+                ? "Unknown"
+                : window.requests === 0
+                  ? ""
+                  : usd(window.costUsd),
             secondary: true,
           },
           {
@@ -664,7 +677,7 @@ const WindowLedger = ({
             numeric: true,
             secondary: true,
             render: ({ window }) =>
-              window.expiredValue.length > 0 ? moneyList(window.expiredValue) : "",
+              window.expiredValue === null ? "Unknown" : moneyList(window.expiredValue),
           },
           {
             header: "Ended",
