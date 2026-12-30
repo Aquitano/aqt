@@ -403,6 +403,47 @@ test("a long listing attachment is named in the transcript without its body, and
   ]);
 });
 
+test("a prompt typed while Claude works is the user's, and one from another agent is not", () => {
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "" } };
+  const queued = (prompt: Schema.Json, kind?: string, commandMode = "prompt") => ({
+    type: "attachment",
+    attachment: {
+      type: "queued_command",
+      commandMode,
+      prompt,
+      ...(kind === undefined ? {} : { origin: { kind } }),
+    },
+  });
+  const rows = jsonlRows(
+    streamId,
+    [
+      { type: "user", message: { content: "Fix the lamp" } },
+      queued("Check the fuse too"),
+      queued([{ type: "text", text: "Like this" }, image], "human"),
+      queued("The review is done", "peer"),
+      queued("A task ended", undefined, "task-notification"),
+    ]
+      .map((record, index) =>
+        JSON.stringify({
+          uuid: `00000000-0000-4000-8000-0000000000b${index}`,
+          sessionId: session,
+          timestamp: "2026-09-21T12:00:01.000Z",
+          ...record,
+        }),
+      )
+      .join("\n"),
+  );
+  expect(
+    claudeNormalizer.normalize(session, rows)?.messages.map(({ role, text }) => [role, text]),
+  ).toEqual([
+    ["user", "Fix the lamp"],
+    ["user", "Check the fuse too"],
+    ["user", "Like this"],
+    ["system", ""],
+    ["system", ""],
+  ]);
+});
+
 test("Claude state follows explicit overrides even when they name the default directory", () => {
   expect(claudeStateFiles(host({}))).toEqual(["/home/dev/.claude.json"]);
   expect(claudeStateFiles(host({ CLAUDE_CONFIG_DIR: "~/.claude" }))).toEqual([
