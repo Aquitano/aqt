@@ -14,6 +14,7 @@ import {
   type NormalizedMessage,
   type NormalizedRequest,
   type Normalizer,
+  type RequestSpeed,
   type Role,
   type SourceRecordRow,
   type StreamId,
@@ -190,6 +191,19 @@ const toolNameOf = (payload: Schema.JsonObject): string => {
   return namespace !== undefined && namespace.startsWith("mcp__") ? `${namespace}__${name}` : name;
 };
 
+const tierSpeeds: ReadonlyMap<string, RequestSpeed> = new Map([
+  ["default", "standard"],
+  ["priority", "fast"],
+  ["fast", "fast"],
+  ["ultrafast", "ultrafast"],
+]);
+
+// Codex omits service_tier when it requested none, which is served as standard.
+const speedOfTier = (tier: Schema.Json | undefined): RequestSpeed =>
+  tier === undefined || tier === null
+    ? "standard"
+    : (tierSpeeds.get(stringOf(tier) ?? "") ?? "unknown");
+
 const usageFields = [
   "input_tokens",
   "cached_input_tokens",
@@ -286,6 +300,7 @@ const normalize = (
 
   let turnModel: string | undefined;
   let settingsModel: string | undefined;
+  let speed: RequestSpeed | undefined;
   let lastAssistantKey: string | undefined;
   let previousInfo: string | undefined;
   let previousTotals: Schema.JsonObject | undefined;
@@ -324,6 +339,7 @@ const normalize = (
         requestedAt,
         usage,
         usageBasis,
+        speed,
         sourceRecordKey: recordKey,
       }),
     );
@@ -503,8 +519,10 @@ const normalize = (
         const kind = stringOf(envelope.payload["type"]);
         if (kind === "thread_settings_applied") {
           const settings = envelope.payload["thread_settings"];
-          settingsModel =
-            (isObject(settings) ? stringOf(settings["model"]) : undefined) ?? settingsModel;
+          if (isObject(settings)) {
+            settingsModel = stringOf(settings["model"]) ?? settingsModel;
+            speed = speedOfTier(settings["service_tier"]);
+          }
         } else if (kind === "item_completed") {
           handleCommandEnd(envelope.payload);
         } else if (kind === "token_count") {

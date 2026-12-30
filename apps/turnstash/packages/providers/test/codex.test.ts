@@ -188,6 +188,10 @@ const ended = (exitCode: number, startedAt: number) =>
 const printed = "Script completed\nWall time 0.4 seconds\nOutput:\nno exit code here";
 const statuses = (...records: ReadonlyArray<RolloutRecord>) =>
   rolloutOf(...records).toolExecutions.map((tool) => tool.status);
+const settings = (thread_settings: Schema.JsonObject) =>
+  ["event_msg", { type: "thread_settings_applied", thread_settings }] as const;
+const usageRecord = (response_id: string) =>
+  ["token_usage_record", { response_id, usage: { input_tokens: 100, output_tokens: 10 } }] as const;
 
 test("a call failed when the header Codex writes names a nonzero exit code, whatever the program printed", () => {
   const outputs: ReadonlyArray<readonly [string, Schema.Json, "ok" | "error"]> = [
@@ -270,6 +274,30 @@ test("a script failed when a command it alone can have started exited nonzero", 
       returned(printed, "call_2"),
     ),
   ).toEqual(["ok", "ok"]);
+});
+
+test("requests carry the speed of the service tier in force, and a tier without a known speed stays visible", () => {
+  const conversation = rolloutOf(
+    usageRecord("before"),
+    settings({ model: "gpt-6-astra", service_tier: "priority" }),
+    usageRecord("priority"),
+    settings({ model: "gpt-6-astra", service_tier: "ultrafast" }),
+    usageRecord("ultrafast"),
+    settings({ model: "gpt-6-astra", service_tier: "default" }),
+    usageRecord("default"),
+    settings({ model: "gpt-6-astra", service_tier: "flex" }),
+    usageRecord("flex"),
+    settings({ model: "gpt-6-astra" }),
+    usageRecord("omitted"),
+  );
+  expect(conversation.requests.map(({ requestKey, speed }) => [requestKey, speed])).toEqual([
+    ["before", undefined],
+    ["priority", "fast"],
+    ["ultrafast", "ultrafast"],
+    ["default", "standard"],
+    ["flex", "unknown"],
+    ["omitted", "standard"],
+  ]);
 });
 
 test("a token_usage_record is the request and the token_count that follows it is ignored", async () => {
