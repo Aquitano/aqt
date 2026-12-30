@@ -2,7 +2,7 @@
 -- The condition is the one in src/searched-output.ts.
 DROP INDEX tool_executions_bm25;--> statement-breakpoint
 CREATE INDEX tool_executions_bm25 ON tool_executions USING bm25 (id, (output::pdb.source_code)) WHERE status = 'error' OR (output ~* '(error|exception|fatal|failed|panic)(\]| [a-z]+\d+|\[\w+\])?: |traceback|no such file|command not found|permission denied|connection refused' AND output !~ '(^|\n)(1\. )?session [0-9a-f]{8}-');--> statement-breakpoint
--- Only Codex sessions hold enough system prompts and approval reviews to rebuild their search text for.
+-- Rebuild every session's search text, which now leaves out system prompts, approval reviews and earlier lookups.
 INSERT INTO dirty_conversations (provider, conversation_key)
-SELECT provider, conversation_key FROM conversations WHERE provider = 'codex'
+SELECT provider, conversation_key FROM conversations
 ON CONFLICT DO NOTHING;
