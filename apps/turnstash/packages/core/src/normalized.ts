@@ -77,7 +77,8 @@ export const addUsage = (a: Usage, b: Usage): Usage => ({
 export const UsageBasis = Schema.Literals(["reported", "cumulative_delta", "estimated"]);
 export type UsageBasis = typeof UsageBasis.Type;
 
-export const RequestSpeed = Schema.Literals(["standard", "fast"]);
+// "unknown" is a speed the provider named and no catalog prices, so its requests stay unpriced.
+export const RequestSpeed = Schema.Literals(["standard", "fast", "ultrafast", "unknown"]);
 export type RequestSpeed = typeof RequestSpeed.Type;
 
 export const ToolStatus = Schema.Literals(["ok", "error", "unknown"]);

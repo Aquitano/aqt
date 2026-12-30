@@ -198,7 +198,9 @@ const appendTool = (
   const time = objectAt(state, "time") ?? objectAt(item, "time");
   const input = state["input"] ?? null;
   const output = toolOutputOf(state);
-  const status = toolStatusOf(state["status"]) ?? "unknown";
+  // OpenCode calls a shell command that exits nonzero completed.
+  const exitCode = numberAt(objectAt(state, "metadata") ?? {}, "exit") ?? 0;
+  const status = exitCode === 0 ? (toolStatusOf(state["status"]) ?? "unknown") : "error";
   const isError = status === "error" ? true : undefined;
   built.parts.push({ type: "tool_call", toolKey, name, input });
   if (output !== null || isError)
@@ -599,7 +601,7 @@ const trim = (streamId: StreamId, payload: string): string => {
 
 export const opencodeNormalizer: Normalizer = {
   id: "opencode",
-  parserVersion: 4,
+  parserVersion: 5,
   conversationKeyOf,
   normalize,
   trim,
