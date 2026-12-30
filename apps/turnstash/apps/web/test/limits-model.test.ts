@@ -144,6 +144,26 @@ test("a closed window jumps back to full where it ended", () => {
   expect(rows.at(-1)?.recorded).toBe(100);
 });
 
+test("a window that reset after its last reading leaves the present unknown", () => {
+  const reset: LimitWindow = {
+    ...windowOf([[0, 70]]),
+    outcome: "reset",
+    endedAt: iso(start + 3 * hourMs),
+  };
+  const nowMs = start + 5 * hourMs;
+  const span = { fromMs: start, toMs: start + 8 * hourMs };
+  const projection = projectLimit({
+    open: null,
+    windowMinutes: 10_080,
+    nowMs,
+    burn: 0,
+    untilMs: span.toMs,
+  });
+  const { rows } = chartRowsOf({ windows: [reset], projection, span, nowMs, stepMs: hourMs });
+  const known = rows.filter((row) => row.recorded !== null || row.projected !== null);
+  expect(known.at(-1)).toEqual({ t: start + 3 * hourMs, recorded: 100, projected: null });
+});
+
 test("readings close together form one burst, and sparse gaps keep their full attribution interval", () => {
   const bursts = drainBurstsOf([
     windowOf([
@@ -173,6 +193,7 @@ test("use first names the limit that resets first, unless it is nearly gone", ()
     provider: "codex",
     remaining: 32,
     resetsAtMs: start + dayMs,
+    lastObservedAt: iso(start),
     thenProvider: "claude",
     thenResetsAtMs: start + 4 * dayMs,
   });

@@ -1,9 +1,12 @@
+import { quotaObservationMaxAgeMs } from "@aqt/turnstash-analysis";
 import type {
   LimitSeries,
   LimitWindow,
   ProviderId,
   ProviderLimitsSummary,
 } from "@aqt/turnstash-api";
+
+import { hoursSince, relativeTime } from "./format";
 
 export const hourMs = 3_600_000;
 export const dayMs = 24 * hourMs;
@@ -62,6 +65,12 @@ export const primarySeriesOf = <
 >(
   series: ReadonlyArray<Series>,
 ): Series | undefined => series.find((candidate) => openWindowOf(candidate) !== null) ?? series[0];
+
+/** When an open window was read, once the reading is too old to pass for live. */
+export const staleReading = (lastObservedAt: string): string | null =>
+  hoursSince(lastObservedAt) * hourMs > quotaObservationMaxAgeMs
+    ? `read ${relativeTime(lastObservedAt)}`
+    : null;
 
 const usedAt = (window: LimitWindow, ms: number): number => {
   let used = window.firstUsedPercent;
@@ -129,19 +138,7 @@ export const projectLimit = ({
   readonly burn: number;
   readonly untilMs: number;
 }): Projection => {
-  if (open === null)
-    return {
-      points:
-        nowMs >= untilMs
-          ? []
-          : [
-              { tMs: nowMs, remaining: 100 },
-              { tMs: untilMs, remaining: 100 },
-            ],
-      jumps: [],
-      emptyAtMs: null,
-      remainingAtReset: null,
-    };
+  if (open === null) return { points: [], jumps: [], emptyAtMs: null, remainingAtReset: null };
   const windowMs = windowMinutes * 60_000;
   const left = 100 - open.usedPercent;
   const firstResetMs = atMs(open.resetsAt);
@@ -230,8 +227,11 @@ export const chartRowsOf = ({
   const rows: Array<ChartRow> = [];
   const grid: Array<number> = [];
   for (let tMs = span.fromMs; tMs <= span.toMs; tMs += stepMs) grid.push(tMs);
+  // Nothing is known after a reset until the next reading.
+  const latest = windows.at(-1);
+  const lastRecorded = latest?.outcome === "reset" ? atMs(latest.endedAt) : nowMs;
   const recordedTimes = [...grid, ...marks.map((mark) => mark.tMs), nowMs].filter(
-    (tMs) => inSpan(tMs) && tMs <= nowMs && tMs >= firstRecorded,
+    (tMs) => inSpan(tMs) && tMs <= lastRecorded && tMs >= firstRecorded,
   );
   let markIndex = 0;
   let remaining: number | null = null;
@@ -353,6 +353,7 @@ export interface UseFirst {
   readonly provider: ProviderId;
   readonly remaining: number;
   readonly resetsAtMs: number;
+  readonly lastObservedAt: string;
   readonly thenProvider: ProviderId;
   readonly thenResetsAtMs: number;
 }
@@ -381,6 +382,7 @@ export const useFirstOf = (
               provider: limits.provider,
               remaining: 100 - window.usedPercent,
               resetsAtMs: atMs(window.resetsAt),
+              lastObservedAt: window.lastObservedAt,
             },
           ];
     })

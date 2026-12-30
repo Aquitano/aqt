@@ -328,7 +328,12 @@ dbTest(
             windowMinutes,
             windows: windows
               .slice(-1)
-              .map(({ outcome, usedPercent, resetsAt }) => ({ outcome, usedPercent, resetsAt })),
+              .map(({ outcome, usedPercent, resetsAt, lastObservedAt }) => ({
+                outcome,
+                usedPercent,
+                resetsAt,
+                lastObservedAt,
+              })),
           })),
         );
       }

@@ -223,7 +223,14 @@ test.each([false, true])(
           series: [
             {
               windowMinutes: 300,
-              windows: [{ outcome: "open", usedPercent: 30, resetsAt: "2026-11-06T00:00:00.000Z" }],
+              windows: [
+                {
+                  outcome: "open",
+                  usedPercent: 30,
+                  resetsAt: "2026-11-06T00:00:00.000Z",
+                  lastObservedAt: "2026-11-05T00:00:00.000Z",
+                },
+              ],
             },
           ],
           expiredValue: [],

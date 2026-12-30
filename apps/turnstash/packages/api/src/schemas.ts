@@ -669,7 +669,8 @@ const LimitPoint = Schema.Struct({ at: Iso, usedPercent: Percent });
 export const LimitOutcome = Schema.Literals(["open", "reset", "replaced"]);
 export type LimitOutcome = typeof LimitOutcome.Type;
 
-// Current quota reads omit costs and history. Points retain at least the last hour and its preceding anchor.
+// Current quota reads hold open windows only, so a missing window is unknown rather than unused. They omit
+// costs and history. Points retain at least the last hour and its preceding anchor.
 const CurrentLimitWindow = Schema.Struct({
   windowMinutes: Schema.Natural,
   startsAt: Iso,
@@ -723,9 +724,11 @@ export const LimitsReport = Schema.Struct({
 export type LimitsReport = typeof LimitsReport.Type;
 
 const LimitSummaryWindow = Schema.Struct(
-  Struct.pick(CurrentLimitWindow.fields, ["outcome", "usedPercent", "resetsAt"]),
+  Struct.pick(CurrentLimitWindow.fields, ["outcome", "usedPercent", "resetsAt", "lastObservedAt"]),
 );
 
+// The latest window of each length. Only an "open" one says what is left now: after a "reset", nothing has been
+// read since resetsAt, so the current usage is unknown.
 export const ProviderLimitsSummary = Schema.Struct({
   provider: ProviderId,
   series: Schema.Array(

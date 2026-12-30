@@ -331,6 +331,7 @@ export const limitsOverview = Effect.fn("Limits.overview")(function* (query: Lim
                 outcome: window.outcome,
                 usedPercent: window.usedPercent,
                 resetsAt: iso(window.resetsAtMs),
+                lastObservedAt: iso(window.lastObservedAtMs),
               },
             ],
           })),

@@ -248,7 +248,8 @@ const LimitCard = ({
   const color = providerColor(limits.provider);
   const name = providerLabels[limits.provider];
 
-  if (series === undefined)
+  const latest = series?.windows.at(-1);
+  if (series === undefined || latest === undefined)
     return (
       <Section
         title={
@@ -267,7 +268,7 @@ const LimitCard = ({
     );
 
   const open = openWindowOf(series);
-  const remaining = open === null ? 100 : 100 - open.usedPercent;
+  const remaining = open === null ? null : 100 - open.usedPercent;
   const span = spanFor(series.windowMinutes, weekOffset, anchorMs);
   const selection = drainSelectionOf(
     state.selectionProvider === limits.provider &&
@@ -322,7 +323,7 @@ const LimitCard = ({
       Date.parse(hit.at) < span.toMs,
   );
   const atReset = projection.remainingAtReset;
-  const label = `${name} ${windowLabel(series.windowMinutes).toLowerCase()} limit, ${percent(remaining)} left`;
+  const label = `${name} ${windowLabel(series.windowMinutes).toLowerCase()} limit, ${remaining === null ? "current usage unknown" : `${percent(remaining)} left`}`;
 
   return (
     <section className={cn(surface, "p-4 sm:p-6")}>
@@ -353,75 +354,77 @@ const LimitCard = ({
         <div className="flex min-w-0 flex-col gap-2.5">
           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="text-[44px] leading-none font-semibold tracking-tight">
-              {percent(remaining)}
+              {remaining === null ? "Unknown" : percent(remaining)}
             </span>
             <span className="text-muted-foreground">
               left of the {windowLabel(series.windowMinutes).toLowerCase()} window
             </span>
           </p>
-          <span
-            className="block h-1.5 overflow-hidden rounded-full bg-muted"
-            role="meter"
-            aria-label={`${name} quota left`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(remaining)}
-          >
+          {remaining !== null && (
             <span
-              className="block h-full rounded-full"
-              style={{ width: `${Math.max(0, remaining)}%`, background: color }}
-            />
-          </span>
+              className="block h-1.5 overflow-hidden rounded-full bg-muted"
+              role="meter"
+              aria-label={`${name} quota left`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(remaining)}
+            >
+              <span
+                className="block h-full rounded-full"
+                style={{ width: `${Math.max(0, remaining)}%`, background: color }}
+              />
+            </span>
+          )}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {pace !== null && (
               <Badge variant={paceBadge[pace.pace].variant}>{paceBadge[pace.pace].label}</Badge>
             )}
             <span>
               {open === null
-                ? "The next window starts with your next request"
+                ? `It reset ${relativeTime(latest.resetsAt)}, and nothing has been read since. Latest reading ${relativeTime(latest.lastObservedAt)}, at ${percent(latest.usedPercent)} used.`
                 : `${percent(open.usedPercent)} used with ${percent((pace?.elapsedShare ?? 0) * 100)} of the window gone. Latest reading ${relativeTime(open.lastObservedAt)}.`}
             </span>
           </div>
         </div>
         <dl className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
-          <Kpi
-            label="Runs out"
-            sub={
-              projection.emptyAtMs === null || remaining <= 0
-                ? undefined
-                : "at the chosen burn rate"
-            }
-          >
-            {remaining <= 0
-              ? "Out now"
-              : projection.emptyAtMs === null
-                ? open === null
-                  ? "No window open"
-                  : "Not before reset"
-                : weekdayTime(projection.emptyAtMs)}
-          </Kpi>
-          <Kpi
-            label="Next reset"
-            sub={
-              open === null ? undefined : `gives back +${Math.round(100 - (atReset ?? remaining))}%`
-            }
-          >
-            {open === null ? "On first use" : weekdayTime(Date.parse(open.resetsAt))}
-          </Kpi>
-          <Kpi
-            label="Projected unused"
-            sub={
-              atReset !== null && atReset > 0 && costPerPercent !== null
-                ? `${usd(atReset * costPerPercent)} at API rates`
-                : "left when the window resets"
-            }
-          >
-            {atReset === null ? "Nothing" : percent(atReset)}
-          </Kpi>
-          <Kpi
-            label="Burn rate"
-            sub={burnMode === "window" ? "average this window" : `last ${burnMode}`}
-          >{`${baseBurn.toFixed(1)}%/h`}</Kpi>
+          {open !== null && remaining !== null && (
+            <>
+              <Kpi
+                label="Runs out"
+                sub={
+                  projection.emptyAtMs === null || remaining <= 0
+                    ? undefined
+                    : "at the chosen burn rate"
+                }
+              >
+                {remaining <= 0
+                  ? "Out now"
+                  : projection.emptyAtMs === null
+                    ? "Not before reset"
+                    : weekdayTime(projection.emptyAtMs)}
+              </Kpi>
+              <Kpi
+                label="Next reset"
+                sub={`gives back +${Math.round(100 - (atReset ?? remaining))}%`}
+              >
+                {weekdayTime(Date.parse(open.resetsAt))}
+              </Kpi>
+              <Kpi
+                label="Projected unused"
+                sub={
+                  atReset !== null && atReset > 0 && costPerPercent !== null
+                    ? `${usd(atReset * costPerPercent)} at API rates`
+                    : "left when the window resets"
+                }
+              >
+                {atReset === null ? "Nothing" : percent(atReset)}
+              </Kpi>
+              <Kpi
+                label="Burn rate"
+                sub={burnMode === "window" ? "average this window" : `last ${burnMode}`}
+              >{`${baseBurn.toFixed(1)}%/h`}</Kpi>
+            </>
+          )}
           {costPerPercent !== null && (
             <Kpi label="API cost per 1%" sub="latest window with usage">
               {usd(costPerPercent)}

@@ -2,16 +2,19 @@ import { providerLabels, type ProviderLimitsSummary } from "@aqt/turnstash-api";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { weekdayTime } from "../format";
-import { openWindowOf, primarySeriesOf, windowLabel } from "../limits-model";
+import { relativeTime, weekdayTime } from "../format";
+import { openWindowOf, primarySeriesOf, staleReading, windowLabel } from "../limits-model";
 import { ProviderIcon } from "./ProviderIcon";
 import { surface } from "./Section";
 import { UseFirstLine } from "./UseFirstLine";
 
 const Meter = ({ limits }: { readonly limits: ProviderLimitsSummary }) => {
   const series = primarySeriesOf(limits.series);
-  const open = series === undefined ? null : openWindowOf(series);
-  const left = open === null ? 100 : 100 - open.usedPercent;
+  const latest = series?.windows.at(-1);
+  if (series === undefined || latest === undefined) return null;
+  const open = openWindowOf(series);
+  const left = open === null ? null : 100 - open.usedPercent;
+  const stale = open === null ? null : staleReading(open.lastObservedAt);
   return (
     <Link
       to="/limits"
@@ -22,19 +25,23 @@ const Meter = ({ limits }: { readonly limits: ProviderLimitsSummary }) => {
           <ProviderIcon provider={limits.provider} className="size-3.5" />
           {providerLabels[limits.provider]}
         </span>
-        <span className="font-medium">{Math.round(left)}% left</span>
+        {left === null ? (
+          <span className="text-muted-foreground">Unknown</span>
+        ) : (
+          <span className="font-medium">{Math.round(left)}% left</span>
+        )}
       </span>
       <span className="block h-1 overflow-hidden rounded-full bg-muted">
         <span
           className="block h-full rounded-full"
-          style={{ width: `${left}%`, background: `var(--provider-${limits.provider})` }}
+          style={{ width: `${left ?? 0}%`, background: `var(--provider-${limits.provider})` }}
         />
       </span>
       <span className="text-xs text-muted-foreground">
-        {series !== undefined && `${windowLabel(series.windowMinutes)}, `}
+        {windowLabel(series.windowMinutes)},{" "}
         {open === null
-          ? "next window starts on first use"
-          : `resets ${weekdayTime(Date.parse(open.resetsAt))}`}
+          ? `reset ${relativeTime(latest.resetsAt)}, last read ${relativeTime(latest.lastObservedAt)}`
+          : `resets ${weekdayTime(Date.parse(open.resetsAt))}${stale === null ? "" : `, ${stale}`}`}
       </span>
     </Link>
   );
