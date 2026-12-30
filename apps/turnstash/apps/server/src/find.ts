@@ -28,9 +28,6 @@ import {
 const defaultSessions = 5;
 const staleAfterMs = 3 * 86_400_000;
 const maxWords = 24;
-const weighedMessages = 500;
-// One long session would otherwise fill all of them, and the largest answer needs this many families.
-const weighedPerFamily = weighedMessages / findLimits.sessions;
 // Commands repeat paths and file names, and BM25 favours them for being short. An error in successful output is
 // often only quoted in code or a log. Prose and failures say what happened.
 const faintWeight = 0.7;
@@ -146,18 +143,17 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       where ${isSearchedOutput(sql`t`)} and t.id @@@ ${matching("output")}
     ), matched as (
       select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.failed, hits.score,
-        row_number() over (partition by f.family order by hits.score desc, f.message_count desc, hits.tool, hits.message_id) as place
+        max(hits.score) over (partition by f.family) as best
       from hits join families f on f.id = hits.conversation_id
       where ${wanted}
-    ), nearest as (
-      select * from matched where place <= ${weighedPerFamily}
-      order by score desc limit ${weighedMessages}
     ), weighed as (
-      select nearest.*, case
+      select matched.*, case
         when failed or not tool and jsonb_path_exists(m.parts, '$[*] ? (@.type == "text")') then score
         else score * ${faintWeight}::float8
       end as weight
-      from nearest join messages m on m.id = nearest.message_id
+      from matched join messages m on m.id = matched.message_id
+      -- A lower score loses to the family's best one at any weight.
+      where score >= best * ${faintWeight}::float8
     ), sessions as (
       select distinct on (family) id, message_id, weight
       from weighed order by family, weight desc, message_count desc, tool, message_id

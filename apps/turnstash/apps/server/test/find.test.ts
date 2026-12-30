@@ -199,7 +199,7 @@ dbTest("a hit carries what an agent needs to judge it, within the size limit", f
   expect((yield* find({ query: "\" ? ' \\ (" })).hits).toEqual([]);
 });
 
-dbTest("one long session does not hide the others", function* () {
+dbTest("many matching commands hide neither the other sessions nor the reply", function* () {
   const [long = "", short = ""] = yield* insertConversations(
     {},
     { startedAt: new Date("2026-09-20T10:00:00Z") },
@@ -207,14 +207,19 @@ dbTest("one long session does not hide the others", function* () {
   const asked = { role: "user" as const, text: "Look at the harbour", parts: whole };
   yield* insertMessages(long, [
     asked,
-    ...Array.from({ length: 600 }, () => ({ text: "anchor chain", parts: whole })),
+    // Shorter than the reply, so each of them has the higher score before commands are weighed down.
+    ...Array.from({ length: 600 }, () => ({ text: "anchor chain", parts: [callPart(0)] })),
+    { text: "anchor chain secured", parts: whole },
   ]);
   yield* insertMessages(short, [
     asked,
     { text: "After the storm the anchor was moved to the other pier", parts: whole },
   ]);
   const { hits } = yield* find({ query: "anchor chain" });
-  expect(hits.map((hit) => hit.session)).toEqual([long, short]);
+  expect(hits.map((hit) => [hit.session, hit.excerpt])).toEqual([
+    [long, "anchor chain secured"],
+    [short, "After the storm the anchor was moved to the other pier"],
+  ]);
 });
 
 dbTest("every excerpt shows its match when ten hits share the space", function* () {
@@ -237,13 +242,18 @@ dbTest("every excerpt shows its match when ten hits share the space", function* 
 
 dbTest("read starts at how the session ended, not at its last reply", function* () {
   const id = yield* insertConversation();
-  const minute = (value: number) => new Date(Date.parse("2026-09-21T10:00:00Z") + value * 60_000);
+  const start = Date.parse("2026-09-21T10:00:00Z");
   yield* insertMessages(id, [
-    { role: "user", text: "Build the lamp", parts: whole, createdAt: minute(1) },
-    { text: "Building.", parts: whole, createdAt: minute(3) },
-    { messageKey: "build", text: "lamp build", parts: [callPart(0)], createdAt: minute(4) },
+    { role: "user", text: "Build the lamp", parts: whole, createdAt: new Date(start + 1) },
+    { text: "Building.", parts: whole, createdAt: new Date(start + 3) },
+    {
+      messageKey: "build",
+      text: "lamp build",
+      parts: [callPart(0)],
+      createdAt: new Date(start + 4),
+    },
     // A Claude Code subagent's message follows the main thread's and was written earlier.
-    { text: "Subagent report.", parts: whole, createdAt: minute(2) },
+    { text: "Subagent report.", parts: whole, createdAt: new Date(start + 2) },
   ]);
   yield* insertTools(id, [
     { messageKey: "build", name: "Bash", output: "EBULB: no glass", status: "error" },
