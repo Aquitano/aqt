@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 export const run = <A, E>(effect: Effect.Effect<A, E, BunServices.BunServices>) =>
   Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
@@ -17,21 +17,86 @@ export const withDirectory = async (body: (path: string) => Promise<void>) => {
   }
 };
 
+export const withServer = async (
+  respond: (url: URL, request: Request) => Response,
+  body: (server: string) => Promise<void>,
+) => {
+  const server = Bun.serve({ port: 0, fetch: (request) => respond(new URL(request.url), request) });
+  try {
+    await body(server.url.origin);
+  } finally {
+    await server.stop(true);
+  }
+};
+
+const cliEnv = (directory: string, env: Readonly<Record<string, string>>) => ({
+  HOME: directory,
+  USERPROFILE: directory,
+  APPDATA: directory,
+  LOCALAPPDATA: directory,
+  TURNSTASH_CONFIG_DIR: join(directory, "config"),
+  TURNSTASH_STATE_DIR: join(directory, "state"),
+  ...env,
+});
+const cliPath = join(import.meta.dir, "../src/main.ts");
+
+const decodeAnswer = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+
+/** Runs `turnstash mcp` and answers with the server's reply to each request, as an MCP client gets it. */
+export const withMcp = async (
+  directory: string,
+  env: Readonly<Record<string, string>>,
+  body: (
+    request: (method: string, params: Schema.JsonObject) => Promise<Schema.Json>,
+  ) => Promise<void>,
+) => {
+  const child = Bun.spawn([process.execPath, cliPath, "mcp"], {
+    env: cliEnv(directory, env),
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const lines = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  const send = async (message: Schema.JsonObject) => {
+    await child.stdin.write(`${JSON.stringify(message)}\n`);
+    await child.stdin.flush();
+  };
+  let buffered = "";
+  let id = 0;
+  const request = async (method: string, params: Schema.JsonObject) => {
+    await send({ jsonrpc: "2.0", id: ++id, method, params });
+    while (!buffered.includes("\n")) {
+      const { done, value } = await lines.read();
+      if (done) throw new Error("the MCP server closed its output");
+      buffered += value;
+    }
+    const end = buffered.indexOf("\n");
+    const answer = decodeAnswer(buffered.slice(0, end));
+    buffered = buffered.slice(end + 1);
+    return answer;
+  };
+  try {
+    await request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    });
+    await send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    await body(request);
+    await child.stdin.end();
+    await child.exited;
+  } finally {
+    child.kill();
+  }
+};
+
 export const runCli = async (
   directory: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>> = {},
 ) => {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args], {
-    env: {
-      HOME: directory,
-      USERPROFILE: directory,
-      APPDATA: directory,
-      LOCALAPPDATA: directory,
-      TURNSTASH_CONFIG_DIR: join(directory, "config"),
-      TURNSTASH_STATE_DIR: join(directory, "state"),
-      ...env,
-    },
+  const child = Bun.spawn([process.execPath, cliPath, ...args], {
+    env: cliEnv(directory, env),
     stdout: "pipe",
     stderr: "pipe",
   });

@@ -37,8 +37,10 @@ import {
   readConfig,
   writeConfig,
 } from "./config.ts";
+import { findCommands } from "./find.ts";
 import { type CommitSyncSummary, syncCommits } from "./git.ts";
 import { type LimitSyncSummary, syncLimits } from "./limits.ts";
+import { mcp } from "./mcp.ts";
 import { Providers, providersLayer } from "./providers.ts";
 import { apiClientFor, beginPush, type PushProgress, type PushSummary } from "./push.ts";
 import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
@@ -486,7 +488,17 @@ const cli = Command.make("turnstash").pipe(
   Command.withDescription(
     "Collects AI coding-agent transcripts and usage on this machine, syncs them to your aqt-turnstash server and reads the archive back",
   ),
-  Command.withSubcommands([enroll, connect, sync, status, doctor, schedule, ...archiveCommands]),
+  Command.withSubcommands([
+    enroll,
+    connect,
+    sync,
+    status,
+    doctor,
+    schedule,
+    ...findCommands,
+    mcp,
+    ...archiveCommands,
+  ]),
 );
 
 // Failures are printed as one line below; this fails the process without the runtime printing
