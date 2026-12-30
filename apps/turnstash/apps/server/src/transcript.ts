@@ -99,7 +99,7 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
 });
 
 /** An offset that does not split a surrogate pair. */
-const boundary = (text: string, at: number) =>
+export const boundary = (text: string, at: number) =>
   /^[\uDC00-\uDFFF]/.test(text.slice(at, at + 1)) ? at - 1 : at;
 
 export const cut = (text: string, chars: number) =>

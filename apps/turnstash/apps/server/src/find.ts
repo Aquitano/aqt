@@ -20,7 +20,15 @@ import {
   t3Threads,
 } from "./db/schema.ts";
 import { dateWindow } from "./filters.ts";
-import { cut, fitted, lastReply, messageRows, type Passage, passagesOf } from "./transcript.ts";
+import {
+  boundary,
+  cut,
+  fitted,
+  lastReply,
+  messageRows,
+  type Passage,
+  passagesOf,
+} from "./transcript.ts";
 
 const defaultSessions = 5;
 const staleAfterMs = 3 * 86_400_000;
@@ -53,10 +61,11 @@ const fillers = new Set(
 export const wordsOf = (query: string): ReadonlyArray<string> => {
   const byKey = new Map(
     query
-      .split(/\s+/)
+      // A backslash separates the folders of a Windows path.
+      .split(/[\s\\]+/)
       .map((word) =>
         word
-          .replace(/["\\]/g, "")
+          .replace(/"/g, "")
           .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
           .replace(/(?:n['’]t|['’](?:s|re|ve|ll|d|m))$/iu, ""),
       )
@@ -186,7 +195,7 @@ export const excerptOf = (
     }
   }
   if (best.count === 0) best = { ...best, text: passages[0]?.text ?? "" };
-  const start = Math.max(0, best.start - 120);
+  const start = boundary(best.text, Math.max(0, best.start - 120));
   return {
     source: best.source,
     text: `${start === 0 ? "" : "…"}${cut(best.text.slice(start), excerptChars)}`,
@@ -258,10 +267,7 @@ const describe = Effect.fn("Find.describe")(function* (match: Match, words: Read
       excerpt: text,
       outcome: outcome.length === 0 ? null : flat(outcome.join("\n")),
       commits: linked.map(({ sha, subject }) => `${sha.slice(0, 8)} ${cut(subject, 80)}`),
-      pullRequests: [...new Set(threads.flatMap((thread) => thread.pullRequests))].slice(
-        0,
-        shownLinks,
-      ),
+      pullRequests: [...new Set(threads.flatMap((thread) => thread.pullRequests))],
     },
   ] satisfies ReadonlyArray<FindHit>;
 });
@@ -272,13 +278,15 @@ export const find = Effect.fn("Find.run")(function* (query: FindQuery) {
   const words = wordsOf(query.query);
   const limit = Math.min(query.limit ?? defaultSessions, findLimits.sessions);
   const matches = words.length === 0 ? [] : yield* bestMatches(words, query, machineId, limit);
-  const hits = yield* Effect.forEach(matches, (match) => describe(match, words));
+  const hits = (yield* Effect.forEach(matches, (match) => describe(match, words))).flat();
+  // More hits need the room for what they say.
+  const links = hits.length > defaultSessions ? 1 : shownLinks;
   const staleMachines = yield* db
     .select({ name: machines.name, lastSeenAt: machines.lastSeenAt })
     .from(machines)
     .where(lt(machines.lastSeenAt, sql`now() - make_interval(secs => ${staleAfterMs / 1000})`));
   return fitted(excerptChars, findLimits.bytes, (chars): FindResult => ({
-    hits: hits.flat().map((hit) => ({
+    hits: hits.map((hit) => ({
       ...hit,
       project: hit.project === null ? null : cut(hit.project, 100),
       request: cut(hit.request, chars * 0.35),
@@ -288,5 +296,7 @@ export const find = Effect.fn("Find.run")(function* (query: FindQuery) {
     staleMachines: staleMachines.flatMap(({ name, lastSeenAt }) =>
       lastSeenAt === null ? [] : [{ name, lastSeenAt: lastSeenAt.toISOString() }],
     ),
+      commits: hit.commits.slice(0, links),
+      pullRequests: hit.pullRequests.slice(0, links),
   }));
 }, inReadSnapshot);
