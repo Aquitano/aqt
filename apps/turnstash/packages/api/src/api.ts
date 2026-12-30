@@ -25,6 +25,7 @@ import {
   HttpApiSecurity,
 } from "effect/http-api";
 
+import { FindQuery, FindResult, ReadQuery, ReadResult } from "./find.ts";
 import {
   Analysis,
   BookmarkInput,
@@ -249,6 +250,17 @@ const readGroup = HttpApiGroup.make("read")
       error: NotFound,
     }),
     HttpApiEndpoint.get("search", "/search", { query: SearchQuery, success: SearchResult }),
+    HttpApiEndpoint.get("find", "/find", {
+      query: FindQuery,
+      success: FindResult,
+      error: BadRequest,
+    }),
+    HttpApiEndpoint.get("readSession", "/conversations/:id/read", {
+      params: { id: Uuid },
+      query: ReadQuery,
+      success: ReadResult,
+      error: NotFound,
+    }),
     HttpApiEndpoint.post("query", "/query", {
       payload: QueryInput,
       success: QueryResult,

@@ -30,6 +30,7 @@ import {
 import { currentLimitsReport } from "./current-limits.ts";
 import { Db } from "./db/client.ts";
 import { dirtyConversations, pricingCatalogs } from "./db/schema.ts";
+import { find } from "./find.ts";
 import { applyCommitBatch, repositoryTasks } from "./git.ts";
 import { databaseFailure } from "./http-errors.ts";
 import { applyBatch, tombstonesSince } from "./ingest.ts";
@@ -48,6 +49,7 @@ import {
   projectRows,
 } from "./stats.ts";
 import { applyT3Batch } from "./t3.ts";
+import { readSession } from "./transcript.ts";
 import {
   activateCatalog,
   deleteRule,
@@ -155,6 +157,10 @@ const ReadLive = HttpApiBuilder.group(Api, "read", (handlers) =>
     .handle("getBlob", ({ params }) => getBlob(params.sha256).pipe(databaseFailure))
     .handle("getRequest", ({ params }) => getRequest(params.id).pipe(databaseFailure))
     .handle("search", ({ query }) => search(query).pipe(databaseFailure))
+    .handle("find", ({ query }) => find(query).pipe(databaseFailure))
+    .handle("readSession", ({ params, query }) =>
+      readSession(params.id, query).pipe(databaseFailure),
+    )
     .handle("query", ({ payload }) => runQuery(payload).pipe(databaseFailure))
     .handle("listMachines", () => machineSummaries({}).pipe(databaseFailure))
     .handle("machineRoster", () => machineRoster().pipe(databaseFailure))
