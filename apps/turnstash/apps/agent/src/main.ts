@@ -25,7 +25,7 @@ import {
   Runtime,
   Schema,
 } from "effect";
-import { CliError, Command, Flag } from "effect/cli";
+import { Argument, CliError, Command, Flag } from "effect/cli";
 
 import pkg from "../package.json" with { type: "json" };
 import { archiveCommands } from "./archive.ts";
@@ -43,6 +43,8 @@ import { Providers, providersLayer } from "./providers.ts";
 import { apiClientFor, push, type PushSummary } from "./push.ts";
 import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
+import { findImage } from "./strip/images.ts";
+import { strip, strippable, type StripSummary } from "./strip/strip.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
 import {
   ago,
@@ -474,11 +476,120 @@ const schedule = Command.make("schedule").pipe(
   Command.withSubcommands([scheduleInstall, scheduleUninstall]),
 );
 
+const describeStrip = (summary: StripSummary, apply: boolean): Summary => {
+  const saved = summary.bytesBefore - summary.bytesAfter;
+  const images = [...summary.images.values()].reduce((total, bytes) => total + bytes, 0);
+  const stripped = summary.outcomes.get("stripped") ?? 0;
+  const tallied = Object.values(summary.tallies);
+  const rest = (raw: number, side: "before" | "after") =>
+    raw - tallied.reduce((total, tally) => total + tally[side], 0);
+  return [
+    `${apply ? "Stripped" : "Would strip"} ${count(stripped, "session file")} of ${formatNumber(summary.files)} idle: ${formatBytes(summary.bytesBefore)} to ${formatBytes(summary.bytesAfter)}, ${formatBytes(saved)} less`,
+    ...table(
+      [
+        ["Uncompressed", "Items", "Before", "After"].map((heading) => dim(heading)),
+        ...Object.entries(summary.tallies).map(([type, tally]) => [
+          type === "failed" ? "output of failed calls" : type,
+          formatNumber(tally.items),
+          formatBytes(tally.before),
+          formatBytes(tally.after),
+        ]),
+        [
+          "everything else",
+          "",
+          formatBytes(rest(summary.rawBefore, "before")),
+          formatBytes(rest(summary.rawAfter, "after")),
+        ],
+        ["all", "", formatBytes(summary.rawBefore), formatBytes(summary.rawAfter)],
+      ],
+      ["left", "right", "right", "right"],
+    ),
+    `${count(summary.images.size, "different image")} of ${formatBytes(images)}${apply ? `, kept as ${formatBytes(summary.imageBytes)} in ${home(paths.images)}` : ""}`,
+    ...[...summary.outcomes]
+      .filter(([outcome]) => outcome !== "stripped")
+      .map(([outcome, files]) => dim(`Left alone, ${outcome}: ${count(files, "file")}`)),
+    ...summary.errors.map(({ path, error }) => `${mark.warn} ${home(path)}: ${error}`),
+    apply ? null : dim("Nothing was changed. To do this, add --apply"),
+  ];
+};
+
+const stripCommand = Command.make(
+  "strip",
+  {
+    provider: Flag.Literals("provider", strippable).pipe(
+      Flag.optional,
+      Flag.withDescription("Only this provider"),
+    ),
+    days: Flag.Int("days").pipe(
+      Flag.withDefault(14),
+      Flag.withDescription("Only sessions without a change for this many days"),
+    ),
+    apply: Flag.Boolean("apply").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Rewrite the files. Without it, only show what would go"),
+    ),
+    unsynced: Flag.Boolean("unsynced").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Also strip sessions that the server does not have in full"),
+    ),
+    dropCopies: Flag.Boolean("drop-copies").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Also drop the copies of API requests that Claude keeps in a session"),
+    ),
+    realFolders: Flag.Boolean("real-folders").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Prototype: allow writes in the agents' own folders, not only in copies",
+      ),
+    ),
+  },
+  Effect.fn("cli.strip")(function* (flags) {
+    yield* withState(
+      step(
+        "Reading old sessions",
+        (report) =>
+          strip({
+            ...flags,
+            host,
+            idleDays: flags.days,
+            providers: Option.match(flags.provider, {
+              onNone: () => strippable,
+              onSome: (provider) => [provider],
+            }),
+            imagesDirectory: paths.images,
+            onProgress: (done, total) => report("Reading old sessions", { done, total }),
+          }),
+        (summary) => describeStrip(summary, flags.apply),
+      ),
+    );
+  }),
+).pipe(
+  Command.withDescription("Take images and old tool output out of sessions that nobody continues"),
+);
+
+const image = Command.make(
+  "image",
+  { key: Argument.String("key").pipe(Argument.withDescription("The key in the note")) },
+  Effect.fn("cli.image")(function* ({ key }) {
+    yield* print([yield* findImage(paths.images, key)]);
+  }),
+).pipe(Command.withDescription("Print the file of an image that turnstash strip moved out"));
+
 const cli = Command.make("turnstash").pipe(
   Command.withDescription(
     "Collects AI coding-agent transcripts and usage on this machine, syncs them to your aqt-turnstash server and reads the archive back",
   ),
-  Command.withSubcommands([enroll, connect, sync, status, doctor, schedule, ...archiveCommands]),
+  Command.withSubcommands([
+    enroll,
+    connect,
+    sync,
+    status,
+    doctor,
+    schedule,
+    stripCommand,
+    image,
+    ...archiveCommands,
+  ]),
 );
 
 // Failures are printed as one line below; this fails the process without the runtime printing

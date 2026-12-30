@@ -13,6 +13,7 @@ export type AgentConfig = typeof AgentConfig.Type;
 export interface AgentPaths {
   readonly configFile: string;
   readonly stateDb: string;
+  readonly images: string;
 }
 
 export const agentPaths = (host: HostEnv): AgentPaths => {
@@ -23,6 +24,7 @@ export const agentPaths = (host: HostEnv): AgentPaths => {
   return {
     configFile: `${configDir}${separator}config.json`,
     stateDb: `${stateDir}${separator}agent.db`,
+    images: `${stateDir}${separator}images`,
   };
 };
 
