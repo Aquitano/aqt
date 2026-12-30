@@ -167,9 +167,10 @@ const outputTextOf = (value: Schema.Json | undefined): string | null => {
   return value === undefined || value === null ? null : JSON.stringify(value);
 };
 
-// The header Codex writes above an output; the text below it comes from the program and may say anything.
-const failedHeader =
-  /^(?:Script failed\nWall time |Exit code: (?!0\n)-?\d+\nWall time: |(?:Chunk ID: .*\n)?Wall time: .*\nProcess exited with code (?!0\n)-?\d+\n)/;
+// The headers Codex writes above an output; the text below them comes from the program and may say anything.
+const failedShell = /^Exit code: (?!0\n)-?\d+\nWall time: /;
+const failedProcess = /^(?:Chunk ID: .*\n)?Wall time: .*\nProcess exited with code (?!0\n)-?\d+\n/;
+const failedScript = /^Script failed\nWall time /;
 
 // A command result a script printed whole, which starts a line of the script's output.
 const failedResult =
@@ -177,15 +178,33 @@ const failedResult =
 
 const isNonzero = (exitCode: Schema.Json | undefined): boolean => (numberOf(exitCode) ?? 0) !== 0;
 
-const outputFailed = (output: string | null): boolean => {
-  if (output === null) return false;
-  if (failedHeader.test(output)) return true;
-  if (output.startsWith("Script ")) return failedResult.test(output);
-  // Older versions wrapped the output in JSON.
+// Older versions wrapped the output in JSON.
+const wrappedFailed = (output: string): boolean => {
   const metadata = output.startsWith('{"output":')
     ? parseJsonObject(output)?.["metadata"]
     : undefined;
   return isObject(metadata) && isNonzero(metadata["exit_code"]);
+};
+
+// Other tools, such as one of an MCP server that returns a log, may start with the same text.
+const outputFailed = (tool: string | undefined, output: string | null): boolean => {
+  if (output === null) return false;
+  switch (tool) {
+    case "exec":
+    case "wait":
+      return (
+        failedScript.test(output) || (output.startsWith("Script ") && failedResult.test(output))
+      );
+    case "exec_command":
+    case "write_stdin":
+      return failedProcess.test(output);
+    case "shell":
+    case "shell_command":
+    case "apply_patch":
+      return failedShell.test(output) || wrappedFailed(output);
+    default:
+      return false;
+  }
 };
 
 const toolNameOf = (payload: Schema.JsonObject): string => {
@@ -388,7 +407,7 @@ const normalize = (
     const output = outputTextOf(envelope.payload["output"]);
     const opened = tools.get(toolKey);
     const status =
-      outputFailed(output) || opened?.status === "error"
+      outputFailed(opened?.name, output) || opened?.status === "error"
         ? "error"
         : (toolStatusOf(envelope.payload["status"]) ?? "ok");
     openScripts.delete(toolKey);

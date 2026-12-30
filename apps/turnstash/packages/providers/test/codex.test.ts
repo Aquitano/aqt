@@ -162,10 +162,10 @@ const rolloutOf = (...records: ReadonlyArray<RolloutRecord>) =>
       ),
     ),
   );
-const called = (name: string, call_id = "call_1") =>
+const called = (name: string, call_id = "call_1", namespace: string | null = null) =>
   [
     "response_item",
-    { type: "custom_tool_call", status: "completed", call_id, name, input: "" },
+    { type: "custom_tool_call", status: "completed", call_id, name, namespace, input: "" },
   ] as const;
 const returned = (output: Schema.Json, call_id = "call_1") =>
   ["response_item", { type: "custom_tool_call_output", call_id, output }] as const;
@@ -249,6 +249,23 @@ test("a call failed when the header Codex writes names a nonzero exit code, what
     expect([output, conversation.toolExecutions[0]?.status]).toEqual([output, status]);
     expect(conversation.messages[1]?.parts).toMatchObject([{ isError: status === "error" }]);
   }
+});
+
+test("an MCP tool that returns a log starting with a shell header did not fail", () => {
+  const conversation = rolloutOf(
+    ...[
+      "Exit code: 1\nWall time: 0.4 seconds\nOutput:\nbuild log",
+      "Chunk ID: ab12\nWall time: 0.4 seconds\nProcess exited with code 1\nOutput:\n",
+      `{"output":"build log","metadata":{"exit_code":1}}`,
+      script("Script failed", "build log"),
+    ].flatMap((output, index) => [
+      called("read_log", `call_${index}`, "mcp__builds"),
+      returned(output, `call_${index}`),
+    ]),
+  );
+  expect(conversation.toolExecutions.map((tool) => [tool.name, tool.status])).toEqual(
+    Array.from({ length: 4 }, () => ["mcp__builds__read_log", "ok"]),
+  );
 });
 
 test("a script failed when a command it alone can have started exited nonzero", () => {
