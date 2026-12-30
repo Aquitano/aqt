@@ -111,6 +111,10 @@ test("drain links retain the selected provider and interval and reject invalid r
   expect(
     parseLimitsSearch(decodeUrlSearch(defaultParseSearch(defaultStringifySearch(selected)))),
   ).toMatchObject(selected);
+  const account = "claude:aaaaaaaaaaaaaaaa";
+  expect(
+    parseLimitsSearch({ ...selected, windows: { [account]: 300 }, selectionProvider: account }),
+  ).toMatchObject({ windows: { [account]: 300 }, selectionProvider: account });
   expect(parseLimitsSearch({ ...selected, to: selected.from }).from).toBeUndefined();
   expect(parseLimitsSearch({ ...selected, selectionProvider: "unknown" }).from).toBeUndefined();
   expect(parseLimitsSearch({ windows: { codex: -1, claude: 300, unknown: 300 } }).windows).toEqual({

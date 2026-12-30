@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b6c0aac2-9aa8-405c-ad06-1755180169d9",
+  "prevIds": [
+    "799677cb-d2a7-4e7b-b967-2026efafd21d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "limit_samples",
+        "account"
+      ],
+      "writes": [
+        "s|col|public.limit_samples.account",
+        "n|col|public.limit_samples.account",
+        "e|col|public.limit_samples.account"
+      ],
+      "reads": [
+        "n|tbl|public.limit_samples",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "limit_samples",
+        "name": "account",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -42,7 +42,7 @@ import { type CommitSyncSummary, syncCommits } from "./git.ts";
 import { type LimitSyncSummary, syncLimits } from "./limits.ts";
 import { mcp } from "./mcp.ts";
 import { Providers, providersLayer } from "./providers.ts";
-import { apiClientFor, push, type PushSummary } from "./push.ts";
+import { apiClientFor, beginPush, type PushProgress, type PushSummary } from "./push.ts";
 import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
@@ -56,6 +56,7 @@ import {
   formatTime,
   mark,
   print,
+  type Report,
   section,
   step,
   type Summary,
@@ -232,6 +233,11 @@ const connect = Command.make(
   }),
 ).pipe(Command.withDescription("Store credentials for a machine already enrolled in the web UI"));
 
+const reportPush =
+  (report: Report) =>
+  ({ sent, total }: PushProgress) =>
+    report("Pushing records", { done: sent, total });
+
 const sync = Command.make(
   "sync",
   {
@@ -242,6 +248,10 @@ const sync = Command.make(
     dryRun: Flag.Boolean("dry-run").pipe(
       Flag.withDefault(false),
       Flag.withDescription("Scan and report without writing state or pushing"),
+    ),
+    pushDuringScan: Flag.Boolean("push-during-scan").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Push queued records during the scan to reduce peak disk use"),
     ),
     retryRefused: Flag.Boolean("retry-refused").pipe(
       Flag.withDefault(false),
@@ -258,9 +268,14 @@ const sync = Command.make(
           onNone: () => providerIds.filter((provider) => !disabled.includes(provider)),
           onSome: (provider) => [provider],
         });
-        if (flags.retryRefused && !flags.dryRun) {
-          const requeued = yield* state.retryRefused();
-          yield* print([`${mark.done} Re-queued ${count(requeued, "refused record")}`]);
+        const client = yield* apiClientFor(config.serverUrl, Redacted.make(config.token));
+        const upload = yield* beginPush(
+          client,
+          { machineId: config.machineId, agentVersion: version },
+          { retryRefused: flags.retryRefused && !flags.dryRun },
+        );
+        if (upload.requeued !== null) {
+          yield* print([`${mark.done} Re-queued ${count(upload.requeued, "refused record")}`]);
         }
         yield* step(
           "Scanning transcripts",
@@ -269,6 +284,9 @@ const sync = Command.make(
               host,
               providers,
               dryRun: flags.dryRun,
+              onCommit: flags.pushDuringScan
+                ? (records) => upload.onCommit(records, reportPush(report))
+                : undefined,
               onProgress: ({ provider, scanned, total }) =>
                 report(
                   `Scanning ${providerLabels[provider]}`,
@@ -278,17 +296,7 @@ const sync = Command.make(
           (summary) => describeCollect(summary, flags.dryRun),
         );
         if (flags.dryRun) return;
-        const client = yield* apiClientFor(config.serverUrl, Redacted.make(config.token));
-        yield* step(
-          "Pushing records",
-          (report) =>
-            push(
-              client,
-              { machineId: config.machineId, agentVersion: version },
-              { onProgress: ({ sent, total }) => report("Pushing records", { done: sent, total }) },
-            ),
-          describePush,
-        );
+        yield* step("Pushing records", (report) => upload.finish(reportPush(report)), describePush);
         yield* state.setMeta("last_sync_at", DateTime.formatIso(yield* DateTime.now));
         yield* step(
           "Linking commits",
@@ -361,8 +369,8 @@ const checkRoot = Effect.fn("cli.doctor.checkRoot")(function* (
   root: SourceRoot,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const row = (status: string, detail: string, muted = false) => [
-    `${status} ${muted ? dim(root.label) : root.label}`,
+  const row = (icon: string, detail: string, muted = false) => [
+    `${icon} ${muted ? dim(root.label) : root.label}`,
     muted ? dim(detail) : detail,
     dim(home(root.path)),
   ];

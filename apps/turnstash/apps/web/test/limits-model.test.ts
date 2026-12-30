@@ -144,6 +144,26 @@ test("a closed window jumps back to full where it ended", () => {
   expect(rows.at(-1)?.recorded).toBe(100);
 });
 
+test("a window that reset after its last reading leaves the present unknown", () => {
+  const reset: LimitWindow = {
+    ...windowOf([[0, 70]]),
+    outcome: "reset",
+    endedAt: iso(start + 3 * hourMs),
+  };
+  const nowMs = start + 5 * hourMs;
+  const span = { fromMs: start, toMs: start + 8 * hourMs };
+  const projection = projectLimit({
+    open: null,
+    windowMinutes: 10_080,
+    nowMs,
+    burn: 0,
+    untilMs: span.toMs,
+  });
+  const { rows } = chartRowsOf({ windows: [reset], projection, span, nowMs, stepMs: hourMs });
+  const known = rows.filter((row) => row.recorded !== null || row.projected !== null);
+  expect(known.at(-1)).toEqual({ t: start + 3 * hourMs, recorded: 100, projected: null });
+});
+
 test("readings close together form one burst, and sparse gaps keep their full attribution interval", () => {
   const bursts = drainBurstsOf([
     windowOf([
@@ -161,6 +181,7 @@ test("readings close together form one burst, and sparse gaps keep their full at
 
 const limitsOf = (provider: ProviderLimits["provider"], window: LimitWindow): ProviderLimits => ({
   provider,
+  account: null,
   plan: null,
   series: [{ windowMinutes: 10_080, windows: [window] }],
   hits: [],
@@ -171,9 +192,11 @@ test("use first names the limit that resets first, unless it is nearly gone", ()
   const later = { ...windowOf([[0, 20]]), resetsAt: iso(start + 4 * dayMs) };
   expect(useFirstOf([limitsOf("claude", later), limitsOf("codex", soon)])).toEqual({
     provider: "codex",
+    account: null,
     remaining: 32,
     resetsAtMs: start + dayMs,
-    thenProvider: "claude",
+    lastObservedAt: iso(start),
+    next: { provider: "claude", account: null },
     thenResetsAtMs: start + 4 * dayMs,
   });
   expect(useFirstOf([limitsOf("codex", soon)])).toBeNull();
@@ -187,6 +210,21 @@ test("use first names the limit that resets first, unless it is nearly gone", ()
   ).toBeNull();
   const spent = { ...soon, usedPercent: 98 };
   expect(useFirstOf([limitsOf("claude", later), limitsOf("codex", spent)])).toBeNull();
+});
+
+test("use first tells two accounts of one provider apart and skips readings of an unknown one", () => {
+  const soon = { ...windowOf([[0, 20]]), resetsAt: iso(start + dayMs) };
+  const later = { ...windowOf([[0, 20]]), resetsAt: iso(start + 4 * dayMs) };
+  expect(
+    useFirstOf([
+      limitsOf("claude", soon),
+      { ...limitsOf("claude", soon), account: "aaaaaaaaaaaaaaaa" },
+      { ...limitsOf("claude", later), account: "bbbbbbbbbbbbbbbb" },
+    ]),
+  ).toMatchObject({
+    account: "aaaaaaaaaaaaaaaa",
+    next: { provider: "claude", account: "bbbbbbbbbbbbbbbb" },
+  });
 });
 
 test("a retired longer window does not hide the provider's current short window", () => {

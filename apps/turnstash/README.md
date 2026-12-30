@@ -72,7 +72,7 @@ Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are se
 
 ## Plan limits
 
-The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times and plan tier from it, and never reads an OAuth token. The server therefore holds no provider credentials. Usage is assumed to belong to one account per provider.
+The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times, plan tier and a hash of the account ids from it, and never reads an OAuth token. The server therefore holds no provider credentials. When readings name several accounts of a provider, the page shows each on its own. A Codex reading belongs to the account that created the session, because the transcript names no other. Neither requests nor plan prices name an account, so the cost and expired value of a window are unknown while a provider has several.
 
 Upgrading bumps the Codex and Claude parser versions, so the worker re-normalizes those conversations at startup to fill in limit history.
 
@@ -131,6 +131,10 @@ An existing agent connection cannot be replaced with a different machine or serv
 To distribute the agent as a package, run `bun pm --cwd apps/agent pack`. Packing builds the bundle automatically. After a version has been published to the configured registry, install it with `bun add -g --registry https://npm.aquitano.me @aqt/turnstash`. The turnstash workflow does not publish the agent package.
 
 `enroll` writes `~/.config/aqt-turnstash/config.json` (mode 0600) with the machine token. `sync` scans every provider root, extracts new records, redacts them, queues them in `~/.local/state/aqt-turnstash/agent.db` and pushes batches of at most 500 records or 8 MB with idempotent batch ids. `schedule install` writes a launchd agent, a systemd user timer or a Task Scheduler job. `doctor` lists the discovered roots and checks the server, `status` shows the outbox.
+
+By default, `sync` finishes scanning before it uploads. To reduce peak disk use on a large first sync, run `turnstash sync --push-during-scan`. After each SQLite commit, the agent uploads the queue if it has added at least 1,000 records or 8 MiB of payloads since the last upload. This can send more partial batches. A single commit or an existing backlog can exceed either threshold.
+
+If an upload fails, the agent finishes scanning, saves the remaining records and reports the error. Run `turnstash sync` again to resume. Both modes fetch deletion markers once after all batches succeed. The server ignores records for deleted conversations even if the agent has yet to learn about the deletion.
 
 Environment overrides: `TURNSTASH_CONFIG_DIR`, `TURNSTASH_STATE_DIR`, plus the provider specific ones (`CLAUDE_CONFIG_DIR`, `CLAUDE_CONFIG_DIRS`, `TURNSTASH_DESKTOP_SESSIONS_DIR`, `CODEX_HOME`, `OPENCODE_DATA_DIR`, `OPENCODE_DB_PREFIX`, `TURNSTASH_CURSOR_DB`, `TURNSTASH_COPILOT_SESSION_STATE_DIR`, `TURNSTASH_COPILOT_SESSION_STORE_DB`, `TURNSTASH_COPILOT_GLOBAL_STORAGE_DIR`, `TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR`, `GEMINI_SESSIONS_DIR`, `GEMINI_DIR`, `PI_SESSIONS_DIR`, `OMP_SESSIONS_DIR`, `ANTIGRAVITY_DATA_DIR`, `TURNSTASH_T3_STATE_DB`).
 

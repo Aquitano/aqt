@@ -117,8 +117,9 @@ export const highlightSegments = (text: string, query: string) => {
 };
 
 export interface LimitsSearch {
-  readonly windows?: Partial<Readonly<Record<ProviderId, number>>> | undefined;
-  readonly selectionProvider?: ProviderId | undefined;
+  /** Keyed by provider, or by accountKey where the provider has several accounts, like selectionProvider. */
+  readonly windows?: Readonly<Record<string, number>> | undefined;
+  readonly selectionProvider?: string | undefined;
   readonly from?: number | undefined;
   readonly to?: number | undefined;
   readonly provider?: ProviderId | undefined;
@@ -130,22 +131,24 @@ export interface LimitsSearch {
 
 const decodeWindows = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Number));
 
+const isCardKey = (value: string) =>
+  providerIds.some((provider) => provider === value.split(":")[0]);
+
 export const parseLimitsSearch = (search: typeof UrlSearch.Type): LimitsSearch => {
   const week = Number(stringValue(search.week));
   const rawWindows = Option.getOrUndefined(decodeWindows(search.windows));
   const windows = Object.fromEntries(
-    providerIds.flatMap((provider) => {
-      const minutes = rawWindows?.[provider];
-      return minutes !== undefined && Number.isInteger(minutes) && minutes > 0 && minutes <= 525_600
-        ? [[provider, minutes] as const]
-        : [];
-    }),
+    Object.entries(rawWindows ?? {}).filter(
+      ([key, minutes]) =>
+        isCardKey(key) && Number.isInteger(minutes) && minutes > 0 && minutes <= 525_600,
+    ),
   );
   const from = Number(stringValue(search.from));
   const to = Number(stringValue(search.to));
-  const selectionProvider = providerIds.find((value) => value === search.selectionProvider);
+  const selectionProvider = stringValue(search.selectionProvider);
   const validSelection =
     selectionProvider !== undefined &&
+    isCardKey(selectionProvider) &&
     Number.isSafeInteger(from) &&
     Number.isSafeInteger(to) &&
     from >= 0 &&

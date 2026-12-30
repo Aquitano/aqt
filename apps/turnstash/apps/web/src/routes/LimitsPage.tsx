@@ -29,6 +29,8 @@ import { UseFirstLine } from "../components/UseFirstLine";
 import { useFilters } from "../filters";
 import { dayTime, int, moneyList, relativeTime, usd, weekdayTime } from "../format";
 import {
+  accountKey,
+  accountLabel,
   burnPerHour,
   type BurnMode,
   chartRowsOf,
@@ -46,6 +48,7 @@ import {
   paceOf,
   projectLimit,
   spanFor,
+  sumCosts,
   windowLabel,
 } from "../limits-model";
 import { limitDrainQuery, limitsQuery } from "../queries";
@@ -140,10 +143,12 @@ const SpendList = <A extends { readonly costUsd: number }>({
 
 const DrainDetails = ({
   provider,
+  shared,
   selection,
   onClear,
 }: {
   readonly provider: ProviderId;
+  readonly shared: boolean;
   readonly selection: LimitSpan;
   readonly onClear: () => void;
 }) => {
@@ -163,6 +168,7 @@ const DrainDetails = ({
             <span className="ml-2 font-normal text-muted-foreground">
               {usd(drain.data.costUsd)} at API rates, {int(drain.data.requests)}{" "}
               {drain.data.requests === 1 ? "request" : "requests"}
+              {shared && ` across all ${providerLabels[provider]} accounts`}
             </span>
           )}
         </p>
@@ -212,6 +218,7 @@ const DrainDetails = ({
 
 const LimitCard = ({
   limits,
+  account,
   nowMs,
   weekOffset,
   anchorMs,
@@ -221,6 +228,7 @@ const LimitCard = ({
   future,
 }: {
   readonly limits: ProviderLimits;
+  readonly account: string | null;
   readonly nowMs: number;
   readonly weekOffset: number;
   readonly anchorMs: number;
@@ -231,14 +239,15 @@ const LimitCard = ({
 }) => {
   const state = useSearch({ from: "/limits" });
   const navigate = useNavigate({ from: "/limits" });
-  const minutes = state.windows?.[limits.provider];
+  const cardKey = account === null ? limits.provider : accountKey(limits);
+  const minutes = state.windows?.[cardKey] ?? state.windows?.[limits.provider];
   const setMinutes = (window: number) =>
     void navigate({
       to: "/limits",
       search: {
         ...state,
-        windows: { ...state.windows, [limits.provider]: window },
-        ...(state.selectionProvider === limits.provider ? noSelection : {}),
+        windows: { ...state.windows, [cardKey]: window },
+        ...(state.selectionProvider === cardKey ? noSelection : {}),
       },
       resetScroll: false,
     });
@@ -248,31 +257,34 @@ const LimitCard = ({
   const color = providerColor(limits.provider);
   const name = providerLabels[limits.provider];
 
-  if (series === undefined)
+  const latest = series?.windows.at(-1);
+  if (series === undefined || latest === undefined)
     return (
       <Section
         title={
           <span className="flex items-center gap-2">
             <ProviderIcon provider={limits.provider} />
             {name}
+            {account !== null && (
+              <span className="font-normal text-muted-foreground">{account}</span>
+            )}
           </span>
         }
         note={`${limits.hits.length} limit ${limits.hits.length === 1 ? "hit" : "hits"}`}
       >
         <p className="text-muted-foreground">
-          Hits are recorded, but no usage reading yet. Run turnstash sync on a machine signed in to{" "}
-          {name}.
+          {account === null
+            ? `Hits are recorded, but no usage reading yet. Run turnstash sync on a machine signed in to ${name}.`
+            : "Transcripts do not name the account that hit its limit."}
         </p>
       </Section>
     );
 
   const open = openWindowOf(series);
-  const remaining = open === null ? 100 : 100 - open.usedPercent;
+  const remaining = open === null ? null : 100 - open.usedPercent;
   const span = spanFor(series.windowMinutes, weekOffset, anchorMs);
   const selection = drainSelectionOf(
-    state.selectionProvider === limits.provider &&
-      state.from !== undefined &&
-      state.to !== undefined
+    state.selectionProvider === cardKey && state.from !== undefined && state.to !== undefined
       ? { fromMs: state.from, toMs: state.to }
       : null,
     span,
@@ -284,7 +296,7 @@ const LimitCard = ({
       to: "/limits",
       search: {
         ...state,
-        selectionProvider: selected === null ? undefined : limits.provider,
+        selectionProvider: selected === null ? undefined : cardKey,
         from: selected?.fromMs,
         to: selected?.toMs,
       },
@@ -322,7 +334,7 @@ const LimitCard = ({
       Date.parse(hit.at) < span.toMs,
   );
   const atReset = projection.remainingAtReset;
-  const label = `${name} ${windowLabel(series.windowMinutes).toLowerCase()} limit, ${percent(remaining)} left`;
+  const label = `${name} ${windowLabel(series.windowMinutes).toLowerCase()} limit, ${remaining === null ? "current usage unknown" : `${percent(remaining)} left`}`;
 
   return (
     <section className={cn(surface, "p-4 sm:p-6")}>
@@ -330,8 +342,10 @@ const LimitCard = ({
         <h2 className={cn(sectionTitle, "flex min-w-0 items-center gap-2")}>
           <ProviderIcon provider={limits.provider} />
           {name}
-          {limits.plan !== null && (
-            <span className="font-normal text-muted-foreground">{limits.plan}</span>
+          {(limits.plan !== null || account !== null) && (
+            <span className="font-normal text-muted-foreground">
+              {[limits.plan, account].filter((part) => part !== null).join(", ")}
+            </span>
           )}
         </h2>
         {limits.series.length > 1 && (
@@ -353,75 +367,77 @@ const LimitCard = ({
         <div className="flex min-w-0 flex-col gap-2.5">
           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="text-[44px] leading-none font-semibold tracking-tight">
-              {percent(remaining)}
+              {remaining === null ? "Unknown" : percent(remaining)}
             </span>
             <span className="text-muted-foreground">
               left of the {windowLabel(series.windowMinutes).toLowerCase()} window
             </span>
           </p>
-          <span
-            className="block h-1.5 overflow-hidden rounded-full bg-muted"
-            role="meter"
-            aria-label={`${name} quota left`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(remaining)}
-          >
+          {remaining !== null && (
             <span
-              className="block h-full rounded-full"
-              style={{ width: `${Math.max(0, remaining)}%`, background: color }}
-            />
-          </span>
+              className="block h-1.5 overflow-hidden rounded-full bg-muted"
+              role="meter"
+              aria-label={`${name} quota left`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(remaining)}
+            >
+              <span
+                className="block h-full rounded-full"
+                style={{ width: `${Math.max(0, remaining)}%`, background: color }}
+              />
+            </span>
+          )}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {pace !== null && (
               <Badge variant={paceBadge[pace.pace].variant}>{paceBadge[pace.pace].label}</Badge>
             )}
             <span>
               {open === null
-                ? "The next window starts with your next request"
+                ? `It reset ${relativeTime(latest.resetsAt)}, and no open window has been reported since. Its last reading was ${relativeTime(latest.lastObservedAt)}, at ${percent(latest.usedPercent)} used.`
                 : `${percent(open.usedPercent)} used with ${percent((pace?.elapsedShare ?? 0) * 100)} of the window gone. Latest reading ${relativeTime(open.lastObservedAt)}.`}
             </span>
           </div>
         </div>
         <dl className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
-          <Kpi
-            label="Runs out"
-            sub={
-              projection.emptyAtMs === null || remaining <= 0
-                ? undefined
-                : "at the chosen burn rate"
-            }
-          >
-            {remaining <= 0
-              ? "Out now"
-              : projection.emptyAtMs === null
-                ? open === null
-                  ? "No window open"
-                  : "Not before reset"
-                : weekdayTime(projection.emptyAtMs)}
-          </Kpi>
-          <Kpi
-            label="Next reset"
-            sub={
-              open === null ? undefined : `gives back +${Math.round(100 - (atReset ?? remaining))}%`
-            }
-          >
-            {open === null ? "On first use" : weekdayTime(Date.parse(open.resetsAt))}
-          </Kpi>
-          <Kpi
-            label="Projected unused"
-            sub={
-              atReset !== null && atReset > 0 && costPerPercent !== null
-                ? `${usd(atReset * costPerPercent)} at API rates`
-                : "left when the window resets"
-            }
-          >
-            {atReset === null ? "Nothing" : percent(atReset)}
-          </Kpi>
-          <Kpi
-            label="Burn rate"
-            sub={burnMode === "window" ? "average this window" : `last ${burnMode}`}
-          >{`${baseBurn.toFixed(1)}%/h`}</Kpi>
+          {open !== null && remaining !== null && (
+            <>
+              <Kpi
+                label="Runs out"
+                sub={
+                  projection.emptyAtMs === null || remaining <= 0
+                    ? undefined
+                    : "at the chosen burn rate"
+                }
+              >
+                {remaining <= 0
+                  ? "Out now"
+                  : projection.emptyAtMs === null
+                    ? "Not before reset"
+                    : weekdayTime(projection.emptyAtMs)}
+              </Kpi>
+              <Kpi
+                label="Next reset"
+                sub={`gives back +${Math.round(100 - (atReset ?? remaining))}%`}
+              >
+                {weekdayTime(Date.parse(open.resetsAt))}
+              </Kpi>
+              <Kpi
+                label="Projected unused"
+                sub={
+                  atReset !== null && atReset > 0 && costPerPercent !== null
+                    ? `${usd(atReset * costPerPercent)} at API rates`
+                    : "left when the window resets"
+                }
+              >
+                {atReset === null ? "Nothing" : percent(atReset)}
+              </Kpi>
+              <Kpi
+                label="Burn rate"
+                sub={burnMode === "window" ? "average this window" : `last ${burnMode}`}
+              >{`${baseBurn.toFixed(1)}%/h`}</Kpi>
+            </>
+          )}
           {costPerPercent !== null && (
             <Kpi label="API cost per 1%" sub="latest window with usage">
               {usd(costPerPercent)}
@@ -549,6 +565,7 @@ const LimitCard = ({
       {selection !== null && (
         <DrainDetails
           provider={limits.provider}
+          shared={latest.costUsd === null}
           selection={selection}
           onClear={() => setSelection(null)}
         />
@@ -587,38 +604,43 @@ const WindowLedger = ({
             Date.parse(window.endedAt) >= span.fromMs &&
             Date.parse(window.endedAt) < span.toMs,
         )
-        .map((window) => ({ provider: limits.provider, window })),
+        .map((window) => ({
+          provider: limits.provider,
+          key: accountKey(limits),
+          account: accountLabel(limits, providers),
+          window,
+        })),
     )
     .toSorted((a, b) => Date.parse(b.window.endedAt) - Date.parse(a.window.endedAt));
   if (rows.length === 0) return null;
-  const expired = new Map<string, number>();
-  for (const { window } of rows)
-    for (const { currency, amount } of window.expiredValue)
-      expired.set(currency, (expired.get(currency) ?? 0) + amount);
-  const expiredTotal = [...expired].map(([currency, amount]) => ({ currency, amount }));
+  const expiredTotal = sumCosts(rows.flatMap(({ window }) => window.expiredValue ?? []));
+  const costed = rows.every(({ window }) => window.expiredValue !== null)
+    ? "all rows"
+    : "the rows with a known cost";
   return (
     <Section
       title="How each window ended"
       note={
         expiredTotal.length > 0
-          ? `${moneyList(expiredTotal)} of plan cost expired unused across all rows, counted once on the longest active window`
+          ? `${moneyList(expiredTotal)} of plan cost expired unused across ${costed}, counted once on the longest active window`
           : "quota left when each window closed"
       }
     >
       <DataTable
         rows={rows}
-        rowKey={({ provider, window }) => `${provider}:${window.windowMinutes}:${window.resetsAt}`}
+        rowKey={({ key, window }) => `${key}:${window.windowMinutes}:${window.resetsAt}`}
         collapsible
         columns={[
           {
             header: "Window",
             className: "whitespace-nowrap",
-            render: ({ provider, window }) => (
+            render: ({ provider, account, window }) => (
               <span className="inline-flex items-center gap-2">
                 <ProviderIcon provider={provider} className="size-3.5" />
                 <span className="sr-only">{providerLabels[provider]} </span>
                 <span>
                   {windowLabel(window.windowMinutes)}
+                  {account !== null && <span className="text-muted-foreground"> {account}</span>}
                   <span className="block text-xs text-muted-foreground">
                     {dayTime(Date.parse(window.startsAt))} to {dayTime(Date.parse(window.endedAt))}
                   </span>
@@ -634,8 +656,14 @@ const WindowLedger = ({
           },
           {
             header: "API value",
-            value: ({ window }) => (window.requests === 0 ? null : window.costUsd),
-            format: usd,
+            numeric: true,
+            sortBy: ({ window }) => (window.requests === 0 ? null : window.costUsd),
+            render: ({ window }) =>
+              window.costUsd === null
+                ? "Unknown"
+                : window.requests === 0
+                  ? ""
+                  : usd(window.costUsd),
             secondary: true,
           },
           {
@@ -649,7 +677,7 @@ const WindowLedger = ({
             numeric: true,
             secondary: true,
             render: ({ window }) =>
-              window.expiredValue.length > 0 ? moneyList(window.expiredValue) : "",
+              window.expiredValue === null ? "Unknown" : moneyList(window.expiredValue),
           },
           {
             header: "Ended",
@@ -670,7 +698,7 @@ const ProviderTabs = ({
   value,
   onChange,
 }: {
-  readonly providers: ReadonlyArray<ProviderLimits>;
+  readonly providers: ReadonlyArray<ProviderId>;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }) => (
@@ -686,7 +714,7 @@ const ProviderTabs = ({
   >
     {[
       { key: allProviders, label: "All", icon: null },
-      ...providers.map(({ provider }) => ({
+      ...providers.map((provider) => ({
         key: provider,
         label: providerLabels[provider],
         icon: <ProviderIcon provider={provider} className="size-3.5" />,
@@ -758,7 +786,7 @@ export const LimitsPage = () => {
     }),
     placeholderData: keepPreviousData,
   });
-  const providerCount = report.data?.providers.length ?? 0;
+  const providerCount = new Set(report.data?.providers.map(({ provider }) => provider)).size;
 
   return (
     <Page>
@@ -827,7 +855,7 @@ export const LimitsPage = () => {
               <div className={cn(surface, "flex flex-wrap items-end gap-x-6 gap-y-3 p-3 sm:px-4")}>
                 <ControlGroup label="Provider">
                   <ProviderTabs
-                    providers={data.providers}
+                    providers={[...new Set(data.providers.map(({ provider }) => provider))]}
                     value={tab}
                     onChange={(value) =>
                       update({ provider: providerIds.find((provider) => provider === value) })
@@ -871,8 +899,9 @@ export const LimitsPage = () => {
               )}
               {shown.map((limits) => (
                 <LimitCard
-                  key={limits.provider}
+                  key={accountKey(limits)}
                   limits={limits}
+                  account={accountLabel(limits, data.providers)}
                   nowMs={nowMs}
                   weekOffset={weekOffset}
                   anchorMs={anchorMs}

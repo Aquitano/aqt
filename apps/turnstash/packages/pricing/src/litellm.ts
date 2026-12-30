@@ -13,6 +13,14 @@ const LiteLLMEntry = Schema.Struct({
   output_cost_per_token: Rate,
   cache_creation_input_token_cost: Rate,
   cache_read_input_token_cost: Rate,
+  input_cost_per_token_priority: Rate,
+  output_cost_per_token_priority: Rate,
+  cache_creation_input_token_cost_priority: Rate,
+  cache_read_input_token_cost_priority: Rate,
+  input_cost_per_token_ultrafast: Rate,
+  output_cost_per_token_ultrafast: Rate,
+  cache_creation_input_token_cost_ultrafast: Rate,
+  cache_read_input_token_cost_ultrafast: Rate,
   provider_specific_entry: Schema.optional(Schema.NullOr(Schema.Struct({ fast: Rate }))),
 });
 
@@ -21,17 +29,42 @@ export type LiteLLMDocument = typeof LiteLLMDocument.Type;
 
 const decodeEntry = Schema.decodeUnknownOption(LiteLLMEntry);
 
+// LiteLLM lists a rate per token kind for each tier. They become one multiplier only when every kind rises by
+// the same factor; otherwise the tier stays unpriced.
+const tierMultiplier = (
+  entry: typeof LiteLLMEntry.Type,
+  tier: "priority" | "ultrafast",
+): number | null => {
+  const input = entry[`input_cost_per_token_${tier}`];
+  const output = entry[`output_cost_per_token_${tier}`];
+  if (input == null || output == null) return null;
+  const factors = [
+    [entry.input_cost_per_token, input],
+    [entry.output_cost_per_token, output],
+    [entry.cache_creation_input_token_cost, entry[`cache_creation_input_token_cost_${tier}`]],
+    [entry.cache_read_input_token_cost, entry[`cache_read_input_token_cost_${tier}`]],
+  ].flatMap(([standard, rate]) =>
+    standard == null || rate == null || standard === 0
+      ? []
+      : [Math.round((rate / standard) * 1e6) / 1e6],
+  );
+  const [factor] = factors;
+  return factor !== undefined && factors.every((other) => other === factor) ? factor : null;
+};
+
 const tupleOf = (value: Schema.Json): RateTuple | null => {
   const entry = decodeEntry(value);
   if (Option.isNone(entry)) return null;
   const { input_cost_per_token: input, output_cost_per_token: output } = entry.value;
   if (input === null || input === undefined || output === null || output === undefined) return null;
+  const ultrafast = tierMultiplier(entry.value, "ultrafast");
   return [
     input,
     output,
     entry.value.cache_creation_input_token_cost ?? null,
     entry.value.cache_read_input_token_cost ?? null,
-    entry.value.provider_specific_entry?.fast ?? null,
+    entry.value.provider_specific_entry?.fast ?? tierMultiplier(entry.value, "priority"),
+    ...(ultrafast === null ? [] : [ultrafast]),
   ];
 };
 

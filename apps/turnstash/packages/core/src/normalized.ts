@@ -77,7 +77,8 @@ export const addUsage = (a: Usage, b: Usage): Usage => ({
 export const UsageBasis = Schema.Literals(["reported", "cumulative_delta", "estimated"]);
 export type UsageBasis = typeof UsageBasis.Type;
 
-export const RequestSpeed = Schema.Literals(["standard", "fast"]);
+// "unknown" is a speed the provider named and no catalog prices, so its requests stay unpriced.
+export const RequestSpeed = Schema.Literals(["standard", "fast", "ultrafast", "unknown"]);
 export type RequestSpeed = typeof RequestSpeed.Type;
 
 export const ToolStatus = Schema.Literals(["ok", "error", "unknown"]);
@@ -123,6 +124,9 @@ const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 
 
 export const WindowMinutes = Schema.Int.check(Schema.isGreaterThan(0));
 
+// An accountKeyOf hash. The pattern keeps an email or a name from ever being stored in its place.
+export const AccountKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/));
+
 // One reading of a plan limit, as the provider reported it at that moment.
 export const LimitSample = Schema.Struct({
   windowMinutes: WindowMinutes,
@@ -130,6 +134,7 @@ export const LimitSample = Schema.Struct({
   usedPercent: Percent,
   resetsAt: IsoTimestamp,
   plan: Schema.optionalKey(Schema.String),
+  account: Schema.optionalKey(AccountKey),
 });
 export type LimitSample = typeof LimitSample.Type;
 

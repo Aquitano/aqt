@@ -3,7 +3,7 @@ import { providerLabels } from "@aqt/turnstash-api";
 import type { CurrentLimitsReport, ProviderId } from "@aqt/turnstash-api";
 
 import { weekdayTime } from "../format";
-import { windowLabel } from "../limits-model";
+import { accountKey, accountLabel, windowLabel } from "../limits-model";
 
 export interface QuotaAlertPreferences {
   readonly low: boolean;
@@ -15,6 +15,9 @@ export interface QuotaAlert {
   readonly id: string;
   readonly kind: "low" | "unused";
   readonly provider: ProviderId;
+  readonly account?: string;
+  /** Names the card on the Limits page. */
+  readonly cardKey: string;
   readonly windowMinutes: number;
   readonly resetsAtMs: number;
   readonly firstObservedAtMs: number;
@@ -34,7 +37,10 @@ export const quotaAlertsOf = (
   nowMs: number,
 ): ReadonlyArray<QuotaAlert> => {
   if (!recent(report.generatedAt, nowMs, 10 * 60_000)) return [];
-  return report.providers.flatMap(({ provider, windows }) => {
+  return report.providers.flatMap((entry) => {
+    const { provider, windows } = entry;
+    const account = accountLabel(entry, report.providers);
+    const cardKey = account === null ? provider : accountKey(entry);
     const blocked = windows.some(
       (open) => open.usedPercent >= 100 && Date.parse(open.resetsAt) > nowMs,
     );
@@ -62,12 +68,14 @@ export const quotaAlertsOf = (
       const kind =
         preferences.low && state.low ? "low" : preferences.unused && state.unused ? "unused" : null;
       if (kind === null) return [];
-      const label = `${providerLabels[provider]} ${windowLabel(open.windowMinutes).toLowerCase()} quota`;
+      const label = `${providerLabels[provider]} ${account === null ? "" : `${account} `}${windowLabel(open.windowMinutes).toLowerCase()} quota`;
       return [
         {
-          id: `${provider}:${open.windowMinutes}:${open.firstObservedAt}:${kind}`,
+          id: `${cardKey}:${open.windowMinutes}:${open.firstObservedAt}:${kind}`,
           kind,
           provider,
+          ...(entry.account === null ? {} : { account: entry.account }),
+          cardKey,
           windowMinutes: open.windowMinutes,
           resetsAtMs,
           firstObservedAtMs: Date.parse(open.firstObservedAt),

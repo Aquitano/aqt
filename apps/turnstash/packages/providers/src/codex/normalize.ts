@@ -1,4 +1,5 @@
 import {
+  accountKeyOf,
   isJsonArray as isArray,
   isJsonObject as isObject,
   isOmittedBlob,
@@ -14,6 +15,7 @@ import {
   type NormalizedMessage,
   type NormalizedRequest,
   type Normalizer,
+  type RequestSpeed,
   type Role,
   type SourceRecordRow,
   type StreamId,
@@ -46,6 +48,7 @@ const limitSampleOf = (
   window: Schema.Json | undefined,
   observedAt: string,
   plan: string | undefined,
+  account: string | undefined,
 ): LimitSample | undefined => {
   if (!isObject(window)) return undefined;
   const usedPercent = numberOf(window["used_percent"]);
@@ -62,6 +65,7 @@ const limitSampleOf = (
     usedPercent: Math.min(100, Math.max(0, usedPercent)),
     resetsAt,
     plan,
+    account,
   });
 };
 
@@ -163,11 +167,65 @@ const outputTextOf = (value: Schema.Json | undefined): string | null => {
   return value === undefined || value === null ? null : JSON.stringify(value);
 };
 
+// The headers Codex writes above an output; the text below them comes from the program and may say anything.
+const failedShell = /^Exit code: (?!0\n)-?\d+\nWall time: /;
+const failedProcess = /^(?:Chunk ID: .*\n)?Wall time: .*\nProcess exited with code (?!0\n)-?\d+\n/;
+const failedScript = /^Script failed\nWall time /;
+const runningScript = /^Script running with cell ID (\S+)\n/;
+
+// A command result a script printed whole, which starts a line of the script's output.
+const failedResult =
+  /^\{(?:"chunk_id":"[^"]*",)?"wall_time_seconds":[\d.e-]+,"exit_code":(?!0\b)-?\d+/m;
+
+const isNonzero = (exitCode: Schema.Json | undefined): boolean => (numberOf(exitCode) ?? 0) !== 0;
+
+// Older versions wrapped the output in JSON.
+const wrappedFailed = (output: string): boolean => {
+  const metadata = output.startsWith('{"output":')
+    ? parseJsonObject(output)?.["metadata"]
+    : undefined;
+  return isObject(metadata) && isNonzero(metadata["exit_code"]);
+};
+
+// Other tools, such as one of an MCP server that returns a log, may start with the same text.
+const outputFailed = (tool: string | undefined, output: string | null): boolean => {
+  if (output === null) return false;
+  switch (tool) {
+    case "exec":
+    case "wait":
+      return (
+        failedScript.test(output) || (output.startsWith("Script ") && failedResult.test(output))
+      );
+    case "exec_command":
+    case "write_stdin":
+      return failedProcess.test(output);
+    case "shell":
+    case "shell_command":
+    case "apply_patch":
+      return failedShell.test(output) || wrappedFailed(output);
+    default:
+      return false;
+  }
+};
+
 const toolNameOf = (payload: Schema.JsonObject): string => {
   const name = stringOf(payload["name"]) ?? "unknown";
   const namespace = stringOf(payload["namespace"]);
   return namespace !== undefined && namespace.startsWith("mcp__") ? `${namespace}__${name}` : name;
 };
+
+const tierSpeeds: ReadonlyMap<string, RequestSpeed> = new Map([
+  ["default", "standard"],
+  ["priority", "fast"],
+  ["fast", "fast"],
+  ["ultrafast", "ultrafast"],
+]);
+
+// Codex omits service_tier when it requested none, which is served as standard.
+const speedOfTier = (tier: Schema.Json | undefined): RequestSpeed =>
+  tier === undefined || tier === null
+    ? "standard"
+    : (tierSpeeds.get(stringOf(tier) ?? "") ?? "unknown");
 
 const usageFields = [
   "input_tokens",
@@ -237,16 +295,21 @@ const normalize = (
   if (startedAt === undefined || endedAt === undefined) return null;
 
   const parentConversationKey = meta === undefined ? undefined : parentKeyOf(meta, conversationKey);
-  const isOwnUsageRecord = (envelope: Envelope) => {
-    const threadId = stringOf(envelope.payload["thread_id"]);
-    return (
-      envelope.type === "token_usage_record" &&
-      (threadId === undefined || threadId.toLowerCase() === conversationKey.toLowerCase())
-    );
+  // A fork can hold copies of the parent's records, which keep the parent's thread id.
+  const isOwn = (payload: Schema.JsonObject) => {
+    const threadId = stringOf(payload["thread_id"]);
+    return threadId === undefined || threadId.toLowerCase() === conversationKey.toLowerCase();
   };
+  const isOwnUsageRecord = (envelope: Envelope) =>
+    envelope.type === "token_usage_record" && isOwn(envelope.payload);
   const hasUsageRecords = envelopes.some(isOwnUsageRecord);
   const git = meta?.["git"];
   const routeHint = stringOf(meta?.["model_provider"]);
+  const accountId = stringOf(meta?.["creator_account_id"]);
+  const account =
+    accountId === undefined
+      ? undefined
+      : accountKeyOf(accountId, stringOf(meta?.["creator_user_id"]) ?? "");
 
   // A fork replays the parent's history with fresh timestamps; without response ids there is
   // nothing else to tell a replayed usage record from one this thread paid for.
@@ -258,11 +321,16 @@ const normalize = (
   const messages: Array<NormalizedMessage> = [];
   const messageKeys = new Set<string>();
   const tools = toolLog();
+  // Code-mode scripts whose output has not arrived, with the time each one started.
+  const openScripts = new Map<string, number>();
+  // Start times of scripts that returned while still running, by cell id; a later wait continues one.
+  const runningScripts = new Map<string, number>();
   const requests: Array<NormalizedRequest> = [];
   const requestKeys = new Set<string>();
 
   let turnModel: string | undefined;
   let settingsModel: string | undefined;
+  let speed: RequestSpeed | undefined;
   let lastAssistantKey: string | undefined;
   let previousInfo: string | undefined;
   let previousTotals: Schema.JsonObject | undefined;
@@ -301,6 +369,7 @@ const normalize = (
         requestedAt,
         usage,
         usageBasis,
+        speed,
         sourceRecordKey: recordKey,
       }),
     );
@@ -320,6 +389,22 @@ const normalize = (
       [{ type: "tool_call", toolKey, name, input }],
     );
     tools.record(toolKey, { messageKey, name, input, status, startedAt: at });
+    const cellId = name === "wait" && isObject(input) ? stringOf(input["cell_id"]) : undefined;
+    if (name === "exec" || name === "wait")
+      openScripts.set(toolKey, runningScripts.get(cellId ?? "") ?? Date.parse(at));
+  };
+
+  // A script may print no exit code, and the event of a command it ran does not name the script.
+  // A command counts only when it started while exactly one script was open.
+  const handleCommandEnd = (payload: Schema.JsonObject) => {
+    const item = payload["item"];
+    const startedAtMs = numberOf(payload["started_at_ms"]);
+    if (!isObject(item) || item["type"] !== "CommandExecution" || startedAtMs === undefined) return;
+    if (!isNonzero(item["exit_code"])) return;
+    const candidates = [...openScripts].filter(([, openedAt]) => openedAt <= startedAtMs);
+    const [script] = candidates;
+    if (script !== undefined && candidates.length === 1)
+      tools.record(script[0], { status: "error" });
   };
 
   const closeTool = (envelope: Envelope, at: string) => {
@@ -327,7 +412,13 @@ const normalize = (
     const output = outputTextOf(envelope.payload["output"]);
     const opened = tools.get(toolKey);
     const status =
-      toolStatusOf(envelope.payload["status"]) ?? (opened?.status === "error" ? "error" : "ok");
+      outputFailed(opened?.name, output) || opened?.status === "error"
+        ? "error"
+        : (toolStatusOf(envelope.payload["status"]) ?? "ok");
+    const scriptStart = openScripts.get(toolKey);
+    const cellId = runningScript.exec(output ?? "")?.[1];
+    if (scriptStart !== undefined && cellId !== undefined) runningScripts.set(cellId, scriptStart);
+    openScripts.delete(toolKey);
     const messageKey = pushMessage(stringOf(envelope.payload["id"]) ?? envelope.key, "tool", at, [
       { type: "tool_result", toolKey, output, isError: status === "error" },
     ]);
@@ -394,7 +485,7 @@ const normalize = (
     if (limitId !== undefined && limitId !== "codex") return;
     const plan = stringOf(limits["plan_type"]);
     for (const window of [limits["primary"], limits["secondary"]]) {
-      const sample = limitSampleOf(window, at, plan);
+      const sample = limitSampleOf(window, at, plan, account);
       if (sample === undefined) continue;
       const latest = latestLimit.get(sample.windowMinutes);
       if (
@@ -463,8 +554,12 @@ const normalize = (
         const kind = stringOf(envelope.payload["type"]);
         if (kind === "thread_settings_applied") {
           const settings = envelope.payload["thread_settings"];
-          settingsModel =
-            (isObject(settings) ? stringOf(settings["model"]) : undefined) ?? settingsModel;
+          if (isObject(settings) && isOwn(envelope.payload)) {
+            settingsModel = stringOf(settings["model"]) ?? settingsModel;
+            speed = speedOfTier(settings["service_tier"]);
+          }
+        } else if (kind === "item_completed") {
+          handleCommandEnd(envelope.payload);
         } else if (kind === "token_count") {
           handleRateLimits(envelope, at);
           if (!hasUsageRecords) handleTokenCount(envelope, at);
@@ -529,7 +624,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const codexNormalizer: Normalizer = {
   id: "codex",
-  parserVersion: 6,
+  parserVersion: 8,
   conversationKeyOf: (streamId) => {
     const uuid = rolloutUuid.exec(streamId)?.[1];
     return uuid === undefined ? Option.none() : Option.some(uuid.toLowerCase());
