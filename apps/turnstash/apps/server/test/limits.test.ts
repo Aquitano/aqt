@@ -104,6 +104,19 @@ dbTest(
   },
 );
 
+dbTest("the cost per percent is unknown once a provider has two accounts", function* () {
+  yield* seedConversation("codex", "shared", [[2, 6]]);
+  const rate = Effect.map(
+    limitsReport({}),
+    ({ providers }) => providers[0]?.series[0]?.windows[0]?.costPerPercentUsd,
+  );
+  const account = "aaaaaaaaaaaaaaaa";
+  yield* observe({ ...reading(1, 10, 168), account }, { ...reading(3, 30, 168), account });
+  expect(yield* rate).toBeCloseTo(0.3);
+  yield* observe({ ...reading(3.5, 5, 100), account: "bbbbbbbbbbbbbbbb" });
+  expect(yield* rate).toBeNull();
+});
+
 dbTest("the same reading sent twice is stored once", function* () {
   expect((yield* observe(reading(1, 10, 168))).accepted).toBe(1);
   expect((yield* observe(reading(1, 10, 168))).accepted).toBe(0);

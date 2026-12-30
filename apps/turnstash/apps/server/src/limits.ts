@@ -268,6 +268,11 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
   ]);
   const expired = expiredValuesOf(located, plans);
   const costs = yield* windowCosts(located);
+  // Requests name no account, so with several accounts one's rise cannot be priced.
+  const named = Map.groupBy(
+    accountsOf(samples).filter(({ account }) => account !== null),
+    ({ provider }) => provider,
+  );
   const views = located.map((window, index) => {
     const { provider, account, windowMinutes, built } = window;
     const cost = costs.get(index) ?? { costUsd: 0, deltaCostUsd: 0, requests: 0 };
@@ -282,7 +287,11 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
       costUsd: cost.costUsd,
       requests: cost.requests,
       costPerPercentUsd:
-        rose >= minimumPercentForRate && cost.deltaCostUsd > 0 ? cost.deltaCostUsd / rose : null,
+        (named.get(provider)?.length ?? 0) < 2 &&
+        rose >= minimumPercentForRate &&
+        cost.deltaCostUsd > 0
+          ? cost.deltaCostUsd / rose
+          : null,
       expiredValue: expired.get(window) ?? [],
     };
     return { provider, account, view };
