@@ -33,6 +33,7 @@ export interface CollectOptions {
   readonly providers?: ReadonlyArray<ProviderId> | undefined;
   readonly dryRun?: boolean | undefined;
   readonly onProgress?: ((progress: CollectProgress) => Effect.Effect<void>) | undefined;
+  readonly onCommit?: ((records: ReadonlyArray<WireRecord>) => Effect.Effect<void>) | undefined;
 }
 
 export interface CollectError {
@@ -81,20 +82,24 @@ const fingerprintOf = ({ kind }: SourceDescriptor, absolutePath: string, now: nu
 const sourceHashOf = (payload: string, contentHash: string) =>
   Bun.hash(`${pkg.version}\n${contentHash}\n${payload}`).toString(36);
 
+// Another sync can read ahead during an upload. The server discards older observations,
+// so timestamp each page just before reading it.
+const isoNow = Effect.map(DateTime.now, DateTime.formatIso);
+
 const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   provider: ProviderId,
   descriptor: SourceDescriptor,
   absolutePath: string,
   fingerprint: string | null,
-  dryRun: boolean,
+  { dryRun, onCommit }: CollectOptions,
 ) {
   const state = yield* AgentState.Service;
   const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
   const tombstoned = yield* state.tombstonedKeys(provider);
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
 
   const commitChanged = Effect.fn("Agent.commitChanged")(function* (
+    observedAt: string,
     checkpoint: JsonlCheckpoint,
     records: ReadonlyArray<RawRecord | PreparedRecord>,
     skipped: ReadonlyArray<SkippedRecord> = [],
@@ -125,7 +130,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const ready = prepared ? source : prepareForSync(source, normalizer);
       return [{ ...ready, provider, observedAt }];
     });
-    if (!dryRun)
+    if (!dryRun) {
       yield* state.commitScan(
         provider,
         streamId,
@@ -135,6 +140,8 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         skipped,
         sourceHashes,
       );
+      if (onCommit && changed.length > 0) yield* onCommit(changed);
+    }
     return changed.length;
   });
 
@@ -149,29 +156,32 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
           descriptor.compression,
         );
         while (true) {
+          const observedAt = yield* isoNow;
           const page = yield* readPage();
-          records += yield* commitChanged(page.checkpoint, page.records, page.skipped);
+          records += yield* commitChanged(observedAt, page.checkpoint, page.records, page.skipped);
           if (!page.hasMore) break;
         }
       }).pipe(Effect.scoped);
       break;
     }
     case "json": {
+      const observedAt = yield* isoNow;
       const extracted =
         descriptor.readRecords === undefined
           ? [yield* extractWholeFile(streamId, absolutePath)]
           : yield* descriptor.readRecords(streamId, absolutePath);
-      records += yield* commitChanged({ byteOffset: 0 }, extracted);
+      records += yield* commitChanged(observedAt, { byteOffset: 0 }, extracted);
       break;
     }
     case "sqlite": {
       let after: SqliteKey | undefined;
       while (true) {
+        const observedAt = yield* isoNow;
         const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
           ...(after === undefined ? {} : { after }),
           normalizer,
         });
-        records += yield* commitChanged({ byteOffset: 0 }, page.records, page.skipped);
+        records += yield* commitChanged(observedAt, { byteOffset: 0 }, page.records, page.skipped);
         if (page.nextKey === null) break;
         after = page.nextKey;
       }
@@ -179,17 +189,17 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     }
   }
   if (!dryRun && fingerprint !== null)
-    yield* state.markScanned(provider, streamId, fingerprint, observedAt);
+    yield* state.markScanned(provider, streamId, fingerprint, yield* isoNow);
   return records;
 });
 
 const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   source: SourceProvider,
   root: SourceRoot,
-  dryRun: boolean,
-  onProgress: (progress: CollectProgress) => Effect.Effect<void>,
+  options: CollectOptions,
 ) {
   const errors: Array<CollectError> = [];
+  const onProgress = options.onProgress ?? (() => Effect.void);
   yield* onProgress({ provider: source.id, scanned: 0, total: 0 });
   const discovered = yield* source.discover(root).pipe(Effect.result);
   if (Result.isFailure(discovered)) {
@@ -209,7 +219,7 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
       descriptor,
       absolutePath,
       fingerprint,
-      dryRun,
+      options,
     ).pipe(Effect.result);
     if (Result.isFailure(scanned)) {
       errors.push({
@@ -235,12 +245,7 @@ export const collect = Effect.fn("Agent.collect")(function* (options: CollectOpt
   for (const source of selected) {
     const summary = { streams: 0, records: 0 };
     for (const root of source.roots(options.host)) {
-      const scanned = yield* scanRoot(
-        source,
-        root,
-        options.dryRun ?? false,
-        options.onProgress ?? (() => Effect.void),
-      );
+      const scanned = yield* scanRoot(source, root, options);
       summary.streams += scanned.streams;
       summary.records += scanned.records;
       errors.push(...scanned.errors);

@@ -1,4 +1,7 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { CurrentActor, ingestGroup, MachineAuth } from "@aqt/turnstash-api";
 import {
@@ -9,14 +12,16 @@ import {
   sha256Hex,
   streamIdOf,
   type Tombstone,
+  type WireRecord,
 } from "@aqt/turnstash-core";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient, type HttpClient, HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 
-import { apiClientFor, push } from "../src/push.ts";
+import { apiClientFor, beginPush } from "../src/push.ts";
 import { AgentState } from "../src/state.ts";
+import { runCli, withDirectory } from "./support.ts";
 
 const machineId = MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539");
 const now = "2026-09-21T00:00:00.000Z";
@@ -40,7 +45,7 @@ const makeServer = (
   ],
 ) => {
   const applied = new Map<string, IngestResult>();
-  const seenRecords: Array<string> = [];
+  const received: Array<WireRecord> = [];
   const tombstoneQueries: Array<string | null> = [];
   const IngestLive = HttpApiBuilder.group(TestApi, "ingest", (handlers) =>
     handlers
@@ -50,7 +55,7 @@ const makeServer = (
         Effect.sync(() => {
           const stored = applied.get(payload.batchId);
           if (stored) return stored;
-          seenRecords.push(...payload.records.map((record) => record.recordKey));
+          received.push(...payload.records);
           const result = {
             batchId: payload.batchId,
             accepted: payload.records.length,
@@ -82,7 +87,16 @@ const makeServer = (
       Layer.provide(BunHttpServer.layerHttpServices),
     ),
   );
-  return { applied, seenRecords, tombstoneQueries, handler: web.handler, dispose: web.dispose };
+  return {
+    applied,
+    received,
+    get seenRecords(): Array<string> {
+      return received.map((item) => item.recordKey);
+    },
+    tombstoneQueries,
+    handler: web.handler,
+    dispose: web.dispose,
+  };
 };
 
 const source = {
@@ -101,10 +115,12 @@ const record = (key: string) => ({
   redactions: 0,
 });
 
-// SAFETY: the client only ever calls fetch; Bun's extra preconnect static is never used.
 const fetchVia = (handler: (request: Request) => Promise<Response>) =>
-  ((input: string | URL | Request, init?: RequestInit) =>
-    handler(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+  Object.assign(
+    (input: string | URL | Request, init?: RequestInit) =>
+      handler(input instanceof Request ? input : new Request(String(input), init)),
+    { preconnect: fetch.preconnect },
+  );
 
 const runPush = <A, E>(
   fetchImpl: typeof fetch,
@@ -119,9 +135,149 @@ const runPush = <A, E>(
   );
 
 const pushAs = (agentVersion: string) =>
-  Effect.flatMap(apiClientFor("http://turnstash.test", Redacted.make("machine-token")), (client) =>
-    push(client, { machineId, agentVersion }),
+  Effect.gen(function* () {
+    const client = yield* apiClientFor("http://turnstash.test", Redacted.make("machine-token"));
+    const upload = yield* beginPush(client, { machineId, agentVersion });
+    return yield* upload.finish();
+  });
+
+const syncArgs = ["sync", "--provider", "codex"];
+const writeRollout = async (directory: string, serverUrl: string) => {
+  await Bun.write(
+    join(directory, "config/config.json"),
+    JSON.stringify({ serverUrl, machineId, machineName: "test", token: "machine-token" }),
   );
+  const file = join(directory, ".codex/archived_sessions/rollout-test.jsonl");
+  await Bun.write(
+    file,
+    '{"type":"session_meta","payload":{"id":"test"}}\n' +
+      '{"type":"response_item","payload":{"text":"hello"}}\n'.repeat(1999) +
+      '{"type":"response_item","payload":{"text":"before"}}\n',
+  );
+  return file;
+};
+
+test.each([false, true])("sync sends committed pages early only when opted in (%p)", (early) =>
+  withDirectory(async (directory) => {
+    const server = makeServer();
+    let scanned: number | undefined;
+    let sentAtDeletionCheck = 0;
+    const listener = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        if (request.url.endsWith("/batches") && scanned === undefined) {
+          using db = new Database(join(directory, "state/agent.db"), { readonly: true });
+          scanned = db.query<{ n: number }, []>("SELECT count(*) AS n FROM record_hashes").get()?.n;
+        }
+        if (request.url.endsWith("/tombstones")) sentAtDeletionCheck = server.seenRecords.length;
+        return server.handler(request);
+      },
+    });
+    try {
+      await writeRollout(directory, listener.url.origin);
+      const args = early ? [...syncArgs, "--push-during-scan"] : syncArgs;
+      const result = await runCli(directory, args);
+      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(scanned).toBe(early ? 1000 : 2001);
+      expect(server.tombstoneQueries).toEqual([null]);
+      expect(sentAtDeletionCheck).toBe(2001);
+      expect(result.stdout).toContain("Pushed 2,001 records in 5 batches");
+      expect(result.stdout).toContain("Skipping 1 conversation deleted on the server");
+    } finally {
+      await listener.stop(true);
+      await server.dispose();
+    }
+  }),
+);
+
+test("an edit read after an overlapping sync reaches the server with a newer timestamp", () =>
+  withDirectory(async (directory) => {
+    const server = makeServer();
+    let firstBatch = true;
+    let overlapExit: number | undefined;
+    let file: string;
+    const listener = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const response = await server.handler(request);
+        if (firstBatch && request.url.endsWith("/batches")) {
+          firstBatch = false;
+          // Hold the acknowledgement until a scheduled sync has read the last page.
+          overlapExit = (await runCli(directory, syncArgs)).exitCode;
+          const contents = await readFile(file, "utf8");
+          await writeFile(file, contents.replace("before", "after!"));
+        }
+        return response;
+      },
+    });
+    try {
+      file = await writeRollout(directory, listener.url.origin);
+      const early = await runCli(directory, [...syncArgs, "--push-during-scan"]);
+      expect(overlapExit).toBe(0);
+      expect(early.exitCode).toBe(0);
+      const versions = server.received.filter(({ payload }) => /before|after!/.test(payload));
+      expect(versions).toHaveLength(2);
+      const [original, edit] = versions;
+      expect(original!.payload).toContain("before");
+      expect(edit!.payload).toContain("after!");
+      expect(edit!.recordKey).toBe(original!.recordKey);
+      expect(Date.parse(edit!.observedAt)).toBeGreaterThan(Date.parse(original!.observedAt));
+    } finally {
+      await listener.stop(true);
+      await server.dispose();
+    }
+  }));
+
+test("failed early pushes leave the whole scan queued for replay without its source", () =>
+  withDirectory(async (directory) => {
+    const server = makeServer();
+    const unacknowledged = new Set<string>();
+    let offline = true;
+    const listener = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (!request.url.endsWith("/batches")) return server.handler(request);
+        const digest = sha256Hex(await request.clone().text());
+        const response = await server.handler(request);
+        if (offline) {
+          unacknowledged.add(digest);
+          return new Response("Lost acknowledgement", { status: 409 });
+        }
+        unacknowledged.delete(digest);
+        return response;
+      },
+    });
+    try {
+      const file = await writeRollout(directory, listener.url.origin);
+      const first = await runCli(directory, [...syncArgs, "--push-during-scan"]);
+      expect(first.exitCode).toBe(1);
+      expect(first.stdout).toContain("Found 2,001 new records");
+      expect(first.stderr).toContain("409");
+      expect(server.tombstoneQueries).toEqual([]);
+      expect(unacknowledged.size).toBeGreaterThan(0);
+      expect(server.seenRecords.length).toBeLessThanOrEqual(1000);
+
+      offline = false;
+      await rename(file, `${file}.old`);
+      const retry = await runCli(directory, syncArgs);
+      expect(retry.exitCode).toBe(0);
+      expect(retry.stdout).toContain("No new records");
+      expect(retry.stdout).toContain("Pushed 2,001 records");
+      expect(unacknowledged.size).toBe(0);
+      expect(new Set(server.seenRecords).size).toBe(2001);
+      expect(server.seenRecords).toHaveLength(2001);
+      expect(server.tombstoneQueries).toEqual([null]);
+    } finally {
+      await listener.stop(true);
+      await server.dispose();
+    }
+  }));
 
 test("a batch whose ack is lost is retried with the same id and applied once", async () => {
   const server = makeServer();
@@ -200,7 +356,7 @@ test("large outboxes are pushed in concurrent batches and every record lands onc
   expect(summary.batches).toBe(3);
   expect(summary.accepted).toBe(1200);
   expect(summary.pending).toBe(0);
-  expect([...server.seenRecords].sort()).toEqual([...keys].sort());
+  expect(server.seenRecords.toSorted()).toEqual(keys.toSorted());
   await server.dispose();
 });
 
@@ -235,7 +391,7 @@ test("a batch the server refuses is split until the refused record is set aside"
     }),
   );
   expect(summary).toEqual({ accepted: 4, refused: 1, pending: 0, rejected: [["bad", "refused"]] });
-  expect([...server.seenRecords].sort()).toEqual(["a", "b", "c", "d"]);
+  expect(server.seenRecords.toSorted()).toEqual(["a", "b", "c", "d"]);
   await server.dispose();
 });
 
@@ -324,7 +480,7 @@ test("replayed tombstones count once while later deletions in the same milliseco
         const replay = yield* pushAs("test");
         return {
           counts: [first.tombstones, second.tombstones, replay.tombstones],
-          keys: [...(yield* state.tombstonedKeys("claude"))].sort(),
+          keys: [...(yield* state.tombstonedKeys("claude"))].toSorted(),
         };
       }),
     );
