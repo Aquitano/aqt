@@ -122,11 +122,12 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       : sql`f.family not in (select family from families where conversation_key = any(string_to_array(${query.asking}, ' ')))`,
   );
   // One hit per family: a session, its subagents, and its forks, which Claude Code starts with a copy of the
-  // original's messages and so with the same first timestamp.
+  // original's messages and so with the same first timestamp. Elsewhere an equal start is a coincidence.
   return yield* db.execute<Match>(
     sql`
     with originals as (
-      select *, first_value(id) over (partition by provider, started_at order by id) as original
+      select *, case when provider = 'claude'
+        then first_value(id) over (partition by provider, started_at order by id) else id end as original
       from conversations
     ), families as (
       select c.*, coalesce(top.original, parent.original, c.original) as family

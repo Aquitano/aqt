@@ -228,6 +228,13 @@ dbTest("many matching commands hide neither the other sessions nor the reply", f
   ]);
 });
 
+dbTest("sessions that start together share a hit only as forks in Claude Code", function* () {
+  const ids = yield* insertConversations({ provider: "cursor" }, { provider: "cursor" });
+  for (const id of ids)
+    yield* insertMessages(id ?? "", [{ role: "user", text: "Raise the flag", parts: whole }]);
+  expect((yield* find({ query: "flag" })).hits).toHaveLength(2);
+});
+
 dbTest("every excerpt shows its match when ten hits share the space", function* () {
   const wide = "灯".repeat(600);
   const start = Date.parse("2026-09-21T10:00:00Z");
