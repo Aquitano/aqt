@@ -199,6 +199,23 @@ dbTest("a hit carries what an agent needs to judge it, within the size limit", f
   expect((yield* find({ query: "\" ? ' \\ (" })).hits).toEqual([]);
 });
 
+dbTest("read starts at how the session ended, not at its last reply", function* () {
+  const id = yield* insertConversation();
+  const minute = (value: number) => new Date(Date.parse("2026-09-21T10:00:00Z") + value * 60_000);
+  yield* insertMessages(id, [
+    { role: "user", text: "Build the lamp", parts: whole, createdAt: minute(1) },
+    { text: "Building.", parts: whole, createdAt: minute(3) },
+    { messageKey: "build", text: "lamp build", parts: [callPart(0)], createdAt: minute(4) },
+    // A Claude Code subagent's message follows the main thread's and was written earlier.
+    { text: "Subagent report.", parts: whole, createdAt: minute(2) },
+  ]);
+  yield* insertTools(id, [
+    { messageKey: "build", name: "Bash", output: "EBULB: no glass", status: "error" },
+  ]);
+  const { items } = yield* readSession(id, {});
+  expect(items.at(-1)?.text).toContain("[failed output] EBULB: no glass");
+});
+
 dbTest("read pages through a session without an empty page or a lost character", function* () {
   const id = yield* insertConversation({ title: "Lamp" });
   const long = "ж🗼".repeat(30_000);

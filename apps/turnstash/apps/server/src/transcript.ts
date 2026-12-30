@@ -119,7 +119,9 @@ export const fitted = <A>(most: number, maxBytes: number, build: (chars: number)
   return build(low);
 };
 
-// Messages of Claude Code subagents follow the main thread's in seq, so time tells which reply came last.
+// Messages of Claude Code subagents follow the main thread's in seq, so time tells which one came last.
+const latestFirst = [desc(messages.createdAt), desc(messages.seq)];
+
 export const lastReply = Effect.fn("Transcript.lastReply")(function* (id: string) {
   const [reply] = yield* messageRows(
     and(
@@ -127,11 +129,18 @@ export const lastReply = Effect.fn("Transcript.lastReply")(function* (id: string
       eq(messages.role, "assistant"),
       sql`jsonb_path_exists(${messages.parts}, '$[*] ? (@.type == "text")')`,
     ),
-    [desc(messages.createdAt), desc(messages.seq)],
+    latestFirst,
     1,
   );
   return reply;
 });
+
+const shownIn = (id: string) =>
+  and(
+    eq(messages.conversationId, id),
+    ne(messages.role, "system"),
+    or(ne(messages.role, "tool"), ne(messages.text, "")),
+  );
 
 const page = Effect.fn("Transcript.page")(function* (
   id: string,
@@ -139,11 +148,7 @@ const page = Effect.fn("Transcript.page")(function* (
   earlier: number,
   later: number,
 ) {
-  const shown = and(
-    eq(messages.conversationId, id),
-    ne(messages.role, "system"),
-    or(ne(messages.role, "tool"), ne(messages.text, "")),
-  );
+  const shown = shownIn(id);
   const upTo = yield* messageRows(
     and(shown, lte(messages.seq, at)),
     [desc(messages.seq)],
@@ -167,7 +172,13 @@ export const readSession = Effect.fn("Transcript.read")(function* (id: string, q
   const offset = query.textOffset ?? 0;
   const limit =
     query.textOffset === undefined ? Math.min(query.limit ?? defaultItems, readLimits.items) : 1;
-  const end = (yield* lastReply(id))?.seq ?? 2_147_483_647;
+  const [latest] = yield* db
+    .select({ seq: messages.seq })
+    .from(messages)
+    .where(shownIn(id))
+    .orderBy(...latestFirst)
+    .limit(1);
+  const end = latest?.seq ?? 2_147_483_647;
   // What follows a match usually matters more than what led to it.
   const lead = 1 + Math.floor((limit - 1) / 4);
   let found = yield* query.after !== undefined
