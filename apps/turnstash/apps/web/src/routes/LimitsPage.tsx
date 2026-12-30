@@ -391,7 +391,7 @@ const LimitCard = ({
             )}
             <span>
               {open === null
-                ? `It reset ${relativeTime(latest.resetsAt)}, and nothing has been read since. Latest reading ${relativeTime(latest.lastObservedAt)}, at ${percent(latest.usedPercent)} used.`
+                ? `It reset ${relativeTime(latest.resetsAt)}, and no open window has been reported since. Its last reading was ${relativeTime(latest.lastObservedAt)}, at ${percent(latest.usedPercent)} used.`
                 : `${percent(open.usedPercent)} used with ${percent((pace?.elapsedShare ?? 0) * 100)} of the window gone. Latest reading ${relativeTime(open.lastObservedAt)}.`}
             </span>
           </div>
