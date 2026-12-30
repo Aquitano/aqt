@@ -24,6 +24,7 @@ import {
 import { hostEnvFromProcess, omitInlineImages } from "@aqt/turnstash-core";
 import { Config, DateTime, Effect, Option, Predicate, Record, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { HttpClientError } from "effect/http";
 
 import { agentPaths, readConfig } from "./config.ts";
 import { type ApiClient, apiClientFor } from "./push.ts";
@@ -51,7 +52,7 @@ const tokenHint =
   "Create an API token with the read scope in Settings > Tokens, then set TURNSTASH_READ_TOKEN or pass --token.";
 
 // The read API answers every refused bearer token with the same reason, so the hint covers each cause.
-const refused = `The server refused this token. Reading needs an API token with the read scope; the machine token used by sync cannot read the archive. ${tokenHint}`;
+const refused = `The server refused this token. Do not retry. Reading needs an API token with the read scope; the machine token used by sync cannot read the archive. ${tokenHint}`;
 
 export const explainFailures = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -60,6 +61,13 @@ export const explainFailures = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
     Effect.catchIf(Schema.is(NotFound), (error) =>
       Effect.fail(new ArchiveError({ message: `The server has no ${error.entity} ${error.id}` })),
+    ),
+    Effect.catchIf(
+      (error) => HttpClientError.isHttpClientError(error) && error.response?.status === 404,
+      () =>
+        Effect.fail(
+          new ArchiveError({ message: "This server is older than the CLI. Upgrade it." }),
+        ),
     ),
   );
 
@@ -135,7 +143,7 @@ const sessionId = Argument.String("id").pipe(
 
 export const clientFor = Effect.fn("Archive.client")(function* (
   flags: Pick<Connection, "server" | "token">,
-  options: { readonly retry?: boolean } = {},
+  options?: Parameters<typeof apiClientFor>[2],
 ) {
   const serverUrl = yield* Option.match(flags.server, {
     onSome: Effect.succeed,

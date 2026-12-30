@@ -12,6 +12,7 @@ import {
   decodeInput,
   findDescription,
   findParameters,
+  lookupRequest,
   lookups,
   readDescription,
   readParameters,
@@ -122,7 +123,7 @@ export const mcp = Command.make(
   "mcp",
   { server: connection.server, token: connection.token },
   Effect.fn("cli.mcp")(function* (flags) {
-    const { client } = yield* clientFor(flags, { retry: false });
+    const { client } = yield* clientFor(flags, lookupRequest);
     yield* Layer.launch(
       McpServer.layerStdio({
         name: "turnstash",

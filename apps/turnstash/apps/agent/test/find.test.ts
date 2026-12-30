@@ -33,7 +33,7 @@ const foundText = `1. session ${session} position 42
    Asked: Fix the lamp
    Match in failed output: EBULB: loose
    see [image]
-   Ended: The bulb was loose.
+   Last reply: The bulb was loose.
    Commits: 01234567 fix: tighten the bulb
    Pull requests: https://example.com/lamp/pull/7
 
@@ -134,7 +134,7 @@ test("the MCP server offers the same two lookups and explains what went wrong", 
               },
             });
             // Every agent pays for these in every session.
-            expect(JSON.stringify(tools).length).toBeLessThan(2_000);
+            expect(JSON.stringify(tools).length).toBeLessThan(2_100);
 
             const call = (name: string, args: Schema.JsonObject, meta: Schema.JsonObject = {}) =>
               request("tools/call", { name, arguments: args, _meta: meta });

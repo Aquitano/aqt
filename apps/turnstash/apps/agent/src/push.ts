@@ -8,12 +8,11 @@ import {
   type WireRecord,
 } from "@aqt/turnstash-core";
 import { Effect, Option, type Redacted, Result, Schedule, type Types } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 
 import { AgentState } from "./state.ts";
 
-const requestTimeout = "2 minutes";
 const retryPolicy = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 
 // Retrying resends the request, so callers whose request is not idempotent (enrolment) or who
@@ -21,7 +20,10 @@ const retryPolicy = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 export const apiClientFor = (
   serverUrl: string,
   token: Redacted.Redacted,
-  options: { readonly retry?: boolean } = {},
+  {
+    retry = true,
+    timeout = "2 minutes",
+  }: { readonly retry?: boolean; readonly timeout?: "30 seconds" | "2 minutes" } = {},
 ) =>
   HttpApiClient.make(Api, {
     baseUrl: serverUrl,
@@ -31,23 +33,29 @@ export const apiClientFor = (
         HttpClient.transform((response, request) =>
           response.pipe(
             Effect.timeoutOrElse({
-              duration: requestTimeout,
+              duration: timeout,
               orElse: () =>
                 Effect.fail(
                   new HttpClientError.HttpClientError({
                     reason: new HttpClientError.TransportError({
                       request,
-                      description: `no response within ${requestTimeout}`,
+                      description: `no response within ${timeout}`,
                     }),
                   }),
                 ),
             }),
+            // A web page means that nothing behind this URL knows the endpoint.
+            Effect.map((answer) =>
+              answer.status === 200 && answer.headers["content-type"]?.startsWith("text/html")
+                ? HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+                : answer,
+            ),
           ),
         ),
       );
-      return options.retry === false
-        ? timed
-        : timed.pipe(HttpClient.retryTransient({ schedule: retryPolicy, times: 5 }));
+      return retry
+        ? timed.pipe(HttpClient.retryTransient({ schedule: retryPolicy, times: 5 }))
+        : timed;
     },
   });
 
