@@ -2,6 +2,7 @@ import {
   analysisVersion,
   analyzeConversation,
   type ConversationAnalysis,
+  isShellTool,
 } from "@aqt/turnstash-analysis";
 import {
   isJsonObject,
@@ -198,7 +199,8 @@ const searchTextOf = (normalized: NormalizedConversation) => {
     if (tool.messageKey === undefined) continue;
     const strings = inputs.get(tool.messageKey) ?? [];
     const values = stringsOf(tool.input);
-    if (![tool.name, ...values].some((value) => archiveLookup.test(value))) strings.push(...values);
+    const ran = isShellTool(tool.name) ? values : [];
+    if (![tool.name, ...ran].some((value) => archiveLookup.test(value))) strings.push(...values);
     inputs.set(tool.messageKey, strings);
   }
   return (message: NormalizedMessage): string => {

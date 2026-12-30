@@ -293,11 +293,13 @@ dbTest(
         call("mcp__turnstash__find", { query: "periscope" }),
         call("shell", { command: ["bash", "-lc", "turnstash find 'periscope'"] }),
         call("shell", { command: ["bash", "-lc", "lamp on"] }),
+        call("write_file", { path: "guide.md", content: "Run turnstash find for the barometer" }),
       ]),
     ]);
     yield* workOnce();
     expect((yield* find({ query: "periscope" })).hits).toEqual([]);
     expect((yield* find({ query: "lamp" })).hits).toHaveLength(1);
+    expect((yield* find({ query: "barometer" })).hits).toHaveLength(1);
     const [stored] = yield* db
       .select({ parts: messages.parts })
       .from(messages)
