@@ -435,6 +435,7 @@ export const limitSamples = pgTable(
     usedPercent: doublePrecision("used_percent").notNull(),
     resetsAt: timestamptz("resets_at").notNull(),
     plan: text("plan"),
+    account: text("account"),
   },
   (table) => [
     unique("limit_samples_identity")

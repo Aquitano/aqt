@@ -1,4 +1,5 @@
 import {
+  accountKeyOf,
   type HostEnv,
   isoTimestampOf,
   type LimitReading,
@@ -15,13 +16,15 @@ const UsageWindow = Schema.Struct({
 });
 
 // Claude Code refreshes this cache itself, so the agent needs neither its OAuth token nor the network to read it.
-// Decoding names only the fields sent on, so nothing else in the file can leave the machine.
+// Decoding names only the fields used, and the account ids leave the machine as a hash, so nothing else in the
+// file can.
 const ClaudeState = Schema.fromJsonString(
   Schema.Struct({
     cachedUsageUtilization: Schema.optional(
       Schema.NullOr(
         Schema.Struct({
           fetchedAtMs: Schema.Finite,
+          accountUuid: Schema.optional(Schema.NullOr(Schema.String)),
           utilization: Schema.Struct({
             five_hour: Schema.optional(Schema.NullOr(UsageWindow)),
             seven_day: Schema.optional(Schema.NullOr(UsageWindow)),
@@ -32,6 +35,8 @@ const ClaudeState = Schema.fromJsonString(
     oauthAccount: Schema.optional(
       Schema.NullOr(
         Schema.Struct({
+          accountUuid: Schema.optional(Schema.NullOr(Schema.String)),
+          organizationUuid: Schema.optional(Schema.NullOr(Schema.String)),
           organizationRateLimitTier: Schema.optional(Schema.NullOr(Schema.String)),
         }),
       ),
@@ -52,6 +57,14 @@ export const claudeLimitReadings = (text: string): ReadonlyArray<LimitReading> =
     onSome: ({ cachedUsageUtilization: cache, oauthAccount }) => {
       const observedAt = isoTimestampOf(cache?.fetchedAtMs);
       if (cache === null || cache === undefined || observedAt === undefined) return [];
+      const signedIn = oauthAccount?.accountUuid;
+      // After a switch of accounts the cache still holds the previous one's usage until Claude Code refreshes it.
+      if (cache.accountUuid != null && signedIn != null && cache.accountUuid !== signedIn)
+        return [];
+      const account =
+        signedIn == null
+          ? {}
+          : { account: accountKeyOf(signedIn, oauthAccount?.organizationUuid ?? "") };
       const plan = oauthAccount?.organizationRateLimitTier;
       return windowsOfClaude.flatMap(({ key, windowMinutes }): ReadonlyArray<LimitReading> => {
         const window = cache.utilization[key];
@@ -65,6 +78,7 @@ export const claudeLimitReadings = (text: string): ReadonlyArray<LimitReading> =
             usedPercent: Math.min(100, Math.max(0, window.utilization)),
             resetsAt,
             ...(plan === null || plan === undefined ? {} : { plan }),
+            ...account,
           },
         ];
       });
