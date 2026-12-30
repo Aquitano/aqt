@@ -23,6 +23,8 @@ import {
 export interface JsonlCheckpoint {
   readonly byteOffset: number;
   readonly prefixHash?: string | undefined;
+  /** How many bytes `turnstash strip` took out before the offset. */
+  readonly strippedBytes?: number | undefined;
 }
 
 export interface JsonlExtraction {
@@ -33,6 +35,17 @@ export interface JsonlExtraction {
 }
 
 const newline = 0x0a;
+
+/**
+ * Ends each record that `turnstash strip` shortened, with the length its line had. A record's key is its
+ * offset, so this keeps the keys of the records after it, and shows that the server has the full record.
+ */
+const strippedField = /[,{]"strippedBytes":(\d+)\}$/;
+export const originalLength = (line: string): number | undefined => {
+  const end = line.lastIndexOf("}") + 1;
+  const match = strippedField.exec(line.slice(Math.max(0, end - 48), end));
+  return match ? Number(match[1]) : undefined;
+};
 
 export class CompressedFileUnreadable extends Schema.TaggedError<CompressedFileUnreadable>()(
   "CompressedFileUnreadable",
@@ -158,6 +171,7 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
   const offset = checkpoint.byteOffset;
   const file = yield* compression === "zstd" ? openZstd(absolutePath) : openFile(absolutePath);
   let start = 0;
+  let removed = checkpoint.strippedBytes ?? 0;
   let hash = createHash("sha256");
   if (offset > 0 && file.size >= BigInt(offset) && checkpoint.prefixHash !== undefined) {
     const chunk = new Uint8Array(64 * 1024);
@@ -172,6 +186,7 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       hash = createHash("sha256");
     }
   }
+  if (start === 0) removed = 0;
   const page = (rest: Partial<Omit<JsonlExtraction, "checkpoint">>): JsonlExtraction => ({
     records: [],
     skipped: [],
@@ -180,7 +195,11 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
     checkpoint:
       start === 0
         ? { byteOffset: 0 }
-        : { byteOffset: start, prefixHash: hash.copy().digest("hex") },
+        : {
+            byteOffset: start,
+            prefixHash: hash.copy().digest("hex"),
+            ...(removed === 0 ? {} : { strippedBytes: removed }),
+          },
   });
 
   return Effect.fn("Extract.jsonlPage")(function* (options: Partial<ExtractionLimits> = {}) {
@@ -196,8 +215,11 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       const lineEnd = bytes[i - 1] === 0x0d ? i - 1 : i;
       if (lineEnd > lineStart) {
         const payload = decoder.decode(bytes.subarray(lineStart, lineEnd));
-        if (payload.trim().length > 0) {
-          records.push({ streamId, recordKey: RecordKey.make(String(start + lineStart)), payload });
+        const original = originalLength(payload);
+        if (original !== undefined) removed += original - (i + 1 - lineStart);
+        else if (payload.trim().length > 0) {
+          const recordKey = RecordKey.make(String(start + lineStart + removed));
+          records.push({ streamId, recordKey, payload });
         }
       }
       lineStart = i + 1;
@@ -210,11 +232,16 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       const extended = hash.copy().update(bytes.subarray(0, limits.maxBytes));
       const end = yield* endOfLine(file, start + limits.maxBytes, extended);
       if (end === null) return page({});
-      const recordKey = RecordKey.make(String(start));
+      const recordKey = RecordKey.make(String(start + removed));
       const payload = yield* fittedLine(file, start, end, limits.maxBytes);
+      const original = payload === undefined ? undefined : originalLength(payload);
       const bytesRead = end - start;
       start = end;
       hash = extended;
+      if (original !== undefined) {
+        removed += original - bytesRead;
+        return page({ hasMore: BigInt(end) < file.size });
+      }
       return page({
         ...(payload === undefined
           ? { skipped: [{ recordKey, bytes: bytesRead }] }

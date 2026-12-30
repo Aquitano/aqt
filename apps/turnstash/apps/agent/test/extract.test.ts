@@ -202,6 +202,20 @@ test("a paged JSONL reader stops when the file shrinks between pages", () =>
     expect(page.hasMore).toBe(false);
   }));
 
+test("a stripped record is not read again, and the records after it keep their keys", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "session.jsonl");
+    const stripped = '{"a":1,"strippedBytes":1000}';
+    await Bun.write(path, `{}\n${stripped}\n{"b":2}\n${stripped}     \n{"c":3}\n`);
+    const keysOf = async (checkpoint: JsonlCheckpoint, limits: Partial<ExtractionLimits> = {}) => {
+      const page = await readJsonl(path, checkpoint, limits);
+      return { ...page, keys: page.records.map((record) => String(record.recordKey)) };
+    };
+    expect((await keysOf({ byteOffset: 0 })).keys).toEqual(["0", "1003", "2011"]);
+    const first = await keysOf({ byteOffset: 0 }, { maxRecords: 2 });
+    expect((await keysOf(first.checkpoint)).keys).toEqual(["2011"]);
+  }));
+
 test("a zstd JSONL file pages with the keys and checkpoint of the file it was compressed from", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");

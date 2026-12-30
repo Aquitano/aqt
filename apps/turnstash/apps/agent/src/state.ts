@@ -24,6 +24,7 @@ const streamColumns = `
   last_scanned_at TEXT NOT NULL,
   fingerprint TEXT,
   prefix_hash TEXT,
+  stripped_bytes INTEGER NOT NULL DEFAULT 0,
   UNIQUE (provider, stream_id)
 `;
 
@@ -93,6 +94,7 @@ const addedColumns: ReadonlyArray<{ table: string; column: string; definition: s
   { table: "streams", column: "prefix_hash", definition: "TEXT" },
   { table: "outbox_rejections", column: "agent_version", definition: "TEXT" },
   { table: "record_hashes", column: "source_hash", definition: "TEXT" },
+  { table: "streams", column: "stripped_bytes", definition: "INTEGER NOT NULL DEFAULT 0" },
 ];
 
 const OutboxRow = Schema.Struct({ ...WireRecord.fields, id: Schema.Natural });
@@ -210,13 +212,31 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       "streamCheckpoint",
       (provider: ProviderId, streamId: StreamId): JsonlCheckpoint => {
         const row = db
-          .query<{ byteOffset: number; prefixHash: string | null }, [string, string]>(
-            `SELECT byte_offset AS byteOffset, prefix_hash AS prefixHash
+          .query<
+            { byteOffset: number; prefixHash: string | null; strippedBytes: number },
+            [string, string]
+          >(
+            `SELECT byte_offset AS byteOffset, prefix_hash AS prefixHash, stripped_bytes AS strippedBytes
              FROM streams WHERE provider = ? AND stream_id = ?`,
           )
           .get(provider, streamId);
-        return { byteOffset: row?.byteOffset ?? 0, prefixHash: row?.prefixHash ?? undefined };
+        return {
+          byteOffset: row?.byteOffset ?? 0,
+          prefixHash: row?.prefixHash ?? undefined,
+          strippedBytes: row?.strippedBytes || undefined,
+        };
       },
+    ),
+    // Records of a stream that wait, were refused or were too large to read.
+    unsentCount: operation(
+      "unsentCount",
+      (provider: ProviderId, streamId: StreamId) =>
+        db
+          .query<{ n: number }, [string, string]>(
+            `SELECT (SELECT count(*) FROM outbox WHERE provider = ?1 AND stream_id = ?2)
+               + (SELECT count(*) FROM skipped_records WHERE provider = ?1 AND stream_id = ?2) AS n`,
+          )
+          .get(provider, streamId)?.n ?? 0,
     ),
     fingerprints: operation("fingerprints", (provider: ProviderId) => {
       const rows = db
@@ -265,10 +285,10 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       ) => {
         const upsertStream = db.query<
           { id: number },
-          [string, string, number, string, string | null]
+          [string, string, number, string, string | null, number]
         >(
-          `INSERT INTO streams (provider, stream_id, byte_offset, last_scanned_at, prefix_hash) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(provider, stream_id) DO UPDATE SET byte_offset = excluded.byte_offset, last_scanned_at = excluded.last_scanned_at, prefix_hash = excluded.prefix_hash
+          `INSERT INTO streams (provider, stream_id, byte_offset, last_scanned_at, prefix_hash, stripped_bytes) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(provider, stream_id) DO UPDATE SET byte_offset = excluded.byte_offset, last_scanned_at = excluded.last_scanned_at, prefix_hash = excluded.prefix_hash, stripped_bytes = excluded.stripped_bytes
            RETURNING id`,
         );
         const upsertRecord = db.query(
@@ -301,6 +321,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             checkpoint.byteOffset,
             scannedAt,
             checkpoint.prefixHash ?? null,
+            checkpoint.strippedBytes ?? 0,
           );
           if (stream === null) throw new Error("stream upsert returned no row");
           for (const { recordKey, bytes } of skipped)
