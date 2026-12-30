@@ -27,7 +27,7 @@ The server keeps the redacted records, normalizes them into conversations, messa
 
 ## Server
 
-The server needs Postgres 17 with the `pg_search` extension for BM25 search. The `paradedb/paradedb` image ships it, and migrations fail without it. Search matches message text and the string values of each message's tool call inputs, such as shell commands and file paths. Tool output has an index of its own, and a match in it is listed on the message that made the call, with the role `tool`. Output whose execution names no message stays in the message text. Both indexes split identifiers into their words, so `normalize` finds `normalizeConversation` and `records` finds `source_records`, while the whole identifier still matches only where its words are adjacent.
+The server needs Postgres 17 with the `pg_search` extension for BM25 search. The `paradedb/paradedb` image ships it, and migrations fail without it. Search matches message text and the string values of each message's tool call inputs, such as shell commands and file paths. Output of failed tool calls has an index of its own, and a match in it is listed on the message that made the call, with the role `tool`. Output whose execution names no message stays in the message text. Successful output, system prompts and the transcripts that Codex's approval reviews paste are archived but not searched: they took most of the index and pushed the right session down. Both indexes split identifiers into their words, so `normalize` finds `normalizeConversation` and `records` finds `source_records`, while the whole identifier still matches only where its words are adjacent.
 
 Follow the [VPS deployment runbook](deploy/README.md) to pull a GitHub-built image, configure HTTPS and authentik, and back up or restore the database. A source-build option is also available.
 
@@ -146,7 +146,7 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation. Type part of a title, project, branch, session ID or linked T3 thread. Use the arrow keys to pick a conversation, or press Enter on the first action to search messages across all time.
 
-**Search** includes tool inputs and outputs. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
+**Search** includes tool inputs and the output of failed calls. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
 
 The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
 

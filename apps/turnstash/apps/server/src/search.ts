@@ -31,7 +31,7 @@ const snippets = Effect.fn("Search.snippets")(function* (
     sql`
       select id, paradedb.snippet(${sql.identifier(field)}, max_num_chars => 300) as snippet
       from ${table}
-      where id @@@ ${matches(field, query)} and id = any(${sql.param(ids)}::uuid[])`,
+      where ${field === "output" ? sql`status = 'error' and` : sql``} id @@@ ${matches(field, query)} and id = any(${sql.param(ids)}::uuid[])`,
     "objects",
   );
 });
@@ -91,7 +91,7 @@ export const search = Effect.fn("Search.run")(function* (query: SearchQuery) {
     from tool_executions join messages on messages.conversation_id = tool_executions.conversation_id
       and messages.message_key = tool_executions.message_key
     ${project}
-    where tool_executions.id @@@ ${matches("output", query.q)} and ${shared ?? sql`true`}`;
+    where tool_executions.status = 'error' and tool_executions.id @@@ ${matches("output", query.q)} and ${shared ?? sql`true`}`;
   const includeTools = query.role === undefined || query.role === "tool";
   const order = orders[query.order ?? "relevance"];
   // Each message has just one text hit. Only tool hits can move it up after the two rankings merge.
