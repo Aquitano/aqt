@@ -102,6 +102,28 @@ export const sessions: ReadonlyArray<EvalSession> = [
     }),
   ),
   {
+    name: "loom-build",
+    says: [
+      { user: "Build the loom.", reply: "Building." },
+      {
+        command: "loom build 2>&1 | tail -2",
+        output: "src/warp.ts: error TS2741: Property 'weft' is missing\nbuild stopped",
+      },
+      { reply: "It builds now. The treadle setting in D:\\loom\\heddle\\Shuttle.ts was stale." },
+    ],
+  },
+  {
+    name: "loom-lookup",
+    says: [
+      { user: "Did we see this before?", reply: "Looking." },
+      {
+        command: "mcp",
+        output:
+          "1. session 5b0d4c55-1d5b-4f43-9a5e-2f7f3c1e8a10 position 3\n   Match in output: error TS2741: Property 'weft' is missing",
+      },
+    ],
+  },
+  {
     name: "sprocket",
     says: [
       {
@@ -163,6 +185,20 @@ export const cases: ReadonlyArray<EvalCase> = [
     within: 1,
     source: "failed output",
     absent: ["tide-green-1", "tide-green-2", "tide-green-3"],
+  },
+  {
+    id: "an error is found in the output of a command that succeeded, but not where an earlier lookup printed it",
+    query: "error TS2741: Property 'weft' is missing",
+    session: "loom-build",
+    within: 1,
+    source: "output",
+    absent: ["loom-lookup"],
+  },
+  {
+    id: "a Windows path from another machine finds the file",
+    query: "C:\\Users\\me\\heddle\\Shuttle.ts",
+    session: "loom-build",
+    within: 1,
   },
   {
     id: "forks and subagents share one hit with their session",

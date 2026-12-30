@@ -81,7 +81,7 @@ export const SearchPage = () => {
     <Page>
       <FilterBar
         title="Search"
-        note="Find messages, commands, file paths and failed tool output across your archive."
+        note="Find messages, commands, file paths and errors in tool output across your archive."
         selection={{
           period,
           provider: provider ?? null,

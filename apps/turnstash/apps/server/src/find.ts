@@ -20,6 +20,7 @@ import {
   t3Threads,
 } from "./db/schema.ts";
 import { dateWindow } from "./filters.ts";
+import { isSearchedOutput, showsError } from "./searched-output.ts";
 import {
   boundary,
   cut,
@@ -34,8 +35,9 @@ const defaultSessions = 5;
 const staleAfterMs = 3 * 86_400_000;
 const maxWords = 24;
 const weighedMessages = 500;
-// Commands repeat paths and file names, and BM25 favours them for being short. Prose says what happened.
-const bareCommandWeight = 0.7;
+// Commands repeat paths and file names, and BM25 favours them for being short. An error in successful output is
+// often only quoted in code or a log. Prose and failures say what happened.
+const faintWeight = 0.7;
 const excerptChars = 700;
 const shownLinks = 3;
 
@@ -139,22 +141,22 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       left join originals parent on parent.id = c.parent_id
       left join originals top on top.id = parent.parent_id
     ), hits as (
-      select conversation_id, id as message_id, false as tool, paradedb.score(id) as score
+      select conversation_id, id as message_id, false as tool, false as failed, paradedb.score(id) as score
       from messages where id @@@ ${matching("text")}
       union all
-      select t.conversation_id, m.id, true, paradedb.score(t.id)
+      select t.conversation_id, m.id, true, t.status = 'error', paradedb.score(t.id)
       from tool_executions t
       join messages m on m.conversation_id = t.conversation_id and m.message_key = t.message_key
-      where t.status = 'error' and t.id @@@ ${matching("output")}
+      where ${isSearchedOutput(sql`t`)} and t.id @@@ ${matching("output")}
     ), nearest as (
-      select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.score
+      select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.failed, hits.score
       from hits join families f on f.id = hits.conversation_id
       where ${wanted}
       order by hits.score desc limit ${weighedMessages}
     ), weighed as (
       select nearest.*, case
-        when tool or jsonb_path_exists(m.parts, '$[*] ? (@.type == "text")') then score
-        else score * ${bareCommandWeight}::float8
+        when failed or not tool and jsonb_path_exists(m.parts, '$[*] ? (@.type == "text")') then score
+        else score * ${faintWeight}::float8
       end as weight
       from nearest join messages m on m.id = nearest.message_id
     ), sessions as (
@@ -225,9 +227,11 @@ const describe = Effect.fn("Find.describe")(function* (match: Match, words: Read
   const [row] = yield* messageRows(eq(messages.id, messageId), [], 1);
   if (session === undefined || row === undefined) return [];
   const [passages = []] = yield* passagesOf(id, [row]);
-  // Successful output is not searched, so it cannot be why this message matched.
+  // Output without an error is not searched, so it cannot be why this message matched.
   const { source, text } = excerptOf(
-    passages.filter((passage) => passage.source !== "output" || row.role === "tool"),
+    passages.filter(
+      (passage) => passage.source !== "output" || row.role === "tool" || showsError(passage.text),
+    ),
     words,
   );
   const reply = yield* lastReply(id);
@@ -292,11 +296,11 @@ export const find = Effect.fn("Find.run")(function* (query: FindQuery) {
       request: cut(hit.request, chars * 0.35),
       excerpt: cut(hit.excerpt, chars),
       outcome: hit.outcome === null ? null : cut(hit.outcome, chars * 0.7),
+      commits: hit.commits.slice(0, links),
+      pullRequests: hit.pullRequests.slice(0, links),
     })),
     staleMachines: staleMachines.flatMap(({ name, lastSeenAt }) =>
       lastSeenAt === null ? [] : [{ name, lastSeenAt: lastSeenAt.toISOString() }],
     ),
-      commits: hit.commits.slice(0, links),
-      pullRequests: hit.pullRequests.slice(0, links),
   }));
 }, inReadSnapshot);
