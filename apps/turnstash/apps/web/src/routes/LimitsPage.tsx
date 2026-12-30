@@ -236,14 +236,15 @@ const LimitCard = ({
 }) => {
   const state = useSearch({ from: "/limits" });
   const navigate = useNavigate({ from: "/limits" });
-  const minutes = state.windows?.[limits.provider];
+  const cardKey = account === null ? limits.provider : accountKey(limits);
+  const minutes = state.windows?.[cardKey] ?? state.windows?.[limits.provider];
   const setMinutes = (window: number) =>
     void navigate({
       to: "/limits",
       search: {
         ...state,
-        windows: { ...state.windows, [limits.provider]: window },
-        ...(state.selectionProvider === limits.provider ? noSelection : {}),
+        windows: { ...state.windows, [cardKey]: window },
+        ...(state.selectionProvider === cardKey ? noSelection : {}),
       },
       resetScroll: false,
     });
@@ -280,9 +281,7 @@ const LimitCard = ({
   const remaining = open === null ? null : 100 - open.usedPercent;
   const span = spanFor(series.windowMinutes, weekOffset, anchorMs);
   const selection = drainSelectionOf(
-    state.selectionProvider === limits.provider &&
-      state.from !== undefined &&
-      state.to !== undefined
+    state.selectionProvider === cardKey && state.from !== undefined && state.to !== undefined
       ? { fromMs: state.from, toMs: state.to }
       : null,
     span,
@@ -294,7 +293,7 @@ const LimitCard = ({
       to: "/limits",
       search: {
         ...state,
-        selectionProvider: selected === null ? undefined : limits.provider,
+        selectionProvider: selected === null ? undefined : cardKey,
         from: selected?.fromMs,
         to: selected?.toMs,
       },
