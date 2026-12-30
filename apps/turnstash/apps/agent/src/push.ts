@@ -3,10 +3,11 @@ import {
   batchLimits,
   encodedJsonBytes,
   type IngestBatch,
-  type MachineId,
+  type IngestBatchMetadata,
   type Tombstone,
+  type WireRecord,
 } from "@aqt/turnstash-core";
-import { Effect, Option, type Redacted, Schedule } from "effect";
+import { Effect, Option, type Redacted, Result, Schedule, type Types } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 
@@ -92,30 +93,23 @@ const newestDeletion = (
 
 const batchesInFlight = 2;
 
-export const push = Effect.fn("Agent.push")(function* (
+type Identity = Omit<IngestBatchMetadata, "batchId">;
+type Report = (progress: PushProgress) => Effect.Effect<void>;
+
+const sendBatches = Effect.fn("Agent.sendBatches")(function* (
+  state: AgentState.Interface,
   client: ApiClient,
-  identity: { readonly machineId: MachineId; readonly agentVersion: string },
-  options: { readonly onProgress?: (progress: PushProgress) => Effect.Effect<void> } = {},
+  identity: Identity,
+  summary: Types.Mutable<PushSummary>,
+  onProgress?: Report,
 ) {
-  const state = yield* AgentState.Service;
-  // A refusal by an older agent may have been this agent's bug or a server since upgraded, so a new
-  // version gets one more try at everything an earlier one set aside.
-  const requeued = yield* state.retryRefused(identity.agentVersion);
-  const total = yield* state.pendingCount();
-  let sent = 0;
+  let sent = summary.accepted + summary.duplicates + summary.replaced + summary.refused;
+  const total = sent + (yield* state.pendingCount());
   const reportSent = (records: number) => {
     sent += records;
-    return options.onProgress?.({ sent, total }) ?? Effect.void;
+    return onProgress?.({ sent, total }) ?? Effect.void;
   };
-  const summary = {
-    batches: 0,
-    accepted: 0,
-    duplicates: 0,
-    replaced: 0,
-    refused: 0,
-    requeued,
-    tombstones: 0,
-  };
+  if (total > sent) yield* reportSent(0);
   // A refused batch is split in half until the record the server turns down is alone in its batch.
   let recordLimit: number = batchLimits.maxRecords;
   const send = Effect.fn("Agent.send")(function* (batch: IngestBatch) {
@@ -167,10 +161,61 @@ export const push = Effect.fn("Agent.push")(function* (
     Array.from({ length: batchesInFlight }, () => worker),
     { concurrency: batchesInFlight, discard: true },
   );
-  const since = yield* state.getMeta(tombstonesSinceKey);
-  const tombstones = yield* client.ingest.tombstones({ query: since === null ? {} : { since } });
-  summary.tombstones = yield* state.addTombstones(tombstones);
-  const newest = newestDeletion(tombstones, since);
-  if (newest !== null && newest !== since) yield* state.setMeta(tombstonesSinceKey, newest);
-  return summary satisfies PushSummary;
+});
+
+export const beginPush = Effect.fn("Agent.beginPush")(function* (
+  client: ApiClient,
+  identity: Identity,
+  options: { readonly retryRefused?: boolean } = {},
+) {
+  const state = yield* AgentState.Service;
+  const requeued = options.retryRefused ? yield* state.retryRefused() : null;
+  const summary = {
+    batches: 0,
+    accepted: 0,
+    duplicates: 0,
+    replaced: 0,
+    refused: 0,
+    requeued: 0,
+    tombstones: 0,
+  };
+  // Unless explicitly retried above, give refusals from older versions one more try.
+  let retryOlder = requeued === null;
+  const drain = Effect.fn("Agent.drain")(function* (onProgress?: Report) {
+    if (retryOlder) {
+      summary.requeued = yield* state.retryRefused(identity.agentVersion);
+      retryOlder = false;
+    }
+    yield* sendBatches(state, client, identity, summary, onProgress);
+  });
+
+  let bytes = 0;
+  let queued = 0;
+  let failure: Effect.Error<ReturnType<typeof drain>> | undefined;
+  const onCommit = Effect.fn("Agent.onCommit")(function* (
+    records: ReadonlyArray<WireRecord>,
+    onProgress?: Report,
+  ) {
+    if (failure !== undefined) return;
+    queued += records.length;
+    for (const record of records) bytes += Buffer.byteLength(record.payload);
+    if (bytes < batchLimits.maxBytes && queued < batchesInFlight * batchLimits.maxRecords) return;
+    // Keep collecting offline. A push error must not become a per-file scan warning.
+    const result = yield* Effect.result(drain(onProgress));
+    if (Result.isFailure(result)) failure = result.failure;
+    queued = 0;
+    bytes = 0;
+  });
+
+  const finish = Effect.fn("Agent.push")(function* (onProgress?: Report) {
+    if (failure !== undefined) return yield* Effect.fail(failure);
+    yield* drain(onProgress);
+    const since = yield* state.getMeta(tombstonesSinceKey);
+    const tombstones = yield* client.ingest.tombstones({ query: since === null ? {} : { since } });
+    summary.tombstones = yield* state.addTombstones(tombstones);
+    const newest = newestDeletion(tombstones, since);
+    if (newest !== null && newest !== since) yield* state.setMeta(tombstonesSinceKey, newest);
+    return summary satisfies PushSummary;
+  });
+  return { onCommit, finish, requeued };
 });
