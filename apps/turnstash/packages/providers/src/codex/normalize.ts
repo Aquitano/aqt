@@ -163,6 +163,27 @@ const outputTextOf = (value: Schema.Json | undefined): string | null => {
   return value === undefined || value === null ? null : JSON.stringify(value);
 };
 
+// The header Codex writes above an output; the text below it comes from the program and may say anything.
+const failedHeader =
+  /^(?:Script failed\nWall time |Exit code: (?!0\n)-?\d+\nWall time: |(?:Chunk ID: .*\n)?Wall time: .*\nProcess exited with code (?!0\n)-?\d+\n)/;
+
+// A command result a script printed whole, which starts a line of the script's output.
+const failedResult =
+  /^\{(?:"chunk_id":"[^"]*",)?"wall_time_seconds":[\d.e-]+,"exit_code":(?!0\b)-?\d+/m;
+
+const isNonzero = (exitCode: Schema.Json | undefined): boolean => (numberOf(exitCode) ?? 0) !== 0;
+
+const outputFailed = (output: string | null): boolean => {
+  if (output === null) return false;
+  if (failedHeader.test(output)) return true;
+  if (output.startsWith("Script ")) return failedResult.test(output);
+  // Older versions wrapped the output in JSON.
+  const metadata = output.startsWith('{"output":')
+    ? parseJsonObject(output)?.["metadata"]
+    : undefined;
+  return isObject(metadata) && isNonzero(metadata["exit_code"]);
+};
+
 const toolNameOf = (payload: Schema.JsonObject): string => {
   const name = stringOf(payload["name"]) ?? "unknown";
   const namespace = stringOf(payload["namespace"]);
@@ -258,6 +279,8 @@ const normalize = (
   const messages: Array<NormalizedMessage> = [];
   const messageKeys = new Set<string>();
   const tools = toolLog();
+  // Code-mode scripts whose output has not arrived, with the time each one started.
+  const openScripts = new Map<string, number>();
   const requests: Array<NormalizedRequest> = [];
   const requestKeys = new Set<string>();
 
@@ -320,6 +343,20 @@ const normalize = (
       [{ type: "tool_call", toolKey, name, input }],
     );
     tools.record(toolKey, { messageKey, name, input, status, startedAt: at });
+    if (name === "exec" || name === "wait") openScripts.set(toolKey, Date.parse(at));
+  };
+
+  // A script may print no exit code, and the event of a command it ran does not name the script.
+  // A command counts only when it started while exactly one script was open.
+  const handleCommandEnd = (payload: Schema.JsonObject) => {
+    const item = payload["item"];
+    const startedAtMs = numberOf(payload["started_at_ms"]);
+    if (!isObject(item) || item["type"] !== "CommandExecution" || startedAtMs === undefined) return;
+    if (!isNonzero(item["exit_code"])) return;
+    const candidates = [...openScripts].filter(([, openedAt]) => openedAt <= startedAtMs);
+    const [script] = candidates;
+    if (script !== undefined && candidates.length === 1)
+      tools.record(script[0], { status: "error" });
   };
 
   const closeTool = (envelope: Envelope, at: string) => {
@@ -327,7 +364,10 @@ const normalize = (
     const output = outputTextOf(envelope.payload["output"]);
     const opened = tools.get(toolKey);
     const status =
-      toolStatusOf(envelope.payload["status"]) ?? (opened?.status === "error" ? "error" : "ok");
+      outputFailed(output) || opened?.status === "error"
+        ? "error"
+        : (toolStatusOf(envelope.payload["status"]) ?? "ok");
+    openScripts.delete(toolKey);
     const messageKey = pushMessage(stringOf(envelope.payload["id"]) ?? envelope.key, "tool", at, [
       { type: "tool_result", toolKey, output, isError: status === "error" },
     ]);
@@ -465,6 +505,8 @@ const normalize = (
           const settings = envelope.payload["thread_settings"];
           settingsModel =
             (isObject(settings) ? stringOf(settings["model"]) : undefined) ?? settingsModel;
+        } else if (kind === "item_completed") {
+          handleCommandEnd(envelope.payload);
         } else if (kind === "token_count") {
           handleRateLimits(envelope, at);
           if (!hasUsageRecords) handleTokenCount(envelope, at);
@@ -529,7 +571,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const codexNormalizer: Normalizer = {
   id: "codex",
-  parserVersion: 6,
+  parserVersion: 7,
   conversationKeyOf: (streamId) => {
     const uuid = rolloutUuid.exec(streamId)?.[1];
     return uuid === undefined ? Option.none() : Option.some(uuid.toLowerCase());

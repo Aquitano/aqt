@@ -148,6 +148,130 @@ test("tool calls pair with their output and mcp calls keep the namespaced name",
   ]);
 });
 
+const at = (second: number) => `2026-09-20T10:59:${String(second).padStart(2, "0")}.000Z`;
+
+type RolloutRecord = readonly [type: string, payload: Schema.JsonObject];
+/** A rollout from its records, each a second after the one before. */
+const rolloutOf = (...records: ReadonlyArray<RolloutRecord>) =>
+  normalized(
+    records.map(([type, payload], index) =>
+      recordRow(
+        StreamId.make(`machine-a/jsonl/${guardian}`),
+        index,
+        JSON.stringify({ timestamp: at(index), ordinal: index, type, payload }),
+      ),
+    ),
+  );
+const called = (name: string, call_id = "call_1") =>
+  [
+    "response_item",
+    { type: "custom_tool_call", status: "completed", call_id, name, input: "" },
+  ] as const;
+const returned = (output: Schema.Json, call_id = "call_1") =>
+  ["response_item", { type: "custom_tool_call_output", call_id, output }] as const;
+
+const script = (header: string, text: string) => [
+  { type: "input_text", text: `${header}\nWall time 0.4 seconds\nOutput:\n` },
+  { type: "input_text", text },
+];
+const result = (exitCode: number) =>
+  `{"chunk_id":"ab12","wall_time_seconds":0.3,"exit_code":${exitCode},"output":"done"}`;
+const ended = (exitCode: number, startedAt: number) =>
+  [
+    "event_msg",
+    {
+      type: "item_completed",
+      started_at_ms: Date.parse(at(startedAt)),
+      item: { type: "CommandExecution", id: "exec-1", exit_code: exitCode },
+    },
+  ] as const;
+const printed = "Script completed\nWall time 0.4 seconds\nOutput:\nno exit code here";
+const statuses = (...records: ReadonlyArray<RolloutRecord>) =>
+  rolloutOf(...records).toolExecutions.map((tool) => tool.status);
+
+test("a call failed when the header Codex writes names a nonzero exit code, whatever the program printed", () => {
+  const outputs: ReadonlyArray<readonly [string, Schema.Json, "ok" | "error"]> = [
+    ["shell_command", "Exit code: 1\nWall time: 0.4 seconds\nOutput:\n", "error"],
+    [
+      "shell_command",
+      "Exit code: 124\nWall time: 9 seconds\nTotal output lines: 9\nOutput:\n",
+      "error",
+    ],
+    [
+      "shell_command",
+      "Exit code: 0\nWall time: 0.4 seconds\nOutput:\nExit code: 1\nWall time: 1 seconds",
+      "ok",
+    ],
+    ["shell_command", "error: exited with code 1", "ok"],
+    [
+      "exec_command",
+      "Chunk ID: ab12\nWall time: 0.4 seconds\nProcess exited with code -1\nOutput:\n",
+      "error",
+    ],
+    ["exec_command", "Wall time: 0.4 seconds\nProcess exited with code 2\nOutput:\n", "error"],
+    [
+      "exec_command",
+      "Chunk ID: ab12\nWall time: 0.4 seconds\nProcess exited with code 0\nOutput:\nProcess exited with code 1\n",
+      "ok",
+    ],
+    [
+      "exec_command",
+      "Chunk ID: ab12\nWall time: 9 seconds\nProcess running with session ID 7\nOutput:\n",
+      "ok",
+    ],
+    [
+      "write_stdin",
+      "Chunk ID: cd34\nWall time: 1 seconds\nProcess exited with code 1\nOutput:\n",
+      "error",
+    ],
+    [
+      "apply_patch",
+      `{"output":"no match","metadata":{"exit_code":1,"duration_seconds":0.1}}`,
+      "error",
+    ],
+    [
+      "apply_patch",
+      `{"output":"{\\"exit_code\\":1}","metadata":{"exit_code":0,"duration_seconds":0.1}}`,
+      "ok",
+    ],
+    ["exec", script("Script failed", "Script error: boom"), "error"],
+    ["exec", script("Script completed", result(1)), "error"],
+    ["exec", script("Script completed", result(0)), "ok"],
+    ["exec", script("Script completed", `found ${result(1)} in a log`), "ok"],
+    ["wait", script("Script running with cell ID 4", "still going"), "ok"],
+  ];
+  for (const [name, output, status] of outputs) {
+    const conversation = rolloutOf(called(name), returned(output));
+    expect([output, conversation.toolExecutions[0]?.status]).toEqual([output, status]);
+    expect(conversation.messages[1]?.parts).toMatchObject([{ isError: status === "error" }]);
+  }
+});
+
+test("a script failed when a command it alone can have started exited nonzero", () => {
+  expect(statuses(called("exec"), ended(1, 0), returned(printed))).toEqual(["error"]);
+  expect(statuses(called("exec"), ended(0, 0), returned(printed))).toEqual(["ok"]);
+  // A command left over from an earlier script ends while a later one runs.
+  expect(
+    statuses(
+      called("exec"),
+      returned(printed),
+      called("exec", "call_2"),
+      ended(1, 0),
+      returned(printed, "call_2"),
+    ),
+  ).toEqual(["ok", "ok"]);
+  // Either of two scripts running side by side may have started it.
+  expect(
+    statuses(
+      called("exec"),
+      called("exec", "call_2"),
+      ended(1, 1),
+      returned(printed),
+      returned(printed, "call_2"),
+    ),
+  ).toEqual(["ok", "ok"]);
+});
+
 test("a token_usage_record is the request and the token_count that follows it is ignored", async () => {
   const rows = await rowsOf(guardian);
   const conversation = normalized(rows);
