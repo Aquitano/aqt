@@ -29,6 +29,8 @@ import { UseFirstLine } from "../components/UseFirstLine";
 import { useFilters } from "../filters";
 import { dayTime, int, moneyList, relativeTime, usd, weekdayTime } from "../format";
 import {
+  accountKey,
+  accountLabel,
   burnPerHour,
   type BurnMode,
   chartRowsOf,
@@ -46,6 +48,7 @@ import {
   paceOf,
   projectLimit,
   spanFor,
+  sumCosts,
   windowLabel,
 } from "../limits-model";
 import { limitDrainQuery, limitsQuery } from "../queries";
@@ -212,6 +215,7 @@ const DrainDetails = ({
 
 const LimitCard = ({
   limits,
+  account,
   nowMs,
   weekOffset,
   anchorMs,
@@ -221,6 +225,7 @@ const LimitCard = ({
   future,
 }: {
   readonly limits: ProviderLimits;
+  readonly account: string | null;
   readonly nowMs: number;
   readonly weekOffset: number;
   readonly anchorMs: number;
@@ -256,13 +261,17 @@ const LimitCard = ({
           <span className="flex items-center gap-2">
             <ProviderIcon provider={limits.provider} />
             {name}
+            {account !== null && (
+              <span className="font-normal text-muted-foreground">{account}</span>
+            )}
           </span>
         }
         note={`${limits.hits.length} limit ${limits.hits.length === 1 ? "hit" : "hits"}`}
       >
         <p className="text-muted-foreground">
-          Hits are recorded, but no usage reading yet. Run turnstash sync on a machine signed in to{" "}
-          {name}.
+          {account === null
+            ? `Hits are recorded, but no usage reading yet. Run turnstash sync on a machine signed in to ${name}.`
+            : "Transcripts do not name the account that hit its limit."}
         </p>
       </Section>
     );
@@ -331,8 +340,10 @@ const LimitCard = ({
         <h2 className={cn(sectionTitle, "flex min-w-0 items-center gap-2")}>
           <ProviderIcon provider={limits.provider} />
           {name}
-          {limits.plan !== null && (
-            <span className="font-normal text-muted-foreground">{limits.plan}</span>
+          {(limits.plan !== null || account !== null) && (
+            <span className="font-normal text-muted-foreground">
+              {[limits.plan, account].filter((part) => part !== null).join(", ")}
+            </span>
           )}
         </h2>
         {limits.series.length > 1 && (
@@ -590,15 +601,16 @@ const WindowLedger = ({
             Date.parse(window.endedAt) >= span.fromMs &&
             Date.parse(window.endedAt) < span.toMs,
         )
-        .map((window) => ({ provider: limits.provider, window })),
+        .map((window) => ({
+          provider: limits.provider,
+          key: accountKey(limits),
+          account: accountLabel(limits, providers),
+          window,
+        })),
     )
     .toSorted((a, b) => Date.parse(b.window.endedAt) - Date.parse(a.window.endedAt));
   if (rows.length === 0) return null;
-  const expired = new Map<string, number>();
-  for (const { window } of rows)
-    for (const { currency, amount } of window.expiredValue)
-      expired.set(currency, (expired.get(currency) ?? 0) + amount);
-  const expiredTotal = [...expired].map(([currency, amount]) => ({ currency, amount }));
+  const expiredTotal = sumCosts(rows.flatMap(({ window }) => window.expiredValue));
   return (
     <Section
       title="How each window ended"
@@ -610,18 +622,19 @@ const WindowLedger = ({
     >
       <DataTable
         rows={rows}
-        rowKey={({ provider, window }) => `${provider}:${window.windowMinutes}:${window.resetsAt}`}
+        rowKey={({ key, window }) => `${key}:${window.windowMinutes}:${window.resetsAt}`}
         collapsible
         columns={[
           {
             header: "Window",
             className: "whitespace-nowrap",
-            render: ({ provider, window }) => (
+            render: ({ provider, account, window }) => (
               <span className="inline-flex items-center gap-2">
                 <ProviderIcon provider={provider} className="size-3.5" />
                 <span className="sr-only">{providerLabels[provider]} </span>
                 <span>
                   {windowLabel(window.windowMinutes)}
+                  {account !== null && <span className="text-muted-foreground"> {account}</span>}
                   <span className="block text-xs text-muted-foreground">
                     {dayTime(Date.parse(window.startsAt))} to {dayTime(Date.parse(window.endedAt))}
                   </span>
@@ -673,7 +686,7 @@ const ProviderTabs = ({
   value,
   onChange,
 }: {
-  readonly providers: ReadonlyArray<ProviderLimits>;
+  readonly providers: ReadonlyArray<ProviderId>;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }) => (
@@ -689,7 +702,7 @@ const ProviderTabs = ({
   >
     {[
       { key: allProviders, label: "All", icon: null },
-      ...providers.map(({ provider }) => ({
+      ...providers.map((provider) => ({
         key: provider,
         label: providerLabels[provider],
         icon: <ProviderIcon provider={provider} className="size-3.5" />,
@@ -761,7 +774,7 @@ export const LimitsPage = () => {
     }),
     placeholderData: keepPreviousData,
   });
-  const providerCount = report.data?.providers.length ?? 0;
+  const providerCount = new Set(report.data?.providers.map(({ provider }) => provider)).size;
 
   return (
     <Page>
@@ -830,7 +843,7 @@ export const LimitsPage = () => {
               <div className={cn(surface, "flex flex-wrap items-end gap-x-6 gap-y-3 p-3 sm:px-4")}>
                 <ControlGroup label="Provider">
                   <ProviderTabs
-                    providers={data.providers}
+                    providers={[...new Set(data.providers.map(({ provider }) => provider))]}
                     value={tab}
                     onChange={(value) =>
                       update({ provider: providerIds.find((provider) => provider === value) })
@@ -874,8 +887,9 @@ export const LimitsPage = () => {
               )}
               {shown.map((limits) => (
                 <LimitCard
-                  key={limits.provider}
+                  key={accountKey(limits)}
                   limits={limits}
+                  account={accountLabel(limits, data.providers)}
                   nowMs={nowMs}
                   weekOffset={weekOffset}
                   anchorMs={anchorMs}

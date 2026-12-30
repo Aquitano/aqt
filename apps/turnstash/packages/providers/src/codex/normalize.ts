@@ -1,4 +1,5 @@
 import {
+  accountKeyOf,
   isJsonArray as isArray,
   isJsonObject as isObject,
   isOmittedBlob,
@@ -46,6 +47,7 @@ const limitSampleOf = (
   window: Schema.Json | undefined,
   observedAt: string,
   plan: string | undefined,
+  account: string | undefined,
 ): LimitSample | undefined => {
   if (!isObject(window)) return undefined;
   const usedPercent = numberOf(window["used_percent"]);
@@ -62,6 +64,7 @@ const limitSampleOf = (
     usedPercent: Math.min(100, Math.max(0, usedPercent)),
     resetsAt,
     plan,
+    account,
   });
 };
 
@@ -247,6 +250,11 @@ const normalize = (
   const hasUsageRecords = envelopes.some(isOwnUsageRecord);
   const git = meta?.["git"];
   const routeHint = stringOf(meta?.["model_provider"]);
+  const accountId = stringOf(meta?.["creator_account_id"]);
+  const account =
+    accountId === undefined
+      ? undefined
+      : accountKeyOf(accountId, stringOf(meta?.["creator_user_id"]) ?? "");
 
   // A fork replays the parent's history with fresh timestamps; without response ids there is
   // nothing else to tell a replayed usage record from one this thread paid for.
@@ -394,7 +402,7 @@ const normalize = (
     if (limitId !== undefined && limitId !== "codex") return;
     const plan = stringOf(limits["plan_type"]);
     for (const window of [limits["primary"], limits["secondary"]]) {
-      const sample = limitSampleOf(window, at, plan);
+      const sample = limitSampleOf(window, at, plan, account);
       if (sample === undefined) continue;
       const latest = latestLimit.get(sample.windowMinutes);
       if (
@@ -529,7 +537,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const codexNormalizer: Normalizer = {
   id: "codex",
-  parserVersion: 6,
+  parserVersion: 7,
   conversationKeyOf: (streamId) => {
     const uuid = rolloutUuid.exec(streamId)?.[1];
     return uuid === undefined ? Option.none() : Option.some(uuid.toLowerCase());

@@ -220,6 +220,7 @@ test.each([false, true])(
       providers: [
         {
           provider: "claude",
+          account: null,
           series: [
             {
               windowMinutes: 300,

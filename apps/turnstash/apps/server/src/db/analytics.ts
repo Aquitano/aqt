@@ -37,7 +37,7 @@ const views: Record<string, string> = {
           l.conversation_id AS session_id
    FROM commits c LEFT JOIN commit_links l ON l.repo = c.repo AND l.sha = c.sha`,
   bookmarks: `SELECT id, conversation_id AS session_id, kind, message_key, note, created_at FROM bookmarks`,
-  limit_samples: `SELECT id, provider, conversation_id AS session_id, plan, window_minutes, observed_at, used_percent, resets_at
+  limit_samples: `SELECT id, provider, conversation_id AS session_id, plan, window_minutes, observed_at, used_percent, resets_at, account
    FROM limit_samples`,
   limit_hits: `SELECT id, provider, conversation_id AS session_id, window_minutes, occurred_at, message FROM limit_hits`,
   t3_threads: `SELECT t.id, t.machine_id, m.name AS machine, t.title, t.project, t.project_root, t.provider, t.created_by,

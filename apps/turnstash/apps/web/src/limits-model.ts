@@ -2,6 +2,7 @@ import { quotaObservationMaxAgeMs } from "@aqt/turnstash-analysis";
 import type {
   LimitSeries,
   LimitWindow,
+  PlanCost,
   ProviderId,
   ProviderLimitsSummary,
 } from "@aqt/turnstash-api";
@@ -54,6 +55,30 @@ export const spanFor = (windowMinutes: number, weekOffset: number, nowMs: number
   return windowMinutes >= 7 * 24 * 60
     ? { fromMs: day(-8), toMs: day(6) }
     : { fromMs: day(-6), toMs: day(1) };
+};
+
+export interface PlanAccount {
+  readonly provider: ProviderId;
+  readonly account: string | null;
+}
+
+export const accountKey = ({ provider, account }: PlanAccount): string =>
+  `${provider}:${account ?? ""}`;
+
+/** Names an account only where its provider has several, because the hash means nothing on its own. */
+export const accountLabel = (
+  entry: PlanAccount,
+  all: ReadonlyArray<PlanAccount>,
+): string | null => {
+  if (all.filter(({ provider }) => provider === entry.provider).length < 2) return null;
+  return entry.account === null ? "unknown account" : `account ${entry.account.slice(0, 4)}`;
+};
+
+export const sumCosts = (costs: ReadonlyArray<PlanCost>): ReadonlyArray<PlanCost> => {
+  const totals = new Map<string, number>();
+  for (const { currency, amount } of costs)
+    totals.set(currency, (totals.get(currency) ?? 0) + amount);
+  return [...totals].map(([currency, amount]) => ({ currency, amount }));
 };
 
 export const openWindowOf = <Window extends Pick<LimitWindow, "outcome">>(series: {
@@ -349,12 +374,11 @@ export const drainBucketsOf = (
 export const latestCostPerPercent = (series: LimitSeries): number | null =>
   series.windows.findLast((window) => window.costPerPercentUsd !== null)?.costPerPercentUsd ?? null;
 
-export interface UseFirst {
-  readonly provider: ProviderId;
+export interface UseFirst extends PlanAccount {
   readonly remaining: number;
   readonly resetsAtMs: number;
   readonly lastObservedAt: string;
-  readonly thenProvider: ProviderId;
+  readonly next: PlanAccount;
   readonly thenResetsAtMs: number;
 }
 
@@ -362,10 +386,11 @@ const usefulRemaining = 5;
 
 // The manual form of soonest-reset-first routing: what expires first is what to spend first.
 export const useFirstOf = (
-  providers: ReadonlyArray<Pick<ProviderLimitsSummary, "provider" | "series">>,
+  providers: ReadonlyArray<Pick<ProviderLimitsSummary, "provider" | "account" | "series">>,
 ): UseFirst | null => {
   const open = providers
     .flatMap((limits) => {
+      if (limits.account === null && accountLabel(limits, providers) !== null) return [];
       if (
         limits.series.some((series) => {
           const current = openWindowOf(series);
@@ -380,6 +405,7 @@ export const useFirstOf = (
         : [
             {
               provider: limits.provider,
+              account: limits.account,
               remaining: 100 - window.usedPercent,
               resetsAtMs: atMs(window.resetsAt),
               lastObservedAt: window.lastObservedAt,
@@ -389,5 +415,9 @@ export const useFirstOf = (
     .toSorted((a, b) => a.resetsAtMs - b.resetsAtMs);
   const [first, then] = open;
   if (first === undefined || then === undefined) return null;
-  return { ...first, thenProvider: then.provider, thenResetsAtMs: then.resetsAtMs };
+  return {
+    ...first,
+    next: { provider: then.provider, account: then.account },
+    thenResetsAtMs: then.resetsAtMs,
+  };
 };

@@ -1,7 +1,7 @@
 import { type BuiltLimitWindow, limitWindowsOf } from "@aqt/turnstash-analysis";
 import type { CurrentLimitsReport } from "@aqt/turnstash-api";
-import { limitResetToleranceMs, providerIds } from "@aqt/turnstash-core";
-import { and, eq, gt, gte, lt, or } from "drizzle-orm";
+import { limitResetToleranceMs, type ProviderId, providerIds } from "@aqt/turnstash-core";
+import { and, eq, gt, gte, isNotNull, lt, or } from "drizzle-orm";
 import { Array as Arr, Clock, Effect } from "effect";
 
 import { Db } from "./db/client.ts";
@@ -10,6 +10,43 @@ import { limitSamples } from "./db/schema.ts";
 type Sample = typeof limitSamples.$inferSelect;
 
 const windowKey = (sample: Sample) => `${sample.provider}:${sample.windowMinutes}`;
+
+interface OfAccount {
+  readonly provider: ProviderId;
+  readonly account: string | null;
+}
+
+// Older readings and older agents name no account. They belong to the provider's only account when it has
+// one, and stay apart when it has several.
+export const withKnownAccounts = <A extends OfAccount>(
+  rows: ReadonlyArray<A>,
+  named: ReadonlyArray<OfAccount> = rows,
+): ReadonlyArray<A> => {
+  const known = new Map<ProviderId, Set<string>>();
+  for (const { provider, account } of named)
+    if (account !== null) known.set(provider, (known.get(provider) ?? new Set()).add(account));
+  return rows.map((row) => {
+    const [only, ...others] = known.get(row.provider) ?? [];
+    return row.account === null && only !== undefined && others.length === 0
+      ? { ...row, account: only }
+      : row;
+  });
+};
+
+export const accountsOf = (rows: ReadonlyArray<OfAccount>): ReadonlyArray<OfAccount> =>
+  [
+    ...new Map(
+      rows.map(({ provider, account }) => [`${provider}:${account ?? ""}`, { provider, account }]),
+    ).values(),
+  ].toSorted(
+    (a, b) =>
+      a.provider.localeCompare(b.provider) ||
+      Number(a.account === null) - Number(b.account === null) ||
+      (a.account ?? "").localeCompare(b.account ?? ""),
+  );
+
+export const sameAccount = (a: OfAccount) => (b: OfAccount) =>
+  a.provider === b.provider && a.account === b.account;
 
 export const windowsOfSamples = (
   windowMinutes: number,
@@ -59,12 +96,23 @@ export const currentLimitWindows = Effect.fn("Limits.currentWindows")(function* 
       );
     for (const sample of batch) samples.push(sample);
   }
-  return Object.values(Arr.groupBy(samples, windowKey)).flatMap((group) => {
-    const [{ provider, windowMinutes }] = group;
+  // An account without a current window still counts as one the provider has.
+  const named = samples.some((sample) => sample.account === null)
+    ? yield* db
+        .selectDistinct({ provider: limitSamples.provider, account: limitSamples.account })
+        .from(limitSamples)
+        .where(isNotNull(limitSamples.account))
+    : samples;
+  const byAccount = Arr.groupBy(
+    withKnownAccounts(samples, named),
+    (sample) => `${windowKey(sample)}:${sample.account ?? ""}`,
+  );
+  return Object.values(byAccount).flatMap((group) => {
+    const [{ provider, account, windowMinutes }] = group;
     const open = windowsOfSamples(windowMinutes, group, nowMs).findLast(
       (window) => window.outcome === "open",
     );
-    return open === undefined ? [] : [{ provider, windowMinutes, open }];
+    return open === undefined ? [] : [{ provider, account, windowMinutes, open }];
   });
 });
 
@@ -92,21 +140,20 @@ export const currentLimitsReport = Effect.fn("Limits.currentReport")(function* (
   const windows = yield* currentLimitWindows(nowMs);
   return {
     generatedAt: iso(nowMs),
-    providers: providerIds.flatMap((provider) => {
-      const own = windows
-        .filter((window) => window.provider === provider)
-        .toSorted((a, b) => b.windowMinutes - a.windowMinutes);
-      if (own.length === 0) return [];
-      return [
-        {
-          provider,
+    providers: providerIds.flatMap((provider) =>
+      accountsOf(windows.filter((window) => window.provider === provider)).map((entry) => {
+        const own = windows
+          .filter(sameAccount(entry))
+          .toSorted((a, b) => b.windowMinutes - a.windowMinutes);
+        return {
+          ...entry,
           windows: own.map(({ windowMinutes, open }) => {
             // Alert evaluation permits a browser clock up to a minute behind the report.
             const anchor = open.points.findLastIndex((point) => point.atMs <= nowMs - 3_660_000);
             return limitWindowView(windowMinutes, open, open.points.slice(Math.max(0, anchor)));
           }),
-        },
-      ];
-    }),
+        };
+      }),
+    ),
   } satisfies CurrentLimitsReport;
 });

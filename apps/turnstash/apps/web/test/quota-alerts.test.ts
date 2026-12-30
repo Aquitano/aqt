@@ -33,6 +33,7 @@ const reportOf = (...windows: ReadonlyArray<LimitWindow>): CurrentLimitsReport =
   providers: [
     {
       provider: "claude",
+      account: null,
       windows,
     },
   ],

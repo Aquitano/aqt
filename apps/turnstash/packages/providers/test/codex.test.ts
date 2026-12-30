@@ -334,7 +334,9 @@ test("rate limits preserve the endpoints of unchanged readings, with reset jitte
       },
     },
   });
-  const head = rolloutHead(`{"id":"00000000-0000-7000-0000-00000000eeee"}`);
+  const head = rolloutHead(
+    `{"id":"00000000-0000-7000-0000-00000000eeee","creator_account_id":"workspace-1","creator_user_id":"user-1"}`,
+  );
   const message = JSON.stringify({
     timestamp: "2026-09-20T10:58:19.500Z",
     ordinal: 2,
@@ -352,8 +354,10 @@ ${tokenCount(24, 11, 1_790_500_002, 50)}
 ${other}
 `,
   );
+  const samples = normalized(rows).limitSamples ?? [];
+  expect(new Set(samples.map(({ account }) => account))).toEqual(new Set(["8fc86003dc05f5fb"]));
   expect(
-    (normalized(rows).limitSamples ?? []).map((sample) => [
+    samples.map((sample) => [
       sample.windowMinutes,
       sample.usedPercent,
       sample.observedAt,

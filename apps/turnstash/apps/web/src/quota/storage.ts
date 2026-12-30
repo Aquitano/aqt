@@ -20,6 +20,7 @@ const Receipt = Schema.Struct({
   window: Schema.optionalKey(
     Schema.Struct({
       provider: Schema.String,
+      account: Schema.optionalKey(Schema.String),
       minutes: Schema.Number,
       kind: Schema.Literals(["low", "unused"]),
       observedAt: Schema.Number,
@@ -31,6 +32,7 @@ export const receiptMatchesAlert = (receipt: typeof Receipt.Type, alert: QuotaAl
   receipt.id === alert.id ||
   (receipt.window !== undefined &&
     receipt.window.provider === alert.provider &&
+    receipt.window.account === alert.account &&
     receipt.window.minutes === alert.windowMinutes &&
     receipt.window.kind === alert.kind &&
     receipt.window.observedAt >= alert.firstObservedAtMs &&
@@ -74,6 +76,7 @@ export const rememberAlert = (key: string, alert: QuotaAlert, nowMs: number) => 
       until: alert.resetsAtMs + 24 * 3_600_000,
       window: {
         provider: alert.provider,
+        ...(alert.account === undefined ? {} : { account: alert.account }),
         minutes: alert.windowMinutes,
         kind: alert.kind,
         observedAt: alert.firstObservedAtMs,

@@ -419,6 +419,7 @@ const replaceLimits = Effect.fn("Normalize.replaceLimits")(function* (
           usedPercent: sample.usedPercent,
           resetsAt: new Date(sample.resetsAt),
           plan: scrubOptional(sample.plan),
+          account: sample.account ?? null,
         })),
       )
       .onConflictDoNothing();

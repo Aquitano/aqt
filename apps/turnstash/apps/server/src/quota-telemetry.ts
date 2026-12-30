@@ -1,7 +1,7 @@
 import { quotaStateOf } from "@aqt/turnstash-analysis";
 import { Clock, Effect, Metric, Struct } from "effect";
 
-import { currentLimitWindows } from "./current-limits.ts";
+import { accountsOf, currentLimitWindows } from "./current-limits.ts";
 
 export const quotaMetrics = {
   remaining: Metric.gauge("turnstash_quota_remaining_percent", {
@@ -53,19 +53,25 @@ const cleared: QuotaValues = {
 
 export const quotaSampler = Effect.sync(() => {
   // OTLP keeps exporting registered gauges, so vanished windows must explicitly clear their state.
-  const known = new Map<string, { readonly provider: string; readonly window_minutes: string }>();
+  const known = new Map<string, Record<string, string>>();
   return Effect.fn("Telemetry.sampleQuota")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const sampled = nowMs / 1000;
     const windows = yield* currentLimitWindows(nowMs);
     const exhausted = new Set(
-      windows.filter(({ open }) => open.usedPercent >= 100).map(({ provider }) => provider),
+      windows
+        .filter(({ open }) => open.usedPercent >= 100)
+        .map(({ provider, account }) => `${provider}:${account ?? ""}`),
     );
+    const accounts = Map.groupBy(accountsOf(windows), ({ provider }) => provider);
     const current = new Map<string, QuotaValues>();
-    for (const { provider, windowMinutes, open } of windows) {
-      const key = `${provider}:${windowMinutes}`;
-      const state = quotaStateOf(open, nowMs, exhausted.has(provider));
-      known.set(key, { provider, window_minutes: String(windowMinutes) });
+    for (const { provider, account, windowMinutes, open } of windows) {
+      // The label appears only when it is needed, so the series of a single account keeps its name.
+      const label =
+        (accounts.get(provider)?.length ?? 0) > 1 ? { account: account ?? "unknown" } : {};
+      const key = `${provider}:${windowMinutes}:${label.account ?? ""}`;
+      const state = quotaStateOf(open, nowMs, exhausted.has(`${provider}:${account ?? ""}`));
+      known.set(key, { provider, window_minutes: String(windowMinutes), ...label });
       current.set(key, {
         remaining: state.remainingPercent,
         projected: state.canProject ? state.remainingAtReset : 0,

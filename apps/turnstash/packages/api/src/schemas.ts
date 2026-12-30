@@ -709,8 +709,13 @@ export const LimitHitMarker = Schema.Struct({
 });
 export type LimitHitMarker = typeof LimitHitMarker.Type;
 
+// An opaque hash that stays the same for one account, or null when no reading named one. A provider has one
+// entry per account.
+const LimitAccount = Schema.NullOr(Schema.String);
+
 export const ProviderLimits = Schema.Struct({
   provider: ProviderId,
+  account: LimitAccount,
   plan: Schema.NullOr(Schema.String),
   series: Schema.Array(LimitSeries),
   hits: Schema.Array(LimitHitMarker),
@@ -731,6 +736,7 @@ const LimitSummaryWindow = Schema.Struct(
 // read since resetsAt, so the current usage is unknown.
 export const ProviderLimitsSummary = Schema.Struct({
   provider: ProviderId,
+  account: LimitAccount,
   series: Schema.Array(
     Schema.Struct({
       windowMinutes: Schema.Natural,
@@ -750,7 +756,11 @@ export type LimitsOverview = typeof LimitsOverview.Type;
 export const CurrentLimitsReport = Schema.Struct({
   generatedAt: Iso,
   providers: Schema.Array(
-    Schema.Struct({ provider: ProviderId, windows: Schema.Array(CurrentLimitWindow) }),
+    Schema.Struct({
+      provider: ProviderId,
+      account: LimitAccount,
+      windows: Schema.Array(CurrentLimitWindow),
+    }),
   ),
 });
 export type CurrentLimitsReport = typeof CurrentLimitsReport.Type;

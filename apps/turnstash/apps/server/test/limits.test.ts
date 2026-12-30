@@ -1,11 +1,13 @@
 import { expect } from "bun:test";
 
+import type { ProviderLimitsSummary } from "@aqt/turnstash-api";
 import type { ProviderId } from "@aqt/turnstash-core";
 import { eq, sql } from "drizzle-orm";
 import { Clock, Effect } from "effect";
 
 import { createPlan } from "../src/admin.ts";
 import { cacheBreaks } from "../src/analysis.ts";
+import { currentLimitsReport } from "../src/current-limits.ts";
 import { Db } from "../src/db/client.ts";
 import { conversations, limitHits, limitSamples } from "../src/db/schema.ts";
 import { applyLimitBatch, limitDrain, limitsReport, limitsOverview } from "../src/limits.ts";
@@ -107,6 +109,48 @@ dbTest("the same reading sent twice is stored once", function* () {
   expect((yield* observe(reading(1, 10, 168))).accepted).toBe(0);
   expect(yield* rowCount(limitSamples)).toBe(1);
 });
+
+const usedBy = (account: string | null, windows: ReadonlyArray<{ usedPercent: number }>) => [
+  account,
+  ...windows.map((window) => window.usedPercent),
+];
+const usedInSeries = ({ account, series }: Pick<ProviderLimitsSummary, "account" | "series">) =>
+  usedBy(
+    account,
+    series.flatMap(({ windows }) => windows),
+  );
+
+dbTest(
+  "accounts of one provider stay apart, and older readings join the only account there is",
+  function* () {
+    const now = ((yield* Clock.currentTimeMillis) - dayStart) / hour;
+    const [first, second] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"];
+    const read = Effect.gen(function* () {
+      const { providers: overview } = yield* limitsOverview({});
+      const { providers: current } = yield* currentLimitsReport();
+      const { providers: report } = yield* limitsReport({});
+      return [
+        current.map(({ account, windows }) => usedBy(account, windows)),
+        overview.map(usedInSeries),
+        report.map(usedInSeries),
+      ];
+    });
+
+    yield* observe(reading(now - 3, 10, now + 50), {
+      ...reading(now - 2, 30, now + 50),
+      account: first,
+    });
+    for (const entries of yield* read) expect(entries).toEqual([[first, 30]]);
+
+    yield* observe({ ...reading(now - 1, 5, now + 90), account: second });
+    for (const entries of yield* read)
+      expect(entries).toEqual([
+        [first, 30],
+        [second, 5],
+        [null, 10],
+      ]);
+  },
+);
 
 dbTest("hits collapse in the report and disappear with their conversation", function* () {
   const db = yield* Db;

@@ -3,12 +3,25 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { relativeTime, weekdayTime } from "../format";
-import { openWindowOf, primarySeriesOf, staleReading, windowLabel } from "../limits-model";
+import {
+  accountKey,
+  accountLabel,
+  openWindowOf,
+  primarySeriesOf,
+  staleReading,
+  windowLabel,
+} from "../limits-model";
 import { ProviderIcon } from "./ProviderIcon";
 import { surface } from "./Section";
 import { UseFirstLine } from "./UseFirstLine";
 
-const Meter = ({ limits }: { readonly limits: ProviderLimitsSummary }) => {
+const Meter = ({
+  limits,
+  account,
+}: {
+  readonly limits: ProviderLimitsSummary;
+  readonly account: string | null;
+}) => {
   const series = primarySeriesOf(limits.series);
   const latest = series?.windows.at(-1);
   if (series === undefined || latest === undefined) return null;
@@ -42,6 +55,7 @@ const Meter = ({ limits }: { readonly limits: ProviderLimitsSummary }) => {
         {open === null
           ? `reset ${relativeTime(latest.resetsAt)}, last read ${relativeTime(latest.lastObservedAt)}`
           : `resets ${weekdayTime(Date.parse(open.resetsAt))}${stale === null ? "" : `, ${stale}`}`}
+        {account !== null && `, ${account}`}
       </span>
     </Link>
   );
@@ -52,13 +66,25 @@ export const LimitsStrip = ({
 }: {
   readonly providers: ReadonlyArray<ProviderLimitsSummary>;
 }) => {
-  const withReadings = providers.filter((limits) => limits.series.length > 0);
+  // Readings from before accounts were recorded leave an unnamed entry behind, which says nothing about today
+  // once its windows have passed.
+  const withReadings = providers.filter(
+    (limits) =>
+      limits.series.length > 0 &&
+      (limits.account !== null ||
+        accountLabel(limits, providers) === null ||
+        limits.series.some((series) => openWindowOf(series) !== null)),
+  );
   if (withReadings.length === 0) return null;
   return (
     <section aria-label="Plan limits" className={cn(surface, "flex flex-col gap-3 p-4 sm:px-6")}>
       <div className="flex flex-wrap gap-x-8 gap-y-4">
         {withReadings.map((limits) => (
-          <Meter key={limits.provider} limits={limits} />
+          <Meter
+            key={accountKey(limits)}
+            limits={limits}
+            account={accountLabel(limits, withReadings)}
+          />
         ))}
       </div>
       <UseFirstLine providers={withReadings} className="text-[13px]" />

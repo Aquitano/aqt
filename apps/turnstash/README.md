@@ -72,7 +72,7 @@ Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are se
 
 ## Plan limits
 
-The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times and plan tier from it, and never reads an OAuth token. The server therefore holds no provider credentials. Usage is assumed to belong to one account per provider.
+The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times, plan tier and a hash of the account ids from it, and never reads an OAuth token. The server therefore holds no provider credentials. When readings name several accounts of a provider, the page shows each on its own. A Codex reading belongs to the account that created the session, because the transcript names no other. Costs still count every request of the provider.
 
 Upgrading bumps the Codex and Claude parser versions, so the worker re-normalizes those conversations at startup to fill in limit history.
 
