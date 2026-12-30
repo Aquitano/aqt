@@ -15,8 +15,9 @@ export interface QuotaAlert {
   readonly id: string;
   readonly kind: "low" | "unused";
   readonly provider: ProviderId;
-  /** Set only when the provider has several accounts. */
   readonly account?: string;
+  /** Names the card on the Limits page. */
+  readonly cardKey: string;
   readonly windowMinutes: number;
   readonly resetsAtMs: number;
   readonly firstObservedAtMs: number;
@@ -39,6 +40,7 @@ export const quotaAlertsOf = (
   return report.providers.flatMap((entry) => {
     const { provider, windows } = entry;
     const account = accountLabel(entry, report.providers);
+    const cardKey = account === null ? provider : accountKey(entry);
     const blocked = windows.some(
       (open) => open.usedPercent >= 100 && Date.parse(open.resetsAt) > nowMs,
     );
@@ -69,10 +71,11 @@ export const quotaAlertsOf = (
       const label = `${providerLabels[provider]} ${account === null ? "" : `${account} `}${windowLabel(open.windowMinutes).toLowerCase()} quota`;
       return [
         {
-          id: `${account === null ? provider : accountKey(entry)}:${open.windowMinutes}:${open.firstObservedAt}:${kind}`,
+          id: `${cardKey}:${open.windowMinutes}:${open.firstObservedAt}:${kind}`,
           kind,
           provider,
-          ...(account === null ? {} : { account: accountKey(entry) }),
+          ...(entry.account === null ? {} : { account: entry.account }),
+          cardKey,
           windowMinutes: open.windowMinutes,
           resetsAtMs,
           firstObservedAtMs: Date.parse(open.firstObservedAt),

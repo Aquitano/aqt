@@ -19,6 +19,7 @@ const alertOf = (id: string): QuotaAlert => ({
   id,
   kind: "low",
   provider: "claude",
+  cardKey: "claude",
   windowMinutes: 300,
   resetsAtMs: now + 3_600_000,
   firstObservedAtMs: now - 3_600_000,

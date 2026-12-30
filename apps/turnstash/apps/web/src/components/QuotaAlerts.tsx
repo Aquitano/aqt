@@ -53,7 +53,7 @@ const ActiveQuotaAlerts = () => {
           to: "/limits",
           search: {
             provider: alert.provider,
-            windows: { [alert.account ?? alert.provider]: alert.windowMinutes },
+            windows: { [alert.cardKey]: alert.windowMinutes },
           },
         });
       },
@@ -93,7 +93,7 @@ const ActiveQuotaAlerts = () => {
               to="/limits"
               search={{
                 provider: alert.provider,
-                windows: { [alert.account ?? alert.provider]: alert.windowMinutes },
+                windows: { [alert.cardKey]: alert.windowMinutes },
               }}
             >
               View limits

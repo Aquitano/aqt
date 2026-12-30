@@ -32,7 +32,7 @@ export const receiptMatchesAlert = (receipt: typeof Receipt.Type, alert: QuotaAl
   receipt.id === alert.id ||
   (receipt.window !== undefined &&
     receipt.window.provider === alert.provider &&
-    // The account appears once a second one has an open window, and goes again with it.
+    // Older receipts and readings name no account.
     (receipt.window.account === undefined ||
       alert.account === undefined ||
       receipt.window.account === alert.account) &&

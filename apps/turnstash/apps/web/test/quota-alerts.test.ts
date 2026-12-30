@@ -200,6 +200,13 @@ test("a dismissed alert stays dismissed when a second account opens a window", (
   };
   const dismissedAlone = dismissedIn("alone", low);
   expect(alertsOf(low, other).map(dismissedAlone)).toEqual([true, false]);
+  const reachingBack = {
+    ...other,
+    windows: [windowOf({ firstObservedAt: iso(now - 2 * hourMs) })],
+  };
+  expect(alertsOf(reachingBack).map(dismissedAlone)).toEqual([false]);
+  const dismissedUnnamed = dismissedIn("unnamed", { ...low, account: null });
+  expect(alertsOf(low).map(dismissedUnnamed)).toEqual([true]);
   const dismissedAmongTwo = dismissedIn("two", low, other);
   expect(alertsOf(low).map(dismissedAmongTwo)).toEqual([true]);
   vi.unstubAllGlobals();
