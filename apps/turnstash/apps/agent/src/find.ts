@@ -62,7 +62,7 @@ const describeFind = ({ hits, staleMachines }: FindResult) =>
     ...(staleMachines.length === 0
       ? []
       : [
-          `Newer sessions are missing from: ${staleMachines.map(({ name, lastSeenAt }) => `${name} (last sync ${lastSeenAt.slice(0, 10)})`).join(", ")}.`,
+          `Newer sessions are missing from: ${staleMachines.map(({ name, lastSeenAt }) => `${name} (last seen ${lastSeenAt.slice(0, 10)})`).join(", ")}.`,
         ]),
   ].join("\n\n");
 
@@ -103,7 +103,8 @@ export const lookups = {
     input: FindInput,
     askedBy: ReadonlyArray<string> = [],
   ) {
-    const asking = [...(yield* askingSession), ...askedBy].join(" ");
+    // The environment names the session that started a server, which can outlive it.
+    const asking = (askedBy.length > 0 ? askedBy : yield* askingSession).join(" ");
     const result = yield* client.read.find({
       query: { ...input, ...(asking === "" ? {} : { asking }) },
     });

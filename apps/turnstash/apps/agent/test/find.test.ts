@@ -37,7 +37,7 @@ const foundText = `1. session ${session} position 42
    Commits: 01234567 fix: tighten the bulb
    Pull requests: https://example.com/lamp/pull/7
 
-Newer sessions are missing from: desk (last sync 2026-09-01).`;
+Newer sessions are missing from: desk (last seen 2026-09-01).`;
 
 const page: ReadResult = {
   session,
