@@ -4,7 +4,7 @@ import { type SQL, sql } from "drizzle-orm";
 // word followed by a colon, or a common shell message.
 const errorText = String.raw`(error|exception|fatal|failed|panic)(\]| [a-z]+\d+|\[\w+\])?: |traceback|no such file|command not found|permission denied|connection refused`;
 // What find and read print repeats the errors of other sessions.
-const lookupText = String.raw`(^|\n)(1\. )?session [0-9a-f]{8}-`;
+const lookupText = String.raw`(^|\n)(1\. )?session [0-9a-f]{8}-|\{"session":"[0-9a-f]{8}-`;
 
 /** The condition of the index tool_executions_bm25, which Postgres uses only for this exact text. */
 export const isSearchedOutput = (table: SQL) =>
