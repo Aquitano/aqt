@@ -279,7 +279,9 @@ export const stripper = (
         key === "item" && isJsonObject(value) ? codexItem(value) : value,
       );
     if (/^(?:function|custom_tool)_call$/.test(type)) {
-      const name = jsonString(payload["name"]) ?? "";
+      // A tool of an MCP server may have the name of a built-in one.
+      const space = jsonString(payload["namespace"]);
+      const name = `${space === undefined ? "" : `${space}.`}${jsonString(payload["name"]) ?? ""}`;
       const given = jsonString(payload["arguments"] ?? payload["input"]) ?? "";
       const commands = name === "exec" ? commandsOf(given) : undefined;
       if (name === "exec") scripts.set(callId, commands ?? Infinity);
