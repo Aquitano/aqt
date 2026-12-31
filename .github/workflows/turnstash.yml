@@ -1,7 +1,7 @@
 name: turnstash
 
 # Tag a commit `turnstash/vX.Y.Z` to publish the server image under that version
-# and attach the standalone agent to a GitHub release.
+# and attach the agent and its executables to a GitHub release.
 
 on:
   push:
@@ -105,14 +105,27 @@ jobs:
           printf '{"private":true,"dependencies":{"@aqt/turnstash":"file:%s/dist/turnstash.tgz"}}\n' "$PWD" > "$package_test_dir/package.json"
           bun install --cwd "$package_test_dir" --offline
           TURNSTASH_CONFIG_DIR="$package_test_dir/config" TURNSTASH_STATE_DIR="$package_test_dir/state" "$package_test_dir/node_modules/.bin/turnstash" --help
+      - name: Build the executables that need no Bun
+        run: |
+          bun run --cwd apps/turnstash/apps/agent build:executables "$PWD/dist"
+          env -i HOME="$RUNNER_TEMP" dist/turnstash-linux-x64 --version
+          # Bun signs what it compiles for Apple silicon, but leaves its own broken signature in the Intel build.
+          # macOS can kill such a program.
+          curl -fsSL https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" --strip-components=1 -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/rcodesign" sign dist/turnstash-darwin-x64
           cd dist
-          sha256sum turnstash.js turnstash.tgz > SHA256SUMS
+          sha256sum turnstash.js turnstash.tgz turnstash-* > SHA256SUMS
+      # Only a release needs them, and they are half a gigabyte.
       - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/turnstash/v')
         with:
           name: turnstash-agent
           path: |
             dist/turnstash.js
             dist/turnstash.tgz
+            dist/turnstash-*
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -191,4 +204,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" dist/turnstash.js dist/turnstash.tgz dist/SHA256SUMS --verify-tag --latest=false --title "turnstash ${RELEASE_TAG#turnstash/v}" --generate-notes
+        run: gh release create "$RELEASE_TAG" dist/turnstash.js dist/turnstash.tgz dist/turnstash-* dist/SHA256SUMS --verify-tag --latest=false --title "turnstash ${RELEASE_TAG#turnstash/v}" --generate-notes

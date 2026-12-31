@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { hostname } from "node:os";
-import { styleText } from "node:util";
+import { parseArgs, styleText } from "node:util";
 
 import {
   hostEnvFromProcess,
@@ -25,7 +25,7 @@ import {
   Runtime,
   Schema,
 } from "effect";
-import { CliError, Command, Flag } from "effect/cli";
+import { Argument, CliError, Command, Flag, Prompt } from "effect/cli";
 
 import pkg from "../package.json" with { type: "json" };
 import { archiveCommands } from "./archive.ts";
@@ -43,7 +43,14 @@ import { type LimitSyncSummary, syncLimits } from "./limits.ts";
 import { mcp } from "./mcp.ts";
 import { Providers, providersLayer } from "./providers.ts";
 import { apiClientFor, beginPush, type PushProgress, type PushSummary } from "./push.ts";
-import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
+import {
+  currentTarget,
+  installSchedule,
+  isScheduled,
+  removeOldRunner,
+  runScheduledSync,
+  uninstallSchedule,
+} from "./schedule.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
 import {
@@ -78,7 +85,9 @@ const errorText = (error: Error & { readonly _tag: string }) => {
   return error.cause instanceof Error ? `${message}: ${error.cause.message}` : message;
 };
 
-const notEnrolledHint = `${mark.warn} Not enrolled. Run: turnstash enroll --server <url> --admin-token <token>`;
+const connectHint =
+  "This machine is not connected. In TurnStash, open Settings > Machines > Enrol machine, then run turnstash connect here and paste the command it shows.";
+const notEnrolledHint = `${mark.warn} ${connectHint}`;
 const retryHint = "retry them with turnstash sync --retry-refused";
 
 const rejectionLabels: Record<RejectionReason, string> = {
@@ -208,30 +217,76 @@ const enroll = Command.make(
   }),
 ).pipe(Command.withDescription("Register this machine with the server and store its token"));
 
+class ConnectError extends Schema.TaggedError<ConnectError>()("ConnectError", {
+  message: Schema.String,
+}) {}
+
+const Connection = Schema.Struct({
+  server: Schema.NonEmptyString,
+  "machine-id": MachineId,
+  token: Schema.NonEmptyString,
+});
+
+const decodeConnection = Schema.decodeUnknownEffect(Connection);
+
+/** Reads the command from Settings without echoing it, so its token stays out of the shell history and the process list. */
+const askForConnection = Effect.gen(function* () {
+  const pasted = yield* Prompt.run(
+    Prompt.Hidden({ message: "Paste the command TurnStash shows (hidden)" }),
+  );
+  return parseArgs({
+    args: Redacted.value(pasted).trim().split(/\s+/),
+    options: {
+      server: { type: "string" },
+      "machine-id": { type: "string" },
+      token: { type: "string" },
+    },
+    strict: false,
+  }).values;
+});
+
 const connect = Command.make(
   "connect",
   {
-    server: Flag.String("server").pipe(Flag.withDescription("Server URL")),
-    machineId: Flag.String("machine-id").pipe(Flag.withSchema(MachineId)),
+    server: Flag.String("server").pipe(Flag.optional, Flag.withDescription("Server URL")),
+    machineId: Flag.String("machine-id").pipe(Flag.withSchema(MachineId), Flag.optional),
     token: Flag.Redacted("token").pipe(
+      Flag.optional,
       Flag.withDescription("Machine token created in Settings > Machines"),
     ),
   },
   Effect.fn("cli.connect")(function* (flags) {
-    const existing = yield* checkConnection(paths, {
-      serverUrl: flags.server,
-      machineId: flags.machineId,
-    });
+    const given = {
+      server: Option.getOrUndefined(flags.server),
+      "machine-id": Option.getOrUndefined(flags.machineId),
+      token: Option.getOrUndefined(Option.map(flags.token, Redacted.value)),
+    };
+    const isGiven = Object.values(given).some((value) => value !== undefined);
+    const connection = yield* decodeConnection(isGiven ? given : yield* askForConnection).pipe(
+      // The reason a value does not fit could quote the token.
+      Effect.mapError(
+        () =>
+          new ConnectError({
+            message:
+              "Connecting needs --server, --machine-id and --token, as in the command from Settings > Machines.",
+          }),
+      ),
+    );
+    const identity = { serverUrl: connection.server, machineId: connection["machine-id"] };
+    const existing = yield* checkConnection(paths, identity);
     yield* writeConfig(paths.configFile, {
       ...existing,
-      serverUrl: flags.server,
-      machineId: flags.machineId,
+      ...identity,
       machineName: existing?.machineName ?? hostname(),
-      token: Redacted.value(flags.token),
+      token: connection.token,
     });
-    yield* describeConfigWritten(`Connected to machine ${flags.machineId}`);
+    yield* describeConfigWritten(`Connected to machine ${identity.machineId}`);
   }),
-).pipe(Command.withDescription("Store credentials for a machine already enrolled in the web UI"));
+).pipe(
+  Command.withDescription(
+    "Store the credentials of a machine enrolled in the web UI; without flags it asks for the command shown there",
+  ),
+);
 
 const reportPush =
   (report: Report) =>
@@ -455,11 +510,21 @@ const every = Flag.String("every").pipe(
   Flag.withDescription("Interval, e.g. 15m or 1h"),
 );
 
+class ScheduleError extends Schema.TaggedError<ScheduleError>()("ScheduleError", {
+  message: Schema.String,
+}) {}
+
+const requireConnection = readConfig(paths.configFile).pipe(
+  Effect.catchTag("NotEnrolled", () => Effect.fail(new ScheduleError({ message: connectHint }))),
+);
+
 const scheduleInstall = Command.make(
   "install",
   { every },
   Effect.fn("cli.schedule.install")(function* (flags) {
+    yield* requireConnection;
     const installed = yield* installSchedule(host, currentTarget(), flags.every);
+    yield* removeOldRunner(host);
     yield* print([
       `${mark.done} Syncing every ${count(flags.every, "minute")}  ${dim(home(installed))}`,
     ]);
@@ -469,6 +534,29 @@ const scheduleInstall = Command.make(
     "Install a launchd, systemd or Task Scheduler job that runs turnstash sync",
   ),
 );
+
+const scheduleStatus = Command.make(
+  "status",
+  {},
+  Effect.fn("cli.schedule.status")(function* () {
+    yield* requireConnection;
+    if (!(yield* isScheduled(host, currentTarget()))) {
+      return yield* new ScheduleError({
+        message: "This turnstash does not sync by itself. Run: turnstash schedule install",
+      });
+    }
+    yield* print([`${mark.done} The scheduled sync is on`]);
+  }),
+).pipe(Command.withDescription("Check that the scheduled sync is on; exits with 1 when it is not"));
+
+const scheduleRun = Command.make(
+  "run",
+  { file: Argument.String("file") },
+  Effect.fn("cli.schedule.run")(function* ({ file }) {
+    const exitCode = yield* runScheduledSync(file);
+    yield* Effect.sync(() => process.exit(exitCode));
+  }),
+).pipe(Command.withDescription("What the scheduler runs"), Command.unlisted);
 
 const scheduleUninstall = Command.make(
   "uninstall",
@@ -481,7 +569,7 @@ const scheduleUninstall = Command.make(
 
 const schedule = Command.make("schedule").pipe(
   Command.withDescription("Manage the periodic sync job"),
-  Command.withSubcommands([scheduleInstall, scheduleUninstall]),
+  Command.withSubcommands([scheduleInstall, scheduleStatus, scheduleUninstall, scheduleRun]),
 );
 
 const cli = Command.make("turnstash").pipe(

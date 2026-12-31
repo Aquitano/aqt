@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Unauthorized } from "@aqt/turnstash-api";
@@ -129,6 +129,25 @@ test("Markdown export replaces wrapped image bodies without losing surrounding t
         expect(result.stdout.trim()).toBe("before ![drawing]([image]) after");
       },
     );
+  }));
+
+test("the read token comes from the file beside the config unless the environment has one", () =>
+  withDirectory(async (directory) => {
+    await mkdir(join(directory, "config"));
+    await writeFile(join(directory, "config", "read-token"), "from-file\n");
+    const seen: Array<string | null> = [];
+    await withServer(
+      (_, request) => {
+        seen.push(request.headers.get("authorization"));
+        return Response.json({ filename: "example.md", markdown: "" });
+      },
+      async (server) => {
+        const args = ["sessions", "export", sessionId, "--server", server];
+        await runCli(directory, args);
+        await runCli(directory, args, { TURNSTASH_READ_TOKEN: "from-environment" });
+      },
+    );
+    expect(seen).toEqual(["Bearer from-file", "Bearer from-environment"]);
   }));
 
 test("a token the read API refuses is explained without being printed", () =>

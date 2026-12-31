@@ -36,6 +36,20 @@ test("connect stores UI-created machine credentials without enrolling another ma
     }
   }));
 
+test("connect without flags takes the pasted command and does not show it", () =>
+  withDirectory(async (directory) => {
+    const pasted = `turnstash ${connectArgs.join(" ")}\r`;
+    const { exitCode, stdout, stderr } = await runCli(directory, ["connect"], {}, pasted);
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(stdout).not.toContain("fixture-machine-token");
+    const config = JSON.parse(await readFile(join(directory, "config", "config.json"), "utf8"));
+    expect(config).toMatchObject({ serverUrl: server, machineId, token: "fixture-machine-token" });
+
+    const wrong = await runCli(directory, ["connect"], {}, "--token fixture-machine-token\r");
+    expect(wrong.exitCode).toBe(1);
+    expect(wrong.stdout + wrong.stderr).not.toContain("fixture-machine-token");
+  }));
+
 test("connect refreshes the same identity without losing saved settings or state", () =>
   withDirectory(async (directory) => {
     await runCli(directory, connectArgs);

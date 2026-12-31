@@ -100,9 +100,11 @@ turnstash --help
 
 Keep `~/.local/bin` and Bun on your shell's `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. On Windows, keep the downloaded `turnstash.js` in a fixed place and run it with `bun <path>/turnstash.js` in place of `turnstash` in the commands below.
 
+Each release also has an executable that needs no Bun, for `linux`, `darwin` and `windows` on `x64` and `arm64`, such as `turnstash-darwin-arm64` and `turnstash-windows-x64.exe`. `SHA256SUMS` lists them too. Install one as `~/.local/bin/turnstash`, or `turnstash.exe` on Windows, in place of `turnstash.js`, then run `turnstash schedule install` again, since the schedule still starts the CLI that installed it. The `turnstash` module of [aqt-rig](https://github.com/Aquitano/aqt-rig) does all of this and keeps it up to date.
+
 To run an unreleased change, build the agent from a checkout instead: `gh repo clone Aquitano/aqt`, then in `aqt/apps/turnstash` run `bun install --frozen-lockfile` and `bun run --cwd apps/agent build`, and install `apps/agent/dist/turnstash.js` the same way.
 
-With authentik enabled, sign in to the dashboard and open **Settings > Machines > Enrol machine**. Choose the machine name, operating system, and architecture. Run the generated `turnstash connect` command on that machine, then run `turnstash sync` and `turnstash status`. The UI shows the machine token once. Each machine has its own token and does not need an authentik browser session to sync.
+With authentik enabled, sign in to the dashboard and open **Settings > Machines > Enrol machine**. Choose the machine name, operating system, and architecture. On that machine, run `turnstash connect` and paste the generated command when it asks, which keeps the token out of the shell history and the process list. Then run `turnstash sync` and `turnstash status`. The UI shows the machine token once. Each machine has its own token and does not need an authentik browser session to sync.
 
 When the server uses token authentication, you can also enroll directly with its admin token:
 
@@ -124,7 +126,7 @@ turnstash schedule install --every 15m
 
 On a Linux machine that must sync after logout, enable its user services with `sudo loginctl enable-linger "$USER"`. Keep Bun and the installed agent at their current paths, or reinstall the schedule after moving them.
 
-If you create a machine in Settings, run the generated `turnstash connect --server <url> --machine-id <id> --token <machine-token>` command instead of `enroll`. This saves that machine's credentials without creating another machine.
+If you create a machine in Settings, use `turnstash connect` instead of `enroll`. This saves that machine's credentials without creating another machine. A script can pass `--server`, `--machine-id` and `--token` itself.
 
 An existing agent connection cannot be replaced with a different machine or server because its sync checkpoints and queued batches belong to that connection. To use a second server, set both `TURNSTASH_CONFIG_DIR` and `TURNSTASH_STATE_DIR` to separate directories before enrolling. `connect` can refresh the token for the same server and machine.
 
@@ -144,7 +146,7 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 `sync` also reads T3 Code's state database, `~/.t3/userdata/statev2.sqlite` unless `TURNSTASH_T3_STATE_DB` names another, read-only. It sends each thread's title, project, creator (you, a delegating agent, or a subagent), parent thread, model, reasoning effort, fast mode, branch, worktree and linked pull requests. For each run it sends the status, the time requested, started and completed, the number of attempts, and the Claude Code session or Codex rollout the run wrote. The server stores them in `t3_threads` and `t3_runs`, and the `t3_runs` view links each run to its archived session. Each sync sends the threads and runs that changed since ten minutes before the previous sync started, which covers rows T3 was still writing, and every run that has not finished yet, so a run is sent again until it completes. A failure here, such as a T3 release that changes its tables, is reported without failing the sync.
 
-`schedule install` saves the current config, state, and provider path overrides and `PATH` in a private runner beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
+`schedule install` needs a connected machine. It saves the current config, state, and provider path overrides and `PATH` in the private file `config.json.schedule.json` beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. `turnstash schedule status` exits with 1 when the schedule is off or starts another installation. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
 
 ### Read the archive
 
@@ -152,7 +154,7 @@ In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation
 
 **Search** includes tool inputs and the output of failed calls. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
 
-The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
+The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. Set it as `TURNSTASH_READ_TOKEN`, or save it in the file `read-token` beside `config.json`, readable only by you. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
 
 ```sh
 printf 'Read token: '
@@ -171,7 +173,7 @@ turnstash analysis --provider codex
 turnstash sql "select model_id, sum(cost_usd) from requests group by 1 order by 2 desc nulls last"
 ```
 
-The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
+The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`, which overrides the file. `sessions list`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
 
 ### Lookups for coding agents
 
@@ -179,11 +181,11 @@ The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled
 
 `turnstash read <id>` prints the messages around `--position`, or the end of the session, with commands and their output. A page holds at most 50 items and 30,000 bytes. Cut text names the `--text-offset` that continues it, and the last line names the `--before` and `--after` of the neighbouring pages.
 
-`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs `TURNSTASH_READ_TOKEN`, and `TURNSTASH_SERVER` on a machine that is not enrolled:
+`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs the read token, best in the `read-token` file, and `TURNSTASH_SERVER` on a machine that is not enrolled:
 
 ```sh
-claude mcp add --scope user turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
-codex mcp add turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
+claude mcp add --scope user turnstash -- turnstash mcp
+codex mcp add turnstash -- turnstash mcp
 ```
 
 [The skill](skill/turnstash/SKILL.md) tells agents when to look. Copy `skill/turnstash` to `~/.claude/skills` or `~/.agents/skills`.
