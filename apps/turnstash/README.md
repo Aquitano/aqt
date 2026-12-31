@@ -153,13 +153,15 @@ Sessions of Claude Code and Codex grow large, mostly through the images agents o
 ```sh
 turnstash strip                              # a preview
 turnstash strip --move-images                # images become files
-turnstash strip --move-images --cut-output   # long output is cut as well
+turnstash strip --move-images --cut-output   # long output of commands, reads and searches is cut as well
 turnstash image 3f2a9c0d1b7e4455             # the file of one image
 ```
 
-`--move-images` writes each image once as WebP, at most 1568 pixels on its long side, to `images` in the agent's state directory. A line in the session names the command that finds it. The original resolution is gone, and the server has no images, so back that directory up if you need them. `--cut-output` keeps the last 2 KiB of each output. Your messages with the images you attached, replies, commands, edits, reports of subagents, the output of failed calls and usage stay. The session keeps its modification time and still resumes.
+`--move-images` writes each image once as WebP, at most 1568 pixels on its long side, to `images` in the agent's state directory. A line in the session names the command that finds it. The original resolution is gone, and the server has no images, so back that directory up if you need them. `--cut-output` keeps the last 2 KiB of what shell commands, file reads and searches printed. Everything else stays: your messages with the images you attached, replies, commands, edits, usage, what subagents, MCP and all other tools returned, and the output of calls that failed. If strip cannot tell whether a Codex script worked, its output stays too. The session keeps its modification time and still resumes.
 
-Cut text is only on the server, so strip skips a session that has not synced in full. Later syncs do not send a stripped record, and the server refuses one from an older agent. **Upgrade the server and every agent on the machine before the first strip:** an older agent that also lost its state could still replace a few full records. A stripped session cannot be sent to a new server in full.
+Cut text is only on the server, so strip skips a session that has not synced in full or was deleted on the server. Later syncs do not send a stripped record, and the server refuses one from an older agent. **Upgrade the server and every agent on the machine before the first strip:** an older agent that also lost its state could still replace a few full records. A stripped session cannot be sent to a new server in full.
+
+Strip also skips session files that are symbolic links. Claude Code 2.1.358 opens a session anew for each line it writes, and Codex 0.180.0 compresses only finished ones, which are all that strip touches. A program that keeps an old session open and writes to it more than 20 ms after strip replaced the file would lose that line.
 
 Strip leaves other copies alone: Claude Code's `tool-results` folders and records of its API requests, and Codex's `thread_history` database.
 

@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, type Stats, statSync } from "node:fs";
+import { createReadStream, createWriteStream, type BigIntStats, lstatSync } from "node:fs";
 import {
   appendFile,
   link,
@@ -25,7 +25,7 @@ import {
   originalLength,
   streamIdOf,
 } from "@aqt/turnstash-core";
-import { Clock, DateTime, Effect, Result, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Result, Schema } from "effect";
 
 import { Providers } from "../providers.ts";
 import { AgentState } from "../state.ts";
@@ -98,21 +98,22 @@ const strippedLine = (
   return same;
 };
 
-const sameFile = (a: Stats, b: Stats) => a.size === b.size && a.mtimeMs === b.mtimeMs;
+const sameFile = (a: BigIntStats, b: BigIntStats) =>
+  a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
 
 /**
  * Puts the file `next` in the place of `path`, unless `path` changed since `info`. A program that opened the old
  * file just before the swap still writes to it, so a second name keeps it for a moment and what arrives moves over.
  */
-export const swapFile = async (next: string, path: string, info: Stats) => {
+export const swapFile = async (next: string, path: string, info: BigIntStats) => {
   const old = `${next}.old`;
   await link(path, old);
   try {
-    if (!sameFile(info, await stat(old))) return false;
+    if (!sameFile(info, await stat(old, { bigint: true }))) return false;
     await rename(next, path);
     await setTimeout(20);
-    if ((await stat(old)).size > info.size)
-      await appendFile(path, (await readFile(old)).subarray(info.size));
+    const read = Number(info.size);
+    if ((await stat(old)).size > read) await appendFile(path, (await readFile(old)).subarray(read));
     return true;
   } finally {
     await rm(old, { force: true });
@@ -137,7 +138,7 @@ interface SessionFile {
   readonly provider: Strippable;
   readonly descriptor: JsonlSource;
   readonly path: string;
-  readonly info: Stats;
+  readonly info: BigIntStats;
 }
 
 const sessionOf = (relativePath: string) =>
@@ -158,17 +159,20 @@ const idleFiles = Effect.fn("Strip.idleFiles")(function* (host: HostEnv, idleDay
         if (descriptor.kind !== "jsonl") continue;
         if (provider === "codex" && descriptor.compression !== "zstd") continue;
         const path = join(root.path, filePathOf(descriptor));
-        const info = statSync(path, { throwIfNoEntry: false });
-        if (info) files.push({ provider, descriptor, path, info });
+        const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        // The swap would put a file in the place of a link, and leave the session it points to as it is.
+        if (info?.isFile()) files.push({ provider, descriptor, path, info });
       }
   }
   const sessions = Map.groupBy(files, ({ descriptor }) => sessionOf(descriptor.relativePath));
   return [...sessions.values()]
-    .filter((group) => group.every(({ info }) => now - info.mtimeMs >= idleDays * dayMillis))
+    .filter((group) =>
+      group.every(({ info }) => now - Number(info.mtimeMs) >= idleDays * dayMillis),
+    )
     .flat();
 });
 
-type Outcome = "stripped" | "unchanged" | "unsynced" | "touched";
+type Outcome = "stripped" | "unchanged" | "unsynced" | "deleted" | "touched";
 
 /** Reads one file, and rewrites it when `apply` is set. */
 const stripFile = Effect.fn("Strip.file")(function* (
@@ -185,28 +189,40 @@ const stripFile = Effect.fn("Strip.file")(function* (
   const size = { read: 0, written: 0 };
   const hash = { read: createHash("sha256"), written: createHash("sha256") };
   let changed = false;
-  let bytesAfter = info.size;
+  let deleted = false;
+  let bytesAfter = Number(info.size);
   const finished = (outcome: Outcome) => ({ outcome, rules, size: size.read, bytesAfter });
 
-  if (info.size === 0) return finished("unchanged");
+  if (info.size === 0n) return finished("unchanged");
   // Only the server keeps the full text, so a session it lacks in part stays whole.
   const state = yield* AgentState.Service;
   const streamId = streamIdOf(descriptor);
   const sent = yield* state.streamCheckpoint(provider, streamId);
   if (sent.byteOffset === 0 || (yield* state.unsentCount(provider, streamId)) > 0)
     return finished("unsynced");
+  // An agent sends nothing of a session that was deleted on the server, and still counts it as read to its end.
+  const tombstoned = yield* state.tombstonedKeys(provider);
+  const { conversationKeyOf } = (yield* Providers).normalizers[provider];
+  const isDeleted = (line: Buffer) =>
+    tombstoned.size > 0 &&
+    Option.exists(conversationKeyOf(streamId, line.toString("utf8")), (key) => tombstoned.has(key));
 
   async function* lines() {
     let saving: Array<Promise<void>> = [];
     for await (const line of linesOf(path, compressed)) {
+      deleted ||= isDeleted(line);
       const next = strippedLine(line, rules, compressed);
       changed ||= next !== line;
       size.read += line.length;
       size.written += next.length;
       hash.read.update(line);
       hash.written.update(next);
-      for (const { key, bytes } of rules.takeImages())
-        saving.push(keepImage(imagesDirectory, key, bytes));
+      for (const { key, bytes } of rules.takeImages()) {
+        const saved = keepImage(imagesDirectory, key, bytes);
+        // It may fail while the next lines are read. The file then fails below, and not the program here.
+        saved.catch(() => undefined);
+        saving.push(saved);
+      }
       if (saving.length >= 8) {
         await Promise.all(saving);
         saving = [];
@@ -219,11 +235,13 @@ const stripFile = Effect.fn("Strip.file")(function* (
   if (!apply) {
     yield* attempt(async () => {
       for await (const line of linesOf(path, compressed)) {
+        deleted ||= isDeleted(line);
         changed = rules.line(line.toString("utf8")) !== undefined || changed;
         size.read += line.length;
         rules.takeImages();
       }
     });
+    if (deleted) return finished("deleted");
     if (sent.byteOffset !== size.read) return finished("unsynced");
     return finished(changed ? "stripped" : "unchanged");
   }
@@ -234,6 +252,7 @@ const stripFile = Effect.fn("Strip.file")(function* (
       const file = createWriteStream(pending, { flags: "wx", mode: 0o600 });
       return compressed ? pipeline(lines, createZstdCompress(), file) : pipeline(lines, file);
     });
+    if (deleted) return finished("deleted");
     if (sent.byteOffset !== size.read || sent.prefixHash !== hash.read.digest("hex"))
       return finished("unsynced");
     if (!changed) return finished("unchanged");
@@ -292,7 +311,7 @@ const base64Ratio = 0.75;
 
 export const strip = Effect.fn("Strip.run")(function* (options: StripOptions) {
   const sessions = yield* idleFiles(options.host, options.idleDays);
-  const files = { stripped: 0, unchanged: 0, unsynced: 0, touched: 0 };
+  const files = { stripped: 0, unchanged: 0, unsynced: 0, deleted: 0, touched: 0 };
   const images = emptyTally();
   const output = emptyTally();
   const keys = new Map<string, number>();
@@ -316,7 +335,8 @@ export const strip = Effect.fn("Strip.run")(function* (options: StripOptions) {
     }
     const { outcome, rules, size, bytesAfter } = result.success;
     files[outcome] += 1;
-    bytes.before += session.info.size;
+    const before = Number(session.info.size);
+    bytes.before += before;
     bytes.after += bytesAfter;
     if (outcome !== "stripped") return;
     addTally(images, rules.images);
@@ -325,10 +345,18 @@ export const strip = Effect.fn("Strip.run")(function* (options: StripOptions) {
     examples.push(...largestCuts(rules.examples));
     const compressed = session.descriptor.compression === "zstd";
     const ratio = compressed
-      ? (session.info.size - rules.images.before * base64Ratio) / (size - rules.images.before)
+      ? (before - rules.images.before * base64Ratio) / (size - rules.images.before)
       : 1;
-    onDisk.images += (rules.images.before - rules.images.after) * (compressed ? base64Ratio : 1);
-    onDisk.output += (rules.output.before - rules.output.after) * Math.max(0, ratio);
+    // Copies of one image compress to less than that, but never does a file lose more than it has.
+    const imagesOnDisk = Math.min(
+      before,
+      (rules.images.before - rules.images.after) * (compressed ? base64Ratio : 1),
+    );
+    onDisk.images += imagesOnDisk;
+    onDisk.output += Math.min(
+      before - imagesOnDisk,
+      (rules.output.before - rules.output.after) * Math.max(0, ratio),
+    );
   });
   // Most of the time goes to reading, not to the rules.
   yield* Effect.forEach(sessions, one, { concurrency: 4, discard: true });

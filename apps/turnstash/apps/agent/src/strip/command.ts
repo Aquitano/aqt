@@ -34,6 +34,9 @@ const leftAlone = ({ files, errors }: StripSummary) => [
   files.unsynced === 0
     ? null
     : `${mark.warn} ${count(files.unsynced, "file")} left alone, not on the server in full. Run turnstash sync first.`,
+  files.deleted === 0
+    ? null
+    : `${mark.warn} ${count(files.deleted, "file")} left alone, deleted on the server, so only this machine has them.`,
   files.touched === 0
     ? null
     : `${mark.warn} ${count(files.touched, "file")} left alone, changed just now.`,

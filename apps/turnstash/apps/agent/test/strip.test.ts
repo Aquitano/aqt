@@ -149,6 +149,14 @@ const machine = (directory: string) => {
           return records;
         }),
       ),
+    /** Learns that the session was deleted on the server. */
+    forget: () =>
+      run(
+        Effect.gen(function* () {
+          const state = yield* AgentState.Service;
+          yield* state.addTombstones([{ provider: "claude", conversationKey: session }]);
+        }),
+      ),
     stripped: (choices: { readonly images: boolean; readonly output: boolean }, apply = true) =>
       run(
         strip({
@@ -235,6 +243,16 @@ test("cuts only commands known to have worked in a Codex session, and keeps its 
     );
   }));
 
+test("leaves a session alone that was deleted on the server", () =>
+  withDirectory(async (directory) => {
+    const { claude, forget, stripped, sync } = machine(directory);
+    await forget();
+    await writeOld(claude, claudeSession);
+    expect(await sync()).toEqual([]);
+    expect((await stripped(both)).files).toMatchObject({ stripped: 0, deleted: 1 });
+    expect(await Bun.file(claude).text()).toBe(claudeSession);
+  }));
+
 test("leaves files alone that the server lacks or that cannot be read", () =>
   withDirectory(async (directory) => {
     const { claude, codex, stripped, sync } = machine(directory);
@@ -257,7 +275,9 @@ test("keeps a line from a program that opened the session before the swap", () =
     await writeFile(`${path}.strip`, "short\n");
     const other = openSync(path, "a");
     // Windows refuses to replace a file that is open, and then the old one stays.
-    const swap = swapFile(`${path}.strip`, path, await stat(path)).catch(() => false);
+    const swap = swapFile(`${path}.strip`, path, await stat(path, { bigint: true })).catch(
+      () => false,
+    );
     await setTimeout(5);
     writeSync(other, "late\n");
     closeSync(other);
