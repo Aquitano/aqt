@@ -4,6 +4,9 @@ import { findLimits, type FindResult, readLimits } from "@aqt/turnstash-api";
 import { eq } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
 
+import { seedArchive } from "../evals/archive.ts";
+import { findCases } from "../evals/find/cases.ts";
+import { gradeCase } from "../evals/find/grade.ts";
 import { Db } from "../src/db/client.ts";
 import {
   commitLinks,
@@ -18,7 +21,6 @@ import {
 import { find } from "../src/find.ts";
 import { readSession } from "../src/transcript.ts";
 import { workOnce } from "../src/worker.ts";
-import { cases, type EvalSession, sessions } from "./find-cases.ts";
 import {
   dbTest,
   ingest,
@@ -46,73 +48,13 @@ const resultOf = (toolKey: string) => ({
   parts: [{ type: "tool_result" as const, toolKey, output: null }],
 });
 
-const seed = Effect.fn("test.seedSessions")(function* (list: ReadonlyArray<EvalSession>) {
-  const start = Date.parse("2026-09-21T10:00:00Z");
-  const ids = new Map(list.map(({ name }) => [name, crypto.randomUUID()]));
-  yield* insertConversations(
-    ...list.map(({ name, parent, forkOf, project, says }, index) => ({
-      id: ids.get(name) ?? "",
-      conversationKey: name,
-      parentId: ids.get(parent ?? "") ?? null,
-      projectPath: project ?? null,
-      startedAt: new Date(
-        start + 60_000 * (forkOf === undefined ? index : list.findIndex((s) => s.name === forkOf)),
-      ),
-      messageCount: says.length,
-    })),
-  );
-  for (const { name, says } of list) {
-    const id = ids.get(name) ?? "";
-    yield* insertMessages(
-      id,
-      says
-        .flatMap(({ user, reply, command }, index) => [
-          ...(user === undefined
-            ? []
-            : [{ messageKey: `user-${index}`, role: "user" as const, text: user, parts: whole }]),
-          ...(reply === undefined
-            ? []
-            : [{ messageKey: `reply-${index}`, text: reply, parts: whole }]),
-          ...(command === undefined
-            ? []
-            : [{ messageKey: `call-${index}`, text: command, parts: [callPart(index)] }]),
-        ])
-        .map((row, seq) => ({ ...row, seq })),
-    );
-    const calls = says.flatMap(({ command, failed, output }, index) =>
-      command === undefined
-        ? []
-        : [
-            {
-              messageKey: `call-${index}`,
-              toolKey: `call-${index}`,
-              name: "Bash",
-              input: { command },
-              output: failed ?? output ?? null,
-              status: failed === undefined ? ("ok" as const) : ("error" as const),
-            },
-          ],
-    );
-    if (calls.length > 0) yield* insertTools(id, calls);
-  }
-  return new Map<string, string>([...ids].map(([name, id]) => [id, name]));
-});
-
 // Made-up sessions, no model and about a second, so a change that ranks worse fails every test run.
-dbTest("find ranks the session that answers the question first", function* () {
-  const names = yield* seed(sessions);
-  const failures: Array<object> = [];
-  for (const { id, query, filter, session, within = 1, source, absent = [] } of cases) {
-    const { hits } = yield* find({ query, ...filter });
-    const order = hits.map((hit) => names.get(hit.session) ?? "");
-    const rank = order.indexOf(session ?? "") + 1;
-    const passed =
-      (session === undefined || (rank > 0 && rank <= within)) &&
-      (source === undefined || hits[rank - 1]?.source === source) &&
-      absent.every((name) => !order.includes(name));
-    if (!passed) failures.push({ id, order, sources: hits.map((hit) => hit.source) });
-  }
-  expect(failures).toEqual([]);
+dbTest("find passes every case of its eval that is not open", function* () {
+  const names = yield* seedArchive;
+  const rows = yield* Effect.forEach(findCases, (entry) =>
+    gradeCase(entry, find, (hit) => names.get(hit.session) ?? ""),
+  );
+  expect(rows.filter((row) => !row.passed && !row.open)).toEqual([]);
 });
 
 dbTest("a hit carries what an agent needs to judge it, within the size limit", function* () {

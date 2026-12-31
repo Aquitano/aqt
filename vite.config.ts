@@ -250,6 +250,7 @@ export default defineConfig({
     ignorePatterns: [
       ...ignorePatterns,
       "apps/tracker/**/testdata/**",
+      "apps/turnstash/apps/server/evals/scores.json",
       "apps/turnstash/packages/pricing/data/**",
       ".swiftlint-baseline.json",
     ],
