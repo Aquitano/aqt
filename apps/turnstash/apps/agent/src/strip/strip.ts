@@ -187,7 +187,6 @@ const stripFile = Effect.fn("Strip.file")(function* (
   };
   const rules = stripper(provider, days, choices);
   const size = { read: 0, written: 0 };
-  const hash = { read: createHash("sha256"), written: createHash("sha256") };
   let changed = false;
   let deleted = false;
   let bytesAfter = Number(info.size);
@@ -207,16 +206,31 @@ const stripFile = Effect.fn("Strip.file")(function* (
     tombstoned.size > 0 &&
     Option.exists(conversationKeyOf(streamId, line.toString("utf8")), (key) => tombstoned.has(key));
 
+  // The whole file is checked before anything is written, so a session left alone leaves no images behind.
+  const read = createHash("sha256");
+  yield* attempt(async () => {
+    for await (const line of linesOf(path, compressed)) {
+      deleted ||= isDeleted(line);
+      size.read += line.length;
+      read.update(line);
+      if (apply) continue;
+      changed = rules.line(line.toString("utf8")) !== undefined || changed;
+      rules.takeImages();
+    }
+  });
+  if (deleted) return finished("deleted");
+  if (sent.byteOffset !== size.read || sent.prefixHash !== read.digest("hex"))
+    return finished("unsynced");
+  if (!apply) return finished(changed ? "stripped" : "unchanged");
+
+  const written = createHash("sha256");
   async function* lines() {
     let saving: Array<Promise<void>> = [];
     for await (const line of linesOf(path, compressed)) {
-      deleted ||= isDeleted(line);
       const next = strippedLine(line, rules, compressed);
       changed ||= next !== line;
-      size.read += line.length;
       size.written += next.length;
-      hash.read.update(line);
-      hash.written.update(next);
+      written.update(next);
       for (const { key, bytes } of rules.takeImages()) {
         const saved = keepImage(imagesDirectory, key, bytes);
         // It may fail while the next lines are read. The file then fails below, and not the program here.
@@ -232,31 +246,14 @@ const stripFile = Effect.fn("Strip.file")(function* (
     await Promise.all(saving);
   }
 
-  if (!apply) {
-    yield* attempt(async () => {
-      for await (const line of linesOf(path, compressed)) {
-        deleted ||= isDeleted(line);
-        changed = rules.line(line.toString("utf8")) !== undefined || changed;
-        size.read += line.length;
-        rules.takeImages();
-      }
-    });
-    if (deleted) return finished("deleted");
-    if (sent.byteOffset !== size.read) return finished("unsynced");
-    return finished(changed ? "stripped" : "unchanged");
-  }
-
   const pending = `${path}.${crypto.randomUUID()}.strip`;
   return yield* Effect.gen(function* () {
     yield* attempt(() => {
       const file = createWriteStream(pending, { flags: "wx", mode: 0o600 });
       return compressed ? pipeline(lines, createZstdCompress(), file) : pipeline(lines, file);
     });
-    if (deleted) return finished("deleted");
-    if (sent.byteOffset !== size.read || sent.prefixHash !== hash.read.digest("hex"))
-      return finished("unsynced");
     if (!changed) return finished("unchanged");
-    const written = yield* attempt(async () => {
+    const onDisk = yield* attempt(async () => {
       const file = await open(pending, "r+");
       await file.sync();
       await file.close();
@@ -270,14 +267,14 @@ const stripFile = Effect.fn("Strip.file")(function* (
       streamId,
       {
         byteOffset: size.written,
-        prefixHash: hash.written.digest("hex"),
+        prefixHash: written.digest("hex"),
         strippedBytes: (sent.strippedBytes ?? 0) + size.read - size.written,
       },
       [],
       DateTime.formatIso(observedAt),
     );
     if (!(yield* attempt(() => swapFile(pending, path, info)))) return finished("touched");
-    bytesAfter = written;
+    bytesAfter = onDisk;
     return finished("stripped");
   }).pipe(Effect.ensuring(Effect.promise(() => rm(pending, { force: true }))));
 });

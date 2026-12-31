@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, writeSync } from "node:fs";
 import { mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -64,6 +64,10 @@ const codexCall = (id: string, name: string, input: string) => ({
   type: "response_item",
   payload: { type: "custom_tool_call", call_id: id, name, input },
 });
+const otherShell = {
+  type: "response_item",
+  payload: { type: "function_call", call_id: "mcp", name: "shell", namespace: "mcp__box" },
+};
 const codexOutput = (id: string, output: Schema.Json) => ({
   type: "response_item",
   payload: { type: "custom_tool_call_output", call_id: id, output },
@@ -85,6 +89,8 @@ const codexSession = lines([
   { type: "session_meta", payload: { id: session } },
   codexCall("c", "shell", '{"command":"make"}'),
   codexOutput("c", long("run")),
+  otherShell,
+  codexOutput("mcp", long("box")),
   codexCall("agent", "spawn_agent", "{}"),
   codexOutput("agent", long("report")),
   codexCall("good", "exec", script),
@@ -234,7 +240,14 @@ test("cuts only commands known to have worked in a Codex session, and keeps its 
     await stripped(both);
     const text = Buffer.from(Bun.zstdDecompressSync(await Bun.file(codex).bytes())).toString();
     for (const gone of ["run-start", "good-start", picture(2)]) expect(text).not.toContain(gone);
-    for (const kept of ["run-end", "report-start", "bad-start", "unknown-start", "mixed-start"])
+    for (const kept of [
+      "run-end",
+      "box-start",
+      "report-start",
+      "bad-start",
+      "unknown-start",
+      "mixed-start",
+    ])
       expect(text).toContain(kept);
     expect(text).toContain(picture(1));
     // Codex finds the turns by byte offset.
@@ -243,14 +256,24 @@ test("cuts only commands known to have worked in a Codex session, and keeps its 
     );
   }));
 
-test("leaves a session alone that was deleted on the server", () =>
+test("leaves a session alone that was deleted on the server or changed since the sync, with its images", () =>
   withDirectory(async (directory) => {
-    const { claude, forget, stripped, sync } = machine(directory);
+    const { claude, forget, images, stripped, sync } = machine(directory);
+    await writeOld(claude, claudeSession);
+    await sync();
+    const other = claudeSession.replace("run-start", "RUN-start");
+    await writeOld(claude, other);
+    expect((await stripped(both)).files).toMatchObject({ stripped: 0, unsynced: 1 });
+    expect(await Bun.file(claude).text()).toBe(other);
+    expect(existsSync(images)).toBe(false);
+
+    await Bun.file(join(directory, "state.db")).delete();
     await forget();
     await writeOld(claude, claudeSession);
     expect(await sync()).toEqual([]);
     expect((await stripped(both)).files).toMatchObject({ stripped: 0, deleted: 1 });
     expect(await Bun.file(claude).text()).toBe(claudeSession);
+    expect(existsSync(images)).toBe(false);
   }));
 
 test("leaves files alone that the server lacks or that cannot be read", () =>
