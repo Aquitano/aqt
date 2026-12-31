@@ -35,6 +35,23 @@ const canonicalJson = (row: SqliteRow): string =>
     ),
   );
 
+/** One row again by its key, as a scan read it. */
+export const readSqliteRow = Effect.fn("Extract.sqliteRow")(function* (
+  streamId: StreamId,
+  absolutePath: string,
+  { table, keyColumn }: SqliteTableSource,
+  recordKey: RecordKey,
+) {
+  const db = yield* openSqlite(absolutePath, { readonly: true });
+  const sql = `SELECT * FROM ${quoteIdentifier(table)} WHERE ${quoteIdentifier(keyColumn)} = ?`;
+  const row = yield* Effect.fromNullishOr(
+    yield* sqliteOperation("readRow", absolutePath, () =>
+      db.query<SqliteRow, [string]>(sql).get(recordKey),
+    ),
+  );
+  return { streamId, recordKey, payload: canonicalJson(row) } satisfies RawRecord;
+}, Effect.scoped);
+
 export const extractSqliteTable = Effect.fn("Extract.sqliteTable")(function* (
   streamId: StreamId,
   absolutePath: string,

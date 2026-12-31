@@ -469,7 +469,8 @@ export const deleteConversation = Effect.fn("Conversations.delete")(function* (i
           ),
         );
       yield* tx.delete(conversations).where(eq(conversations.id, id));
-      yield* deleteUnlinkedBlobs();
     }),
   );
+  // The server tries again every hour.
+  yield* deleteUnlinkedBlobs().pipe(Effect.ignore({ log: true }));
 });

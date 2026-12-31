@@ -11,6 +11,7 @@
     "db:migrate": "bun src/migrate.ts",
     "reprocess": "bun src/reprocess-main.ts",
     "clean:preview": "bun src/clean-preview-main.ts",
+    "shrink-images": "bun src/shrink-images-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

@@ -419,8 +419,13 @@ const normalize = (
     const cellId = runningScript.exec(output ?? "")?.[1];
     if (scriptStart !== undefined && cellId !== undefined) runningScripts.set(cellId, scriptStart);
     openScripts.delete(toolKey);
+    const content = envelope.payload["output"];
+    const images = partsOfContent(isArray(content) ? content : []).filter(
+      (part) => part.type === "image",
+    );
     const messageKey = pushMessage(stringOf(envelope.payload["id"]) ?? envelope.key, "tool", at, [
       { type: "tool_result", toolKey, output, isError: status === "error" },
+      ...images,
     ]);
     tools.record(toolKey, {
       messageKey: opened?.messageKey ?? messageKey,

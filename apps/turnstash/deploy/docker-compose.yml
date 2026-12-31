@@ -50,7 +50,11 @@ services:
       NORMALIZE_SETTLE_MS: ${NORMALIZE_SETTLE_MS:-10000}
       CLEAN_AFTER_DAYS: ${CLEAN_AFTER_DAYS:-0}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+      IMAGE_SIZE: ${IMAGE_SIZE:-full}
+      FILES_DIR: /data/files
       PORT: "4320"
+    volumes:
+      - files-data:/data/files
     ports:
       - "127.0.0.1:${SERVER_PORT:-4320}:4320"
     healthcheck:
@@ -68,3 +72,4 @@ services:
 
 volumes:
   db-data:
+  files-data:

@@ -3,10 +3,10 @@ import { expect } from "bun:test";
 import type { WireRecord } from "@aqt/turnstash-core";
 import { claudeNormalizer } from "@aqt/turnstash-providers";
 import { asc, eq, like, sql } from "drizzle-orm";
-import { Effect, type Schema } from "effect";
+import { Deferred, Effect, Fiber, type Schema } from "effect";
 
 import { cleanIdle } from "../src/clean.ts";
-import { Db } from "../src/db/client.ts";
+import { Db, inTransaction } from "../src/db/client.ts";
 import {
   conversations,
   messages,
@@ -208,6 +208,38 @@ dbTest("a session that is still in use is left alone", function* () {
   ]);
   yield* backdate;
   expect((yield* cleanIdle(14)).sessions).toBe(0);
+});
+
+dbTest("output that names an image stays whole, so the image keeps its record", function* () {
+  const marker = `{"omitted":"base64","bytes":1500,"sha256":"${"a".repeat(64)}"}`;
+  const output = `${long("lamp")}\n{"type":"image","data":${marker}}\n${long("lamp")}`;
+  yield* archive(
+    call(1, "shot", "Bash", { command: "make shot" }),
+    result(2, "shot", output),
+    call(3, "build", "Bash", { command: "make lamp" }),
+    result(4, "build", long("built")),
+  );
+  expect(yield* cleanIdle(14)).toMatchObject({ output: { items: 1 } });
+  expect((yield* outputs)["shot"]).toBe(output);
+});
+
+dbTest("cleaning keeps the image names that an upload writes at the same time", function* () {
+  yield* archive(...claudeSession);
+  const naming = yield* Deferred.make<void>();
+  const upload = yield* inTransaction(
+    Effect.gen(function* () {
+      yield* (yield* Db).execute(sql`UPDATE source_records
+        SET payload = replace(payload, '"tool_result"', '"tool_result","image":"named"')`);
+      yield* Deferred.succeed(naming, undefined);
+      yield* Effect.sleep("300 millis");
+    }),
+  ).pipe(Effect.forkScoped);
+  yield* Deferred.await(naming);
+  expect((yield* cleanIdle(14)).sessions).toBe(1);
+  yield* Fiber.join(upload);
+  const [, , read] = yield* payloads;
+  expect(read?.payload).toContain('"image":"named"');
+  expect(read?.payload).toContain("TurnStash removed");
 });
 
 const codexSession = "00000000-0000-7000-0000-0000000000aa";

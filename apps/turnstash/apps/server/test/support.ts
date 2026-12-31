@@ -1,5 +1,8 @@
 import { test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   emptyUsage,
@@ -34,6 +37,8 @@ export const testDatabaseUrl =
   process.env["TEST_DATABASE_URL"] ??
   "postgres://turnstash:turnstash@localhost:5434/turnstash_test";
 
+export const filesDir = join(tmpdir(), `turnstash-test-files-${process.pid}`);
+
 const ConfigTest = ServerConfigLive.pipe(
   Layer.provide(
     ConfigProvider.layer(
@@ -43,6 +48,7 @@ const ConfigTest = ServerConfigLive.pipe(
         PORT: "0",
         WORKER_INTERVAL_MS: "50",
         NORMALIZE_SETTLE_MS: "0",
+        FILES_DIR: filesDir,
       }),
     ),
   ),
@@ -58,7 +64,7 @@ const TestLayer = (overrides: Overrides = {}) =>
 
 export type TestServices = Db | Normalizers | ServerConfig;
 
-const tables = Object.values(schema)
+export const tables = Object.values(schema)
   .filter((value) => is(value, PgTable))
   .map((table) => `"${getTableName(table)}"`);
 
@@ -79,6 +85,7 @@ export const resetDatabase = Effect.gen(function* () {
     }),
   );
   yield* ensureBundledCatalog();
+  yield* Effect.promise(() => rm(filesDir, { recursive: true, force: true }));
 });
 
 /** A test whose body runs as an Effect against an empty, migrated database. */
@@ -333,7 +340,7 @@ export const apiClient = Effect.fn("test.apiClient")(function* (
   );
   const web = HttpRouter.toWebHandler(api, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(() => web.dispose()));
-  return (method: string, path: string, body?: unknown, token = "admin-secret") =>
+  const request = (method: string, path: string, body?: unknown, token = "admin-secret") =>
     Effect.promise(() =>
       web.handler(
         new Request(`http://turnstash.test/api${path}`, {
@@ -343,4 +350,5 @@ export const apiClient = Effect.fn("test.apiClient")(function* (
         }),
       ),
     );
+  return Object.assign(request, { handler: web.handler });
 });

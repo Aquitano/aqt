@@ -49,6 +49,8 @@ const makeServer = (
   const tombstoneQueries: Array<string | null> = [];
   const IngestLive = HttpApiBuilder.group(TestApi, "ingest", (handlers) =>
     handlers
+      .handle("linkImages", () => Effect.succeed({ missing: [] }))
+      .handle("pushImage", () => Effect.void)
       .handle("pushLimits", () => Effect.succeed({ accepted: 0 }))
       .handle("pushT3", () => Effect.succeed({ threads: 0, runs: 0 }))
       .handle("pushBatch", ({ payload }) =>

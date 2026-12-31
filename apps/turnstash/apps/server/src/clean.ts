@@ -12,6 +12,7 @@ import {
   jsonArrayAt,
   jsonObjectAt,
   jsonStringAt,
+  mentionsFile,
   type MessagePart,
   type NormalizedConversation,
   type NormalizedToolExecution,
@@ -46,6 +47,8 @@ const keptEnd = 2048;
 
 const cutText = (text: string, kind: Kind, today: string): string => {
   if (text.length <= (kind === "output" ? minOutput : minRead)) return text;
+  // An image that no record names any more is deleted from the server.
+  if (mentionsFile(text)) return text;
   const kept = kind === "output" ? keptStart + keptEnd : 0;
   const note = `[TurnStash removed ${((text.length - kept) / 1000).toFixed(1)} KB here on ${today} to save space]`;
   return kind === "output"
@@ -192,6 +195,9 @@ const cleanSession = Effect.fn("Clean.session")(function* (
   // Records may have arrived since the session was listed.
   yield* lockConversations([session]);
   if ((yield* idleSessions(idleDays, session.id)).length === 0) return tally;
+  // The upload of an older session's images writes their names into its records without the lock above.
+  yield* db.execute(sql`SELECT 1 FROM ${sourceRecords}
+    WHERE provider = ${provider} AND conversation_key = ${conversationKey} FOR UPDATE`);
   const records = yield* loadRecords(provider, conversationKey);
   const before = normalizer.normalize(conversationKey, records);
   if (before === null) return tally;

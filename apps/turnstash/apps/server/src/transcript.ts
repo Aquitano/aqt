@@ -6,7 +6,7 @@ import {
   type ReadResult,
   type TextSource,
 } from "@aqt/turnstash-api";
-import { isJsonObject } from "@aqt/turnstash-core";
+import { imageKeyOf, isJsonObject } from "@aqt/turnstash-core";
 import { and, asc, desc, eq, gt, inArray, lte, ne, or, type SQL, sql } from "drizzle-orm";
 import { Effect, Predicate, type Schema } from "effect";
 
@@ -78,7 +78,8 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
     const said = parts.flatMap((part): ReadonlyArray<Passage> => {
       const source = row.role === "user" ? "user message" : "reply";
       if (part.type === "text") return [{ source, text: part.text }];
-      if (part.type === "image") return [{ source, text: "[image]" }];
+      if (part.type === "image")
+        return [{ source, text: part.sha256 ? `[image ${imageKeyOf(part.sha256)}]` : "[image]" }];
       if (part.type === "tool_result" && part.output !== null)
         return [{ source: "output", text: part.output }];
       return [];
@@ -134,7 +135,7 @@ export const lastReply = Effect.fn("Transcript.lastReply")(function* (id: string
   return reply;
 });
 
-// Output is shown with its call, unless the call is missing and the execution names the result's own message.
+// Output is shown with its call and only its images are left here, unless the call is missing and the execution names the result's own message.
 const shownIn = (id: string) =>
   and(
     eq(messages.conversationId, id),
@@ -142,6 +143,7 @@ const shownIn = (id: string) =>
     or(
       ne(messages.role, "tool"),
       ne(messages.text, ""),
+      sql`jsonb_path_exists(${messages.parts}, '$[*] ? (@.type == "image")')`,
       sql`${messages.messageKey} in (select message_key from tool_executions where conversation_id = ${id}::uuid)`,
     ),
   );

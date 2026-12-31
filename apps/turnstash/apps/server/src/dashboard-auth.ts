@@ -18,7 +18,7 @@ const loginTtl = Duration.minutes(10);
 const sessionTtl = Duration.hours(8);
 const cookieOptions = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
 const privateHeaders = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
-const safeMethods = ["GET", "HEAD", "OPTIONS"];
+const safeMethods = new Set(["GET", "HEAD", "OPTIONS"]);
 
 const newToken = () => randomBytes(32).toString("hex");
 const isToken = (value: string) => /^[a-f0-9]{64}$/.test(value);
@@ -82,7 +82,7 @@ export const dashboardSession = Effect.fn("Dashboard.session")(function* (token:
 export const authorizeDashboard = Effect.fn("Dashboard.authorize")(function* (token: string) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const { auth } = yield* ServerConfig;
-  const mutation = !safeMethods.includes(request.method);
+  const mutation = !safeMethods.has(request.method);
   if (auth.mode !== "oidc" || (mutation && !sameOrigin(request, auth.origin))) {
     return yield* new Unauthorized({ reason: "invalid" });
   }

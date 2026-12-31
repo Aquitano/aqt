@@ -20,7 +20,11 @@ const configOf = (values: Record<string, string>) =>
   ServerConfigLive.pipe(
     Layer.provide(
       ConfigProvider.layer(
-        ConfigProvider.fromUnknown({ DATABASE_URL: "postgres://unused", ...values }),
+        ConfigProvider.fromUnknown({
+          DATABASE_URL: "postgres://unused",
+          FILES_DIR: "unused",
+          ...values,
+        }),
       ),
     ),
   );

@@ -31,5 +31,5 @@ run = "docker compose -p turnstash-dev -f deploy/docker-compose.dev.yml --profil
 ["turnstash:dev"]
 description = "Run the server on 4320 and the web UI with hot reload against the dev database"
 dir = "apps/turnstash"
-env = { DATABASE_URL = "postgres://turnstash:turnstash@localhost:5437/turnstash", ADMIN_TOKEN = "dev" }
+env = { DATABASE_URL = "postgres://turnstash:turnstash@localhost:5437/turnstash", ADMIN_TOKEN = "dev", FILES_DIR = ".data/files" }
 run = "bun run --filter @aqt/turnstash-server --filter @aqt/turnstash-web dev"
