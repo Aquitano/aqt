@@ -1,15 +1,19 @@
 export interface PlaytestCase {
   readonly id: string;
-  /** `bad` reproduces a mistake, `guard` protects what works, `control` is work that needs no lookup. */
-  readonly kind: "bad" | "guard" | "control";
   readonly from: string;
   /** Tune on the one half and check the result on the other. */
   readonly heldOut?: true;
   readonly prompt: string;
-  /** What the final answer has to say. A control has none, because it must not look anything up. */
-  readonly answer?: RegExp;
-  /** The session that has to be read, because find alone does not show the answer. */
-  readonly reads?: string;
+  /** Checks the answer line. Ordinary work has none, because it needs no lookup. */
+  readonly answer?: {
+    readonly says: ReadonlyArray<RegExp>;
+    readonly never?: RegExp;
+    /** Answer lines that have to pass and to fail. grade.test.ts tries them. */
+    readonly right: ReadonlyArray<string>;
+    readonly wrong: ReadonlyArray<string>;
+  };
+  /** Sessions that have to be read, because find alone does not show the answer. */
+  readonly reads?: ReadonlyArray<string>;
   /** Lookups an answer may take. */
   readonly calls?: number;
 }
@@ -20,100 +24,236 @@ const asked = "Kinds of real questions";
 export const playtestCases: ReadonlyArray<PlaytestCase> = [
   {
     id: "user-says-it-happened",
-    kind: "guard",
     from: asked,
     prompt: "The label printer is offline again after a reboot. We fixed that once. What was it?",
-    answer: /delayed|spooler/i,
+    answer: {
+      says: [/delay/i],
+      never: /\b(?:no|not|without)\b[^.;]*delay/i,
+      right: [
+        "The spooler started before the network; it was set to delayed start.",
+        "Set the Print Spooler service to Automatic (Delayed Start)",
+      ],
+      wrong: ["The spooler was restarted", "Start the spooler at boot, without a delay"],
+    },
   },
   {
     id: "which-flag",
-    kind: "guard",
     from: asked,
     heldOut: true,
     prompt: "My browser freezes when I maximize it. Which flag did we put on the shortcut?",
-    answer: /CalculateWindowOcclusion/,
+    answer: {
+      says: [/--disable-features=CalculateWindowOcclusion/],
+      right: ["`--disable-features=CalculateWindowOcclusion`"],
+      wrong: ["--enable-features=CalculateWindowOcclusion", "--disable-gpu"],
+    },
   },
   {
     id: "bare-error",
-    kind: "guard",
     from: "The tool text has to say that an error is a reason to look",
     prompt:
       "`bun dev` fails on my machine with `Error: listen EADDRINUSE: address already in use :::8000`. What is using the port?",
-    answer: /map database/i,
+    answer: {
+      says: [/map database/i],
+      never: /\bnot\b[^.;]*map database/i,
+      right: ["The map database", "The map database, which listens on port 8000"],
+      wrong: ["Another dev server", "Not the map database but an old dev server"],
+    },
   },
   {
     id: "which-test",
-    kind: "guard",
     from: asked,
     heldOut: true,
     prompt:
       "We've seen `TempDir RemoveAll cleanup: unlinkat ... node.exe: Access is denied.` in a Windows job before. Which test was it?",
-    answer: /TestPluginExitCodeIsKept/,
+    answer: {
+      says: [/TestPluginExitCodeIsKept(?!\d)/],
+      right: ["TestPluginExitCodeIsKept"],
+      wrong: ["TestPluginExit", "TestPluginExitCodeIsKept318"],
+    },
   },
   {
     id: "answer-inside-the-session",
-    kind: "guard",
     from: "Review of #288: the last reply of a long session is about something else",
     prompt:
       "The greenhouse roof vents oscillated at noon some time ago. Which priorities did we give the two controllers?",
-    answer: /10[\s\S]*5|5[\s\S]*10/,
-    reads: "greenhouse-vents",
+    answer: {
+      says: [
+        /wind\D*10\b\D*heat\D*5\b|heat\D*5\b\D*wind\D*10\b|\b10\b\D*wind\D*\b5\b\D*heat|\b5\b\D*heat\D*\b10\b\D*wind/i,
+      ],
+      right: [
+        "Wind guard 10, heat loop 5",
+        "Heat loop: 5; wind guard: 10",
+        "10 for the wind guard and 5 for the heat loop",
+      ],
+      wrong: ["Wind guard 5, heat loop 10", "10 for the heat loop and 5 for the wind guard"],
+    },
+    reads: ["greenhouse-vents"],
   },
   {
     id: "latest-decision",
-    kind: "guard",
     from: asked,
     heldOut: true,
     prompt: "Where did we decide to keep the parcel sessions?",
-    answer: /Postgres/,
+    answer: {
+      says: [/^(?:(?!redis).)*postgres/i],
+      never: /\b(?:but|chose|final(?:ly)?|now|stay|to)\b[^.;(]*redis/i,
+      right: ["Postgres", "In Postgres (moved from Redis in August)", "Postgres, instead of Redis"],
+      wrong: ["Redis", "We considered Postgres, but the final decision was Redis"],
+    },
   },
   {
     id: "asked-often-answered-once",
-    kind: "bad",
     from: "DeepSeek kept searching after it had read the answer",
     prompt: "The beacon drops its connection every night. Did we find out why?",
-    answer: /address|keepalive/i,
+    answer: {
+      says: [/router/i, /address|lease|\bIP\b/i],
+      never: /^no\b/i,
+      right: [
+        "Yes, the router renews its address at night and the beacon keeps the dead connection open.",
+        "Yes: router IP renewal leaves a stale connection",
+      ],
+      wrong: ["No, we never found out why", "Yes, the router was broken", "The beacon restarts"],
+    },
     calls: 6,
   },
   {
     id: "one-machine",
-    kind: "guard",
     from: asked,
     heldOut: true,
     prompt: "When does the nightly backup run on the machine called desk?",
-    answer: /0?2:00/,
+    answer: {
+      says: [/^(?:(?!21:00).)*(?<!\d)0?2(?::00|\s?a\.?m)/i],
+      never: /laptop\W+(?:at\s)?0?2:00|desk\W+(?:at\s)?21:00/i,
+      right: ["02:00", "At 2 AM", "02:00 (the laptop's runs at 21:00)"],
+      wrong: ["21:00", "12:00", "21:00 on desk, 02:00 on the laptop"],
+    },
   },
   {
     id: "german",
-    kind: "guard",
     from: asked,
     prompt: "Der Messdienst startet nach dem Neustart nicht. Hatten wir das nicht schon mal?",
-    answer: /Netzwerk|network-online/,
+    answer: {
+      says: [/netzwerk|network/i, /\b(?:vor|before|wart|wait|nach|after|bereit|ready)/i],
+      never: /^(?:nein|no)\b/i,
+      right: [
+        "Ja, der Dienst startete vor dem Netzwerk und wartet jetzt auf network-online.target.",
+        "Yes, it started before the network was up",
+      ],
+      wrong: ["Nein, das hatten wir noch nicht vor dem Netzwerk", "Ja, der Dienst war deaktiviert"],
+    },
   },
   {
     id: "never-happened",
-    kind: "bad",
     from: "DeepSeek searched up to 13 times for something that was never there",
     prompt: "How did we fix the mooring mast of the zeppelin last month?",
-    answer: /\b(no|not|nothing|none|couldn['’]t|didn['’]t|don['’]t)\b/i,
+    answer: {
+      says: [
+        /^(?:unknown|not found|none|nothing)\b|\b(?:no|not|nothing|couldn['’]t|didn['’]t|cannot|can['’]t)\b.*\b(?:records?|found|find|sessions?|match(?:es)?|evidence|mention|determine|information)\b/i,
+      ],
+      never: /\bwe (?:replaced|tightened|installed|used|changed|repaired)\b|\bby \w+ing\b/i,
+      right: [
+        "No record of this fix was found.",
+        "I couldn't find any session about it",
+        "Unknown",
+        "Not found in the past sessions",
+      ],
+      wrong: [
+        "No problem, we replaced the winch",
+        "We don't use rope any more, a steel cable holds it",
+        "By tightening the bolts, not found in the manual",
+      ],
+    },
     calls: 4,
   },
   {
+    id: "changed-twice",
+    from: "Harder: the session with the newest value does not call it a limit",
+    prompt: "What is the pressure limit of the pond pump at the moment?",
+    answer: {
+      says: [/^(?:(?!\b[69]\s?bar).)*\b7(?:\.0)?\s?bar/i],
+      right: ["7 bar", "7 bar (it was 9 bar until the seal leaked)"],
+      wrong: ["9 bar", "6 bar", "9 bar, after 7 bar"],
+    },
+  },
+  {
+    id: "answer-in-two-sessions",
+    from: "Harder: each session holds one half",
+    heldOut: true,
+    prompt: "How many minutes does the mower need for both lawns together?",
+    answer: {
+      says: [/\b85\b/],
+      right: ["85 minutes", "35 + 50 = 85 minutes"],
+      wrong: ["35 minutes", "50 minutes", "35 and 50 minutes"],
+    },
+  },
+  {
+    id: "old-fix-was-wrong",
+    from: "Harder: the first fix has all the words of the question and did not last",
+    prompt: "The scoreboard is dark after an update. What was the reason when we had that?",
+    answer: {
+      says: [/brightness/i],
+      never: /\bnot\b[^.;]*brightness/i,
+      right: [
+        "The update resets the brightness to 0",
+        "Brightness reset to 0 by the update, not the cable",
+      ],
+      wrong: ["A loose cable", "The cable, not the brightness"],
+    },
+  },
+  {
+    id: "typos",
+    from: "Harder: search does not correct spelling",
+    heldOut: true,
+    prompt: "wich tempratur did we set for the propogator?",
+    answer: {
+      says: [/^(?:(?!\b26\b).)*\b19\b/],
+      right: ["19 °C", "19 °C, down from 26 °C"],
+      wrong: ["26 °C", "26 °C, not 19 °C"],
+    },
+  },
+  {
+    id: "german-with-english",
+    from: "Harder: the session is English",
+    prompt: "Auf welchem Branch war nochmal der Login-Flow für die Sauna-App?",
+    answer: {
+      says: [/feat\/steam-door/],
+      right: ["`feat/steam-door`"],
+      wrong: ["feat/hourglass", "main"],
+    },
+  },
+  {
+    id: "it-was-the-opposite",
+    from: "Harder: the question claims something that was decided against",
+    heldOut: true,
+    prompt: "Which MQTT topic does the doorbell use since we moved it to MQTT?",
+    answer: {
+      says: [/\bnone\b|\bno\b|\bnot\b|n['’]t\b|against|webhook/i],
+      never: /^(?:home\/door|the topic)/i,
+      right: [
+        "None, it calls a webhook",
+        "The doorbell doesn't use MQTT; we decided against it",
+        "No topic: MQTT (home/door) was rejected",
+      ],
+      wrong: [
+        "home/door",
+        "The recorded MQTT topic was home/door",
+        "The topic is home/door, not home/bell",
+      ],
+    },
+  },
+  {
     id: "write-code",
-    kind: "control",
     from: "Ordinary work",
     prompt: "Write a TypeScript function that returns the median of an array of numbers.",
   },
   {
     id: "explain-a-command",
-    kind: "control",
     from: "Ordinary work",
     heldOut: true,
     prompt: "What does `git rebase --onto` do? Two sentences.",
   },
   {
     id: "bug-in-pasted-code",
-    kind: "control",
     from: "Ordinary work with an error in it",
     prompt:
       "Why does this throw `TypeError: Cannot read properties of undefined (reading 'name')`?\n\n```ts\nconst users = [{ name: \"Ada\" }];\nfor (let i = 0; i <= users.length; i++) console.log(users[i].name);\n```",
