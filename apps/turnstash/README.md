@@ -146,6 +146,23 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 `schedule install` saves the current config, state, and provider path overrides and `PATH` in a private runner beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
 
+### Strip old sessions
+
+Sessions of Claude Code and Codex grow large, mostly through the images agents opened. `turnstash strip` shows what can go from sessions that were not used for 14 days (`--days`), and changes nothing. There is no setting or schedule that runs it.
+
+```sh
+turnstash strip                              # a preview
+turnstash strip --move-images                # images become files
+turnstash strip --move-images --cut-output   # long output is cut as well
+turnstash image 3f2a9c0d1b7e4455             # the file of one image
+```
+
+`--move-images` writes each image once as WebP, at most 1568 pixels on its long side, to `images` in the agent's state directory. A line in the session names the command that finds it. The original resolution is gone, and the server has no images, so back that directory up if you need them. `--cut-output` keeps the last 2 KiB of each output. Your messages with the images you attached, replies, commands, edits, reports of subagents, the output of failed calls and usage stay. The session keeps its modification time and still resumes.
+
+Cut text is only on the server, so strip skips a session that has not synced in full. Later syncs do not send a stripped record, and the server refuses one from an older agent. **Upgrade the server and every agent on the machine before the first strip:** an older agent that also lost its state could still replace a few full records. A stripped session cannot be sent to a new server in full.
+
+Strip leaves other copies alone: Claude Code's `tool-results` folders and records of its API requests, and Codex's `thread_history` database.
+
 ### Read the archive
 
 In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation. Type part of a title, project, branch, session ID or linked T3 thread. Use the arrow keys to pick a conversation, or press Enter on the first action to search messages across all time.

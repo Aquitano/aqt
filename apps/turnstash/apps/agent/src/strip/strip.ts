@@ -1,11 +1,20 @@
 import { isUtf8 } from "node:buffer";
-import { createHash, type Hash } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, type Stats, statSync } from "node:fs";
-import { open, realpath, rename, rm, utimes } from "node:fs/promises";
-import { userInfo } from "node:os";
-import { join, sep } from "node:path";
-import { PassThrough } from "node:stream";
+import {
+  appendFile,
+  link,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout } from "node:timers/promises";
 import { createZstdCompress, createZstdDecompress } from "node:zlib";
 
 import {
@@ -13,38 +22,44 @@ import {
   filePathOf,
   type HostEnv,
   type JsonlSource,
+  originalLength,
   streamIdOf,
 } from "@aqt/turnstash-core";
 import { Clock, DateTime, Effect, Result, Schema } from "effect";
 
-import { originalLength } from "../extract/jsonl.ts";
 import { Providers } from "../providers.ts";
 import { AgentState } from "../state.ts";
 import { keepImage } from "./images.ts";
-import { emptyTallies, stripper, tallyTypes } from "./rules.ts";
+import {
+  addTally,
+  type CutExample,
+  emptyTally,
+  largestCuts,
+  type StripChoices,
+  stripper,
+  type Tally,
+} from "./rules.ts";
 
-export const strippable = ["claude", "codex"] as const;
-export type Strippable = (typeof strippable)[number];
-
-export class RealSessions extends Schema.TaggedError<RealSessions>()("RealSessions", {
-  message: Schema.String,
-}) {}
+const strippable = ["claude", "codex"] as const;
+type Strippable = (typeof strippable)[number];
 
 class StripFailed extends Schema.TaggedError<StripFailed>()("StripFailed", {
   cause: Schema.Defect(),
 }) {}
 
+const attempt = <A>(body: () => Promise<A>) =>
+  Effect.tryPromise({ try: body, catch: (cause) => new StripFailed({ cause }) });
+
 const newline = 0x0a;
 
 /** Every line with its newline. The last one has none when the file ends without it. */
-export async function* linesOf(path: string, compressed: boolean, hash: Hash) {
+async function* linesOf(path: string, compressed: boolean) {
   const file = createReadStream(path, { highWaterMark: 1024 * 1024 });
   const input = compressed ? file.pipe(createZstdDecompress()) : file;
   if (compressed) file.on("error", (error) => input.destroy(error));
   let rest: Array<Buffer> = [];
   // SAFETY: neither stream has an encoding or runs in object mode, so both yield buffers.
   for await (const chunk of input as AsyncIterable<Buffer>) {
-    hash.update(chunk);
     let start = 0;
     for (let end = chunk.indexOf(newline); end >= 0; end = chunk.indexOf(newline, start)) {
       const line = chunk.subarray(start, end + 1);
@@ -57,247 +72,276 @@ export async function* linesOf(path: string, compressed: boolean, hash: Hash) {
   if (rest.length > 0) yield Buffer.concat(rest);
 }
 
-type Rules = ReturnType<typeof stripper>;
-
-// Codex keeps the byte offset of every turn in a database, and refuses to fork a session whose file is shorter
-// than that. So a stripped record is padded with spaces to its old length, which compression reduces to nothing.
-// A line that is not whole, valid text is passed on byte for byte, and so is one that cannot be sent on.
-export const strippedLine = (line: Buffer, rules: Rules, padded: boolean) => {
-  const unchanged = { line, length: line.length };
-  if (line.at(-1) !== newline || !isUtf8(line)) return unchanged;
+// A damaged line passes byte for byte, and so does one that would still be too long to read back.
+// Codex keeps the byte offset of every turn in a database, and refuses to fork a session whose file got shorter.
+// So a Codex record is padded with spaces to its old length, which the compression of its file reduces to nothing.
+const strippedLine = (
+  line: Buffer,
+  rules: Pick<ReturnType<typeof stripper>, "line">,
+  padded: boolean,
+): Buffer => {
+  if (line.at(-1) !== newline || !isUtf8(line)) return line;
   const text = line.toString("utf8");
-  // The rules see a record stripped earlier too, since it can say what kind of call a later output belongs to.
   const record = rules.line(text);
-  if (record === undefined || originalLength(text) !== undefined) return unchanged;
-  const kept = JSON.stringify(record).slice(1, -1);
-  const next = Buffer.from(`{${kept === "" ? "" : `${kept},`}"strippedBytes":${line.length}}\n`);
-  if (next.length >= line.length || next.length >= batchLimits.maxBytes) return unchanged;
-  if (!padded) return { line: next, length: next.length };
+  if (record === undefined) return line;
+  const json = JSON.stringify(record);
+  const next = Buffer.from(
+    originalLength(text) === undefined
+      ? `${json.slice(0, -1)},"strippedBytes":${line.length}}\n`
+      : `${json}\n`,
+  );
+  if (next.length >= line.length || next.length >= batchLimits.maxBytes) return line;
+  if (!padded) return next;
   const same = Buffer.alloc(line.length, " ");
   next.copy(same, 0, 0, next.length - 1);
   same[line.length - 1] = newline;
-  return { line: same, length: next.length };
+  return same;
 };
 
 const sameFile = (a: Stats, b: Stats) => a.size === b.size && a.mtimeMs === b.mtimeMs;
 
-export type Outcome =
-  | "stripped"
-  | "nothing to strip"
-  | "not compressed by Codex yet"
-  | "not on the server yet"
-  | "touched meanwhile";
+/**
+ * Puts the file `next` in the place of `path`, unless `path` changed since `info`. A program that opened the old
+ * file just before the swap still writes to it, so a second name keeps it for a moment and what arrives moves over.
+ */
+export const swapFile = async (next: string, path: string, info: Stats) => {
+  const old = `${next}.old`;
+  await link(path, old);
+  try {
+    if (!sameFile(info, await stat(old))) return false;
+    await rename(next, path);
+    await setTimeout(20);
+    if ((await stat(old)).size > info.size)
+      await appendFile(path, (await readFile(old)).subarray(info.size));
+    return true;
+  } finally {
+    await rm(old, { force: true });
+  }
+};
 
-export interface StripOptions {
-  readonly host: HostEnv;
-  readonly providers: ReadonlyArray<Strippable>;
-  readonly idleDays: number;
-  readonly apply: boolean;
-  readonly unsynced: boolean;
-  readonly dropCopies: boolean;
-  readonly realFolders: boolean;
-  readonly imagesDirectory: string;
-  readonly onProgress?: (done: number, total: number) => Effect.Effect<void>;
+const dayMillis = 86_400_000;
+
+/** Removes what a strip that was killed left behind. Another strip may still be writing a newer one. */
+const removeLeftovers = async (directory: string, now: number) => {
+  const names = await readdir(directory);
+  const leftovers = names.filter((name) => /\.strip(?:\.old)?$/.test(name));
+  await Promise.all(
+    leftovers.map(async (name) => {
+      const path = join(directory, name);
+      if (now - (await stat(path)).ctimeMs > dayMillis) await rm(path, { force: true });
+    }),
+  );
+};
+
+interface SessionFile {
+  readonly provider: Strippable;
+  readonly descriptor: JsonlSource;
+  readonly path: string;
+  readonly info: Stats;
 }
 
 const sessionOf = (relativePath: string) =>
   /^(.*?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/.exec(relativePath)?.[1] ?? relativePath;
 
-/** Files of sessions in which nothing, subagents included, was written for the given time. */
-const idleFiles = Effect.fn("Strip.idleFiles")(function* (
-  provider: Strippable,
-  { host, idleDays }: Pick<StripOptions, "host" | "idleDays">,
-) {
+/**
+ * Files of sessions to which nothing, subagents included, was added for the given time. Codex compresses a
+ * session once it is finished, and only then it can be stripped.
+ */
+const idleFiles = Effect.fn("Strip.idleFiles")(function* (host: HostEnv, idleDays: number) {
   const { sources } = yield* Providers;
-  const source = sources.find((candidate) => candidate.id === provider);
   const now = yield* Clock.currentTimeMillis;
-  const files = [];
-  for (const root of source?.roots(host) ?? [])
-    for (const descriptor of yield* source?.discover(root) ?? Effect.succeed([])) {
-      if (descriptor.kind !== "jsonl") continue;
-      const path = join(root.path, filePathOf(descriptor));
-      const info = statSync(path, { throwIfNoEntry: false });
-      if (info) files.push({ provider, descriptor, path, info });
-    }
+  const files: Array<SessionFile> = [];
+  for (const provider of strippable) {
+    const source = sources.find((candidate) => candidate.id === provider);
+    for (const root of source?.roots(host) ?? [])
+      for (const descriptor of yield* source?.discover(root) ?? Effect.succeed([])) {
+        if (descriptor.kind !== "jsonl") continue;
+        if (provider === "codex" && descriptor.compression !== "zstd") continue;
+        const path = join(root.path, filePathOf(descriptor));
+        const info = statSync(path, { throwIfNoEntry: false });
+        if (info) files.push({ provider, descriptor, path, info });
+      }
+  }
   const sessions = Map.groupBy(files, ({ descriptor }) => sessionOf(descriptor.relativePath));
   return [...sessions.values()]
-    .filter((group) => group.every(({ info }) => now - info.mtimeMs >= idleDays * 86_400_000))
+    .filter((group) => group.every(({ info }) => now - info.mtimeMs >= idleDays * dayMillis))
     .flat();
 });
 
-const guardRealSessions = Effect.fn("Strip.guardRealSessions")(function* (
-  host: HostEnv,
-  paths: ReadonlyArray<string>,
-) {
-  const { sources } = yield* Providers;
-  // Bun reads the home folder from the environment on Windows, so only a folder named by CLAUDE_CONFIG_DIR or
-  // CODEX_HOME counts as a copy.
-  const roots = [host.home, userInfo().homedir].flatMap((home) =>
-    sources.flatMap((source) => source.roots({ os: host.os, home, env: {} })),
-  );
-  const resolved = (path: string) =>
-    Effect.promise(() => realpath(path).catch(() => path)).pipe(
-      Effect.map((real) => (host.os === "linux" ? real : real.toLowerCase())),
-    );
-  const real = yield* Effect.forEach(roots, ({ path }) => resolved(path));
-  for (const path of paths) {
-    const target = yield* resolved(path);
-    if (real.some((root) => target.startsWith(root.endsWith(sep) ? root : root + sep)))
-      return yield* new RealSessions({
-        message: `${path} is a real session. This prototype writes there only with --real-folders.`,
-      });
-  }
-});
+type Outcome = "stripped" | "unchanged" | "unsynced" | "touched";
 
-const attempt = <A>(body: () => Promise<A>) =>
-  Effect.tryPromise({ try: body, catch: (cause) => new StripFailed({ cause }) });
-
+/** Reads one file, and rewrites it when `apply` is set. */
 const stripFile = Effect.fn("Strip.file")(function* (
-  provider: Strippable,
-  descriptor: JsonlSource,
-  path: string,
-  info: Stats,
-  options: StripOptions,
+  { provider, descriptor, path, info }: SessionFile,
+  { choices, apply, imagesDirectory }: StripOptions,
 ) {
-  const date = DateTime.formatIsoDateUtc(yield* DateTime.now);
+  const observedAt = yield* DateTime.now;
   const compressed = descriptor.compression === "zstd";
-  const rules = stripper(provider, date, options);
-  const hash = createHash("sha256");
-  const size = { before: 0, after: 0 };
-  let imageBytes = 0;
-  let saving: Array<Promise<number>> = [];
-  const saveImages = async () => {
-    for (const added of await Promise.all(saving)) imageBytes += added;
-    saving = [];
+  const days = {
+    today: DateTime.formatIsoDateUtc(observedAt),
+    lastUsed: info.mtime.toISOString().slice(0, 10),
   };
-  async function* output() {
-    for await (const line of linesOf(path, compressed, hash)) {
-      const next = strippedLine(line, rules, compressed);
-      size.before += line.length;
-      size.after += next.length;
-      for (const { key, bytes } of rules.takeImages())
-        if (options.apply) saving.push(keepImage(options.imagesDirectory, key, bytes));
-      if (saving.length >= 8) await saveImages();
-      yield next.line;
-    }
-    await saveImages();
-  }
-  const finished = (outcome: Outcome, bytesAfter = info.size) => ({
-    outcome,
-    bytesAfter,
-    rawBefore: size.before,
-    rawAfter: size.after,
-    tallies: rules.tallies,
-    images: rules.images,
-    imageBytes,
-  });
+  const rules = stripper(provider, days, choices);
+  const size = { read: 0, written: 0 };
+  const hash = { read: createHash("sha256"), written: createHash("sha256") };
+  let changed = false;
+  let bytesAfter = info.size;
+  const finished = (outcome: Outcome) => ({ outcome, rules, size: size.read, bytesAfter });
 
-  if (provider === "codex" && !compressed) return finished("not compressed by Codex yet");
-  if (!options.apply) {
-    let bytesAfter = 0;
-    yield* attempt(() =>
-      pipeline(
-        output,
-        compressed ? createZstdCompress() : new PassThrough(),
-        async (written: AsyncIterable<Buffer>) => {
-          for await (const chunk of written) bytesAfter += chunk.length;
-        },
-      ),
-    );
-    return finished(size.after < size.before ? "stripped" : "nothing to strip", bytesAfter);
-  }
-
+  if (info.size === 0) return finished("unchanged");
+  // Only the server keeps the full text, so a session it lacks in part stays whole.
   const state = yield* AgentState.Service;
   const streamId = streamIdOf(descriptor);
-  const checkpoint = yield* state.streamCheckpoint(provider, streamId);
-  if (
-    !options.unsynced &&
-    (checkpoint.byteOffset === 0 || (yield* state.unsentCount(provider, streamId)) > 0)
-  )
-    return finished("not on the server yet");
+  const sent = yield* state.streamCheckpoint(provider, streamId);
+  if (sent.byteOffset === 0 || (yield* state.unsentCount(provider, streamId)) > 0)
+    return finished("unsynced");
+
+  async function* lines() {
+    let saving: Array<Promise<void>> = [];
+    for await (const line of linesOf(path, compressed)) {
+      const next = strippedLine(line, rules, compressed);
+      changed ||= next !== line;
+      size.read += line.length;
+      size.written += next.length;
+      hash.read.update(line);
+      hash.written.update(next);
+      for (const { key, bytes } of rules.takeImages())
+        saving.push(keepImage(imagesDirectory, key, bytes));
+      if (saving.length >= 8) {
+        await Promise.all(saving);
+        saving = [];
+      }
+      yield next;
+    }
+    await Promise.all(saving);
+  }
+
+  if (!apply) {
+    yield* attempt(async () => {
+      for await (const line of linesOf(path, compressed)) {
+        changed = rules.line(line.toString("utf8")) !== undefined || changed;
+        size.read += line.length;
+        rules.takeImages();
+      }
+    });
+    if (sent.byteOffset !== size.read) return finished("unsynced");
+    return finished(changed ? "stripped" : "unchanged");
+  }
 
   const pending = `${path}.${crypto.randomUUID()}.strip`;
   return yield* Effect.gen(function* () {
     yield* attempt(() => {
       const file = createWriteStream(pending, { flags: "wx", mode: 0o600 });
-      return compressed ? pipeline(output, createZstdCompress(), file) : pipeline(output, file);
+      return compressed ? pipeline(lines, createZstdCompress(), file) : pipeline(lines, file);
     });
-    if (size.after >= size.before) return finished("nothing to strip");
-    if (
-      !options.unsynced &&
-      (checkpoint.byteOffset !== size.before || checkpoint.prefixHash !== hash.digest("hex"))
-    )
-      return finished("not on the server yet");
-    const bytesAfter = yield* attempt(async () => {
+    if (sent.byteOffset !== size.read || sent.prefixHash !== hash.read.digest("hex"))
+      return finished("unsynced");
+    if (!changed) return finished("unchanged");
+    const written = yield* attempt(async () => {
       const file = await open(pending, "r+");
       await file.sync();
-      const written = await file.stat();
       await file.close();
       await utimes(pending, info.atime, info.mtime);
-      return written.size;
+      return (await stat(pending)).size;
     });
-    if (!sameFile(info, statSync(path))) return finished("touched meanwhile");
-    yield* attempt(() => rename(pending, path));
-    return finished("stripped", bytesAfter);
+    // An agent too old to know stripped records then finds the file read to its end, and sends none of them.
+    // If the swap fails, the full file no longer matches and is read again, which sends nothing either.
+    yield* state.commitScan(
+      provider,
+      streamId,
+      {
+        byteOffset: size.written,
+        prefixHash: hash.written.digest("hex"),
+        strippedBytes: (sent.strippedBytes ?? 0) + size.read - size.written,
+      },
+      [],
+      DateTime.formatIso(observedAt),
+    );
+    if (!(yield* attempt(() => swapFile(pending, path, info)))) return finished("touched");
+    bytesAfter = written;
+    return finished("stripped");
   }).pipe(Effect.ensuring(Effect.promise(() => rm(pending, { force: true }))));
 });
 
-export interface StripSummary {
-  files: number;
-  bytesBefore: number;
-  bytesAfter: number;
-  rawBefore: number;
-  rawAfter: number;
-  readonly tallies: Rules["tallies"];
-  readonly outcomes: Map<Outcome, number>;
-  readonly images: Map<string, number>;
-  imageBytes: number;
-  readonly errors: Array<{ readonly path: string; readonly error: string }>;
+export interface StripOptions {
+  readonly host: HostEnv;
+  readonly idleDays: number;
+  readonly choices: StripChoices;
+  readonly apply: boolean;
+  readonly imagesDirectory: string;
+  readonly onProgress: (done: number, total: number) => Effect.Effect<void>;
 }
 
+export interface StripSummary {
+  readonly idle: number;
+  readonly files: Record<Outcome, number>;
+  readonly images: Tally;
+  readonly output: Tally;
+  /** The size of every image taken out, by key. */
+  readonly keys: ReadonlyMap<string, number>;
+  readonly examples: ReadonlyArray<CutExample>;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
+  /** What each kind takes on the disk, estimated for compressed files. */
+  readonly onDisk: { readonly images: number; readonly output: number };
+  readonly errors: ReadonlyArray<{ readonly path: string; readonly error: string }>;
+}
+
+// Base64 compresses to the size of its bytes, and other text to what is left of the file.
+const base64Ratio = 0.75;
+
 export const strip = Effect.fn("Strip.run")(function* (options: StripOptions) {
-  const files = (yield* Effect.forEach(options.providers, (provider) =>
-    idleFiles(provider, options),
-  )).flat();
-  if (options.apply && !options.realFolders)
-    yield* guardRealSessions(
-      options.host,
-      files.map(({ path }) => path),
-    );
-  const summary: StripSummary = {
-    files: files.length,
-    bytesBefore: 0,
-    bytesAfter: 0,
-    rawBefore: 0,
-    rawAfter: 0,
-    tallies: emptyTallies(),
-    outcomes: new Map(),
-    images: new Map(),
-    imageBytes: 0,
-    errors: [],
-  };
-  for (const [index, { provider, descriptor, path, info }] of files.entries()) {
-    yield* options.onProgress?.(index, files.length) ?? Effect.void;
-    const result = yield* stripFile(provider, descriptor, path, info, options).pipe(Effect.result);
+  const sessions = yield* idleFiles(options.host, options.idleDays);
+  const files = { stripped: 0, unchanged: 0, unsynced: 0, touched: 0 };
+  const images = emptyTally();
+  const output = emptyTally();
+  const keys = new Map<string, number>();
+  const examples: Array<CutExample> = [];
+  const bytes = { before: 0, after: 0 };
+  const onDisk = { images: 0, output: 0 };
+  const errors: Array<{ path: string; error: string }> = [];
+  if (options.apply) {
+    const now = yield* Clock.currentTimeMillis;
+    for (const directory of new Set(sessions.map(({ path }) => dirname(path))))
+      yield* Effect.ignore(attempt(() => removeLeftovers(directory, now)));
+  }
+  let done = 0;
+  const one = Effect.fn("Strip.one")(function* (session: SessionFile) {
+    const result = yield* Effect.result(stripFile(session, options));
+    yield* options.onProgress((done += 1), sessions.length);
     if (Result.isFailure(result)) {
       const { cause, message } = result.failure;
-      summary.errors.push({ path, error: cause instanceof Error ? cause.message : message });
-      continue;
+      errors.push({ path: session.path, error: cause instanceof Error ? cause.message : message });
+      return;
     }
-    const file = result.success;
-    summary.outcomes.set(file.outcome, (summary.outcomes.get(file.outcome) ?? 0) + 1);
-    if (file.outcome !== "stripped" && file.outcome !== "nothing to strip") continue;
-    summary.bytesBefore += info.size;
-    summary.bytesAfter += file.outcome === "stripped" ? file.bytesAfter : info.size;
-    summary.rawBefore += file.rawBefore;
-    summary.rawAfter += file.rawAfter;
-    summary.imageBytes += file.imageBytes;
-    for (const type of tallyTypes) {
-      summary.tallies[type].items += file.tallies[type].items;
-      summary.tallies[type].before += file.tallies[type].before;
-      summary.tallies[type].after += file.tallies[type].after;
-    }
-    for (const [key, image] of file.images) summary.images.set(key, image);
-  }
-  return summary;
+    const { outcome, rules, size, bytesAfter } = result.success;
+    files[outcome] += 1;
+    bytes.before += session.info.size;
+    bytes.after += bytesAfter;
+    if (outcome !== "stripped") return;
+    addTally(images, rules.images);
+    addTally(output, rules.output);
+    for (const [key, imageBytes] of rules.keys) keys.set(key, imageBytes);
+    examples.push(...largestCuts(rules.examples));
+    const compressed = session.descriptor.compression === "zstd";
+    const ratio = compressed
+      ? (session.info.size - rules.images.before * base64Ratio) / (size - rules.images.before)
+      : 1;
+    onDisk.images += (rules.images.before - rules.images.after) * (compressed ? base64Ratio : 1);
+    onDisk.output += (rules.output.before - rules.output.after) * Math.max(0, ratio);
+  });
+  // Most of the time goes to reading, not to the rules.
+  yield* Effect.forEach(sessions, one, { concurrency: 4, discard: true });
+  return {
+    idle: sessions.length,
+    files,
+    images,
+    output,
+    keys,
+    examples: largestCuts(examples),
+    bytesBefore: bytes.before,
+    bytesAfter: bytes.after,
+    onDisk,
+    errors,
+  } satisfies StripSummary;
 });
