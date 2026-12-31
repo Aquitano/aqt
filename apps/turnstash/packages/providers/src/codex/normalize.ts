@@ -208,6 +208,10 @@ const outputFailed = (tool: string | undefined, output: string | null): boolean 
   }
 };
 
+/** Whether the output of a Codex tool says that the call failed. Codex reports it as completed either way. */
+export const codexOutputFailed = (tool: string, output: Schema.Json | undefined): boolean =>
+  outputFailed(tool, outputTextOf(output));
+
 const toolNameOf = (payload: Schema.JsonObject): string => {
   const name = stringOf(payload["name"]) ?? "unknown";
   const namespace = stringOf(payload["namespace"]);

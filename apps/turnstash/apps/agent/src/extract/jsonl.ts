@@ -6,6 +6,7 @@ import {
   type JsonlSource,
   omitInlineBlobs,
   omitInlineImages,
+  originalLength,
   RecordKey,
   type RawRecord,
   type StreamId,
@@ -35,17 +36,6 @@ export interface JsonlExtraction {
 }
 
 const newline = 0x0a;
-
-/**
- * Ends each record that `turnstash strip` shortened, with the length its line had. A record's key is its
- * offset, so this keeps the keys of the records after it, and shows that the server has the full record.
- */
-const strippedField = /[,{]"strippedBytes":(\d+)\}$/;
-export const originalLength = (line: string): number | undefined => {
-  const end = line.lastIndexOf("}") + 1;
-  const match = strippedField.exec(line.slice(Math.max(0, end - 48), end));
-  return match ? Number(match[1]) : undefined;
-};
 
 export class CompressedFileUnreadable extends Schema.TaggedError<CompressedFileUnreadable>()(
   "CompressedFileUnreadable",

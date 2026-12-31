@@ -6,7 +6,7 @@ import type {
   ProviderId,
   Tombstone,
 } from "@aqt/turnstash-core";
-import { ConversationKey } from "@aqt/turnstash-core";
+import { ConversationKey, originalLength } from "@aqt/turnstash-core";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
@@ -212,6 +212,8 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         const observedAt = new Date(record.observedAt);
         // Agents push batches concurrently, so an older version of a record can arrive after a newer one.
         if (
+          // Cut by `turnstash strip`, which only touches what the server has in full.
+          originalLength(record.payload) !== undefined ||
           previousRow?.contentHash === record.contentHash ||
           (previousRow !== undefined && previousRow.observedAt > observedAt) ||
           isTombstoned(record.provider, conversationKey)

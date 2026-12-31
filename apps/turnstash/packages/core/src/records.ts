@@ -42,6 +42,18 @@ export const IsoDate = Schema.String.check(
 
 export const ContentHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
+const strippedField = /,"strippedBytes":(\d+)\}$/;
+
+/**
+ * The length a record's line had before `turnstash strip` shortened it, or undefined for a full record. The field
+ * ends the record. A record's key is its byte offset, so the length keeps the keys of the records after it.
+ */
+export const originalLength = (record: string): number | undefined => {
+  const end = record.lastIndexOf("}") + 1;
+  const match = strippedField.exec(record.slice(Math.max(0, end - 48), end));
+  return match ? Number(match[1]) : undefined;
+};
+
 export const batchLimits = {
   maxRecords: 500,
   maxBytes: 8 * 1024 * 1024,

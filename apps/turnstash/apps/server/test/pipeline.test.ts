@@ -79,6 +79,7 @@ import {
   rowCount,
   theConversation,
   upstreamReturning,
+  wireRecord,
 } from "./support.ts";
 
 const counts = Effect.gen(function* () {
@@ -181,6 +182,21 @@ dbTest(
     expect(detail.requestsWithoutMessageTotal).toBe(2);
   },
 );
+
+dbTest("a record that strip cut never replaces the full one", function* () {
+  const full = wireRecord(
+    "claude",
+    "s/jsonl/a.jsonl",
+    "0",
+    '{"type":"user","sessionId":"s","n":"full"}',
+  );
+  yield* insertMachines;
+  yield* ingest([full]);
+  const cut = edited(full, '{"type":"user","sessionId":"s","n":"","strippedBytes":43}');
+  expect(yield* ingest([cut])).toMatchObject({ accepted: 0, duplicates: 1, replaced: 0 });
+  const [row] = yield* (yield* Db).select().from(sourceRecords);
+  expect(row?.payload).toBe(full.payload);
+});
 
 dbTest(
   "ingesting the same session twice, from two machines, or with a retried batch changes nothing",
