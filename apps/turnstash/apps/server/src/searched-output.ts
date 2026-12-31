@@ -2,7 +2,7 @@ import { type SQL, sql } from "drizzle-orm";
 
 // `build | tail` succeeds and still prints why the build failed, so output counts as an error when it has an error
 // word followed by a colon, or a common shell message.
-const errorText = String.raw`(error|exception|fatal|failed|panic)(\]| [a-z]+\d+|\[\w+\])?: |traceback|no such file|command not found|permission denied|connection refused`;
+const errorText = String.raw`(error|exception|fatal|fail|failed|panic)(\]| [a-z]+\d+|\[\w+\])?: |traceback|no such file|command not found|denied|connection refused`;
 // What find and read print repeats the errors of other sessions.
 const lookupText = String.raw`(^|\n)(1\. )?session [0-9a-f]{8}-|\{"session":"[0-9a-f]{8}-`;
 
