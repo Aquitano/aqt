@@ -283,7 +283,8 @@ export const shrinkImages = Effect.fn("Blobs.shrink")(function* () {
 /** Fails when the folder cannot hold files, before anything is sent to this server. */
 export const checkFilesDir = Effect.gen(function* () {
   const { filesDir } = yield* ServerConfig;
-  const probe = join(filesDir, ".probe");
+  // Beside the files, because a write also opens the folder above its own.
+  const probe = join(filesDir, "00", ".probe");
   yield* writeFile(probe, new Uint8Array());
   yield* attempt(() => rm(probe));
 });

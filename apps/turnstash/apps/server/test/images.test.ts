@@ -522,11 +522,13 @@ dbTest(
   function* () {
     const [bad, good] = [picture(20, 1), picture(20, 2)];
     let status = 500;
-    const { a, uploads } = yield* machines((request) =>
-      request.method === "PUT" && request.url.endsWith(sha256Hex(bad)) && status !== 200
-        ? new Response(null, { status })
-        : undefined,
-    );
+    let refusals = 0;
+    const { a, uploads } = yield* machines((request) => {
+      if (request.method !== "PUT" || !request.url.endsWith(sha256Hex(bad)) || status === 200)
+        return undefined;
+      refusals += 1;
+      return new Response(null, { status });
+    });
     yield* ingest([]);
     yield* a.connect;
     const uses = ["one", "two", "three"].map((id) => line(sessions[0], id, [imageBlock(bad)]));
@@ -536,8 +538,10 @@ dbTest(
     expect(yield* a.run("sync")).toContain("Could not send images");
     expect(uploads).toEqual([good.length]);
     expect(yield* a.run("status")).toContain("1 image waiting to be sent");
-    status = 400;
+    status = 413;
+    refusals = 0;
     yield* a.run("sync");
+    expect(refusals).toBe(1);
     expect(yield* a.run("status")).toContain("1 image not on the server");
     status = 200;
     yield* a.run("sync");

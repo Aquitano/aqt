@@ -120,6 +120,7 @@ const sendImages = Effect.fn("Images.send")(function* (
     return onProgress({ done: Math.min(handled.size, total), total });
   };
   const failures: Array<PushFailure> = [];
+  const tried = new Set<string>();
   const later = new Set<string>();
   let sources: Map<string, Source> | undefined;
   let after = 0;
@@ -162,7 +163,7 @@ const sendImages = Effect.fn("Images.send")(function* (
         for (const { sha256 } of needed) {
           const data = files.get(sha256);
           // Two streams can hold the same image, and only one of them sends it.
-          if (data === undefined || later.has(sha256) || !wanted.delete(sha256)) continue;
+          if (data === undefined || tried.has(sha256) || !wanted.delete(sha256)) continue;
           const taken = yield* client.ingest
             .pushImage({ params: { sha256 }, payload: Stream.succeed(data) })
             .pipe(
@@ -176,6 +177,7 @@ const sendImages = Effect.fn("Images.send")(function* (
               }),
             );
           if (!taken) {
+            tried.add(sha256);
             wanted.add(sha256);
             continue;
           }
