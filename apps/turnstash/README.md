@@ -114,7 +114,7 @@ Copy-Item $file "$HOME\.local\bin\turnstash.exe"
 & "$HOME\.local\bin\turnstash.exe" --help
 ```
 
-Keep `~/.local/bin` on your `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. Windows cannot replace a program that runs, so when the copy fails, rename the old `turnstash.exe` first.
+Keep `~/.local/bin` on your `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. Windows cannot replace a program that runs, so when the copy fails, rename the old `turnstash.exe` first. If you installed an earlier release with Bun, remove it with `bun remove -g @aqt/turnstash`, or your shell may keep starting that one.
 
 Each release also has `turnstash.js` for [Bun](https://bun.sh/docs/installation) 1.4.2 or newer. Installed as `turnstash` on macOS or Linux, its first line passes Bun the right options. Anywhere else, start it with `bun --no-env-file --config=/dev/null <path>/turnstash.js`, on Windows with `--config=NUL`. Without these options Bun loads the `.env` and `bunfig.toml` of the current folder, so a repository could redirect a sync or run its own code. After replacing the script with the executable, run `turnstash schedule install` again.
 
