@@ -2,11 +2,11 @@ import { expect } from "bun:test";
 import { zstdCompressSync } from "node:zlib";
 
 import { asc, sql } from "drizzle-orm";
-import { Effect, Exit } from "effect";
+import { Deferred, Effect, Exit, Fiber } from "effect";
 
-import { Db, migrationsFolder } from "../src/db/client.ts";
+import { Db, inTransaction, migrationsFolder } from "../src/db/client.ts";
 import { sourceRecords } from "../src/db/schema.ts";
-import { unpackSegments } from "../src/db/unpack.ts";
+import { migrationLock, unpackSegments } from "../src/db/unpack.ts";
 import { dbTest, ingest, wireRecord } from "./support.ts";
 
 // The tables as versions 0.11 to 0.13 left them, until the test is over.
@@ -77,3 +77,21 @@ dbTest(
     expect(yield* db.execute(sql`SELECT id FROM record_segments`, "objects")).toEqual([]);
   },
 );
+
+dbTest("a server that starts while another one drops the segments starts too", function* () {
+  const db = yield* Db;
+  yield* packedSchema;
+  const dropped = yield* Deferred.make<void>();
+  const other = yield* inTransaction(
+    Effect.gen(function* () {
+      const tx = yield* Db;
+      yield* tx.execute(sql`SELECT pg_advisory_xact_lock(${migrationLock})`);
+      yield* tx.execute(sql`DROP TABLE record_segments CASCADE`);
+      yield* Deferred.succeed(dropped, undefined);
+      yield* Effect.sleep("300 millis");
+    }),
+  ).pipe(Effect.forkScoped);
+  yield* Deferred.await(dropped);
+  yield* unpackSegments(db);
+  yield* Fiber.join(other);
+});

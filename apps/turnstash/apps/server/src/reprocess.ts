@@ -3,6 +3,7 @@ import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { deleteUnlinkedBlobs, setRecordBlobs } from "./blobs.ts";
+import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { dirtyConversations, sourceRecords, sourceStreams, tombstones } from "./db/schema.ts";
 import { Normalizers, storedRecordOf } from "./registry.ts";
@@ -25,8 +26,9 @@ const pageIdsOf = (rows: ReadonlyArray<{ readonly id: number; readonly bytes: nu
   return ids;
 };
 
-// Records stored in an older form are rewritten in pages, each in its own transaction. A record replaced
-// after it was read keeps the new version, because the update matches the hash that was read.
+// Records stored in an older form are rewritten in pages, each in its own transaction. The page is read under the
+// locks of its conversations, or it could write back what cleaning cut in the meantime. A record without a
+// conversation has no lock and keeps a newer version, because the update matches the hash that was read.
 const trimRecords = Effect.fn("Archive.trimRecords")(function* (
   provider: ProviderId,
   normalizer: Normalizer,
@@ -36,7 +38,11 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
   let after = 0;
   while (true) {
     const sizes = yield* db
-      .select({ id: sourceRecords.id, bytes: sql<number>`octet_length(${sourceRecords.payload})` })
+      .select({
+        id: sourceRecords.id,
+        conversationKey: sourceRecords.conversationKey,
+        bytes: sql<number>`octet_length(${sourceRecords.payload})`,
+      })
       .from(sourceRecords)
       .where(and(eq(sourceRecords.provider, provider), gt(sourceRecords.id, after)))
       .orderBy(asc(sourceRecords.id))
@@ -45,26 +51,32 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
     const last = ids.at(-1);
     if (last === undefined) return trimmed;
     after = last;
-    const page = yield* db
-      .select({
-        id: sourceRecords.id,
-        contentHash: sourceRecords.contentHash,
-        payload: sourceRecords.payload,
-        streamId: sourceStreams.streamId,
-      })
-      .from(sourceRecords)
-      .innerJoin(sourceStreams, eq(sourceStreams.id, sourceRecords.streamRef))
-      .where(inArray(sourceRecords.id, ids));
-    const changed = page.flatMap(({ id, contentHash, payload, streamId }) => {
-      const kept = storedRecordOf(normalizer, StreamId.make(streamId), payload);
-      const keptPayload = scrubText(kept.payload);
-      return keptPayload === payload
-        ? []
-        : [{ id, contentHash, payload: keptPayload, blobs: kept.blobs, sha256s: kept.sha256s }];
-    });
-    yield* inTransaction(
+    const inPage = new Set(ids);
+    trimmed += yield* inTransaction(
       Effect.gen(function* () {
         const tx = yield* Db;
+        yield* lockConversations(
+          sizes.flatMap(({ id, conversationKey }) =>
+            conversationKey === null || !inPage.has(id) ? [] : [{ provider, conversationKey }],
+          ),
+        );
+        const page = yield* tx
+          .select({
+            id: sourceRecords.id,
+            contentHash: sourceRecords.contentHash,
+            payload: sourceRecords.payload,
+            streamId: sourceStreams.streamId,
+          })
+          .from(sourceRecords)
+          .innerJoin(sourceStreams, eq(sourceStreams.id, sourceRecords.streamRef))
+          .where(inArray(sourceRecords.id, ids));
+        const changed = page.flatMap(({ id, contentHash, payload, streamId }) => {
+          const kept = storedRecordOf(normalizer, StreamId.make(streamId), payload);
+          const keptPayload = scrubText(kept.payload);
+          return keptPayload === payload
+            ? []
+            : [{ id, contentHash, payload: keptPayload, blobs: kept.blobs, sha256s: kept.sha256s }];
+        });
         const rewritten = yield* Effect.filter(changed, (row) =>
           tx
             .update(sourceRecords)
@@ -76,9 +88,9 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
             .pipe(Effect.map((updated) => updated.length > 0)),
         );
         yield* setRecordBlobs(rewritten);
+        return changed.length;
       }),
     );
-    trimmed += changed.length;
   }
 });
 

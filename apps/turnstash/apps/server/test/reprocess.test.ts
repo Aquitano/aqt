@@ -11,6 +11,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Metric, type Schema } from "effect";
 
 import { getBlob, setRecordBlobs } from "../src/blobs.ts";
+import { lockConversations } from "../src/conversation-locks.ts";
 import { deleteConversation } from "../src/conversations.ts";
 import { Db, inTransaction } from "../src/db/client.ts";
 import {
@@ -106,6 +107,28 @@ dbTest(
     expect(yield* conversation).toEqual(built);
   },
 );
+
+dbTest("reprocessing does not write back what cleaning cut meanwhile", function* () {
+  yield* ingest(codexRecords()).pipe(Effect.provideService(Normalizers, yield* untrimmedCodex));
+  const [session] = yield* (yield* Db)
+    .select({ provider: sourceRecords.provider, conversationKey: sourceRecords.conversationKey })
+    .from(sourceRecords);
+  const cutting = yield* Deferred.make<void>();
+  const cleaning = yield* inTransaction(
+    Effect.gen(function* () {
+      yield* lockConversations([
+        { provider: session!.provider, conversationKey: session!.conversationKey! },
+      ]);
+      yield* (yield* Db).update(sourceRecords).set({ payload: "{}" });
+      yield* Deferred.succeed(cutting, undefined);
+      yield* Effect.sleep("300 millis");
+    }),
+  ).pipe(Effect.forkScoped);
+  yield* Deferred.await(cutting);
+  yield* reprocessArchive();
+  yield* Fiber.join(cleaning);
+  expect(new Set((yield* stored).map(({ payload }) => payload))).toEqual(new Set(["{}"]));
+});
 
 const image = "iVBOR".padEnd(2000, "A");
 const imageData = Buffer.from(image, "base64");

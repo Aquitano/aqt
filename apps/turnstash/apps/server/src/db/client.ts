@@ -14,7 +14,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { ServerConfig } from "../config.ts";
 import { createAnalytics, dropAnalytics } from "./analytics.ts";
-import { unpackSegments } from "./unpack.ts";
+import { migrationLock, unpackSegments } from "./unpack.ts";
 
 export type Database = PgEffectDatabase<EffectPgQueryEffectHKT, EffectPgQueryResultHKT>;
 
@@ -35,8 +35,6 @@ export const PgLive = Layer.unwrap(
 export const DbLive = Layer.effect(Db, PgDrizzle.makeWithDefaults());
 
 export const migrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
-
-const migrationLock = 7_365_742_019;
 
 // The migrator itself neither locks nor lifts the request deadline, so a server and a reprocess run starting
 // together would both apply the same migration, and an index build on a large table would hit the timeout.

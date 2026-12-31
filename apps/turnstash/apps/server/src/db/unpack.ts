@@ -13,13 +13,29 @@ const decodeEntries = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.Number, Schema.String]))),
 );
 
+/** Held by whichever process is changing the schema. */
+export const migrationLock = 7_365_742_019;
+
+// Another server that starts at the same time may drop the table as soon as it is empty, so each transaction
+// takes the lock of the migrations before it looks.
+const lockSegments = Effect.fn("Db.lockSegments")(function* (tx: Database) {
+  yield* tx.execute(sql`SET LOCAL statement_timeout = 0`);
+  yield* tx.execute(sql`SELECT pg_advisory_xact_lock(${migrationLock})`);
+  const [table] = yield* tx.execute<{ found: boolean }>(
+    sql`SELECT to_regclass('public.record_segments') IS NOT NULL AS found`,
+    "objects",
+  );
+  return table?.found === true;
+});
+
 const md5 = (text: string) => createHash("md5").update(text).digest("hex");
 
 // The packed copy goes in the transaction that writes its records back, and only once Postgres holds each of
 // them as it was packed.
 const unpackSegment = Effect.fn("Db.unpackSegment")(function* (tx: Database, id: number) {
+  if (!(yield* lockSegments(tx))) return;
   const [segment] = yield* tx.execute<{ data: Buffer }>(
-    sql`SELECT data FROM record_segments WHERE id = ${id} FOR UPDATE`,
+    sql`SELECT data FROM record_segments WHERE id = ${id}`,
     "objects",
   );
   // A server that starts at the same time was faster.
@@ -49,14 +65,14 @@ const unpackSegment = Effect.fn("Db.unpackSegment")(function* (tx: Database, id:
  * it stopped, and until the last one is done the previous version can still read everything.
  */
 export const unpackSegments = Effect.fn("Db.unpackSegments")(function* (db: Database) {
-  const [table] = yield* db.execute<{ found: boolean }>(
-    sql`SELECT to_regclass('public.record_segments') IS NOT NULL AS found`,
-    "objects",
-  );
-  if (table?.found !== true) return;
-  const segments = yield* db.execute<{ id: number; bytes: number }>(
-    sql`SELECT id::float8 AS id, octet_length(data) AS bytes FROM record_segments ORDER BY id`,
-    "objects",
+  const segments = yield* db.transaction((tx) =>
+    Effect.gen(function* () {
+      if (!(yield* lockSegments(tx))) return [];
+      return yield* tx.execute<{ id: number; bytes: number }>(
+        sql`SELECT id::float8 AS id, octet_length(data) AS bytes FROM record_segments ORDER BY id`,
+        "objects",
+      );
+    }),
   );
   if (segments.length === 0) return;
   const bytes = segments.reduce((sum, segment) => sum + segment.bytes, 0);
@@ -67,9 +83,7 @@ export const unpackSegments = Effect.fn("Db.unpackSegments")(function* (db: Data
   const damaged: Array<number> = [];
   for (const [index, { id }] of segments.entries()) {
     yield* db
-      .transaction((tx) =>
-        Effect.andThen(tx.execute(sql`SET LOCAL statement_timeout = 0`), unpackSegment(tx, id)),
-      )
+      .transaction((tx) => unpackSegment(tx, id))
       .pipe(
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterrupts(cause),
