@@ -39,7 +39,10 @@ const escapeXml = (value: string): string =>
 export type ScheduleTarget = readonly [string, ...ReadonlyArray<string>];
 
 export const currentTarget = (): ScheduleTarget =>
-  Bun.isStandaloneExecutable ? [process.execPath] : [process.execPath, process.argv[1] ?? ""];
+  Bun.isStandaloneExecutable
+    ? [process.execPath]
+    : // As the script's first line has it, so no .env or bunfig.toml of the current folder is loaded.
+      [process.execPath, "--no-env-file", "--config=/dev/null", process.argv[1] ?? ""];
 
 const scheduleEnvironmentKeys = [
   "PATH",
@@ -73,6 +76,7 @@ const scheduleEnvironmentKeys = [
 const ScheduledSync = Schema.fromJsonString(
   Schema.Struct({
     command: Schema.NonEmptyArray(Schema.String),
+    everyMinutes: Schema.Int,
     environment: Schema.Record(Schema.String, Schema.String),
   }),
 );
@@ -91,6 +95,7 @@ export const removeOldRunner = Effect.fn("Schedule.removeOldRunner")(function* (
 export const writeScheduledSync = Effect.fn("Schedule.writeScheduledSync")(function* (
   host: HostEnv,
   target: ScheduleTarget,
+  everyMinutes: number,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const environment: Record<string, string> = { HOME: host.home };
@@ -102,7 +107,7 @@ export const writeScheduledSync = Effect.fn("Schedule.writeScheduledSync")(funct
   yield* ensureParentDirectory(file);
   yield* fs.writeFileString(
     file,
-    JSON.stringify({ command: [...target, "sync"], environment }, null, 2),
+    JSON.stringify({ command: [...target, "sync"], everyMinutes, environment }, null, 2),
     { mode: 0o600 },
   );
   yield* fs.chmod(file, 0o600);
@@ -203,7 +208,7 @@ export const installSchedule = Effect.fn("Schedule.install")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const command = yield* writeScheduledSync(host, target);
+  const command = yield* writeScheduledSync(host, target, everyMinutes);
   switch (host.os) {
     case "darwin": {
       const file = launchdPlistPath(host);
@@ -237,15 +242,17 @@ export const installSchedule = Effect.fn("Schedule.install")(function* (
 const ask = (program: string, args: ReadonlyArray<string>) =>
   run(program, args, { allowFailure: true });
 
-/** Whether the scheduler starts a sync with this very CLI. */
+/** Whether the scheduler starts a sync with this very CLI, and at this interval when one is given. */
 export const isScheduled = Effect.fn("Schedule.isScheduled")(function* (
   host: HostEnv,
   target: ScheduleTarget,
+  wantedMinutes?: number,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const file = scheduledSyncPath(host);
   if (!(yield* fs.exists(file))) return false;
-  const { command } = yield* decodeScheduledSync(yield* fs.readFileString(file));
+  const { command, everyMinutes } = yield* decodeScheduledSync(yield* fs.readFileString(file));
+  if (wantedMinutes !== undefined && everyMinutes !== wantedMinutes) return false;
   if (command.join("\0") !== [...target, "sync"].join("\0")) return false;
   switch (host.os) {
     case "darwin":

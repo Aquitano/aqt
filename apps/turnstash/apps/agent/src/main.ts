@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import { hostname } from "node:os";
 import { parseArgs, styleText } from "node:util";
 
@@ -504,9 +504,10 @@ const doctor = Command.make(
   }),
 ).pipe(Command.withDescription("Check provider roots, outbox and server connectivity"));
 
+const intervalFormat = "minutes such as 15m or hours such as 1h";
 const every = Flag.String("every").pipe(
   Flag.withDefault("15m"),
-  Flag.filterMap(parseEvery, () => "minutes such as 15m or hours such as 1h"),
+  Flag.filterMap(parseEvery, () => intervalFormat),
   Flag.withDescription("Interval, e.g. 15m or 1h"),
 );
 
@@ -537,12 +538,20 @@ const scheduleInstall = Command.make(
 
 const scheduleStatus = Command.make(
   "status",
-  {},
-  Effect.fn("cli.schedule.status")(function* () {
+  {
+    every: Flag.String("every").pipe(
+      Flag.filterMap(parseEvery, () => intervalFormat),
+      Flag.optional,
+      Flag.withDescription("Also check that it syncs at this interval, e.g. 15m"),
+    ),
+  },
+  Effect.fn("cli.schedule.status")(function* (flags) {
     yield* requireConnection;
-    if (!(yield* isScheduled(host, currentTarget()))) {
+    const wanted = Option.getOrUndefined(flags.every);
+    if (!(yield* isScheduled(host, currentTarget(), wanted))) {
+      const interval = wanted === undefined ? "by itself" : `every ${count(wanted, "minute")}`;
       return yield* new ScheduleError({
-        message: "This turnstash does not sync by itself. Run: turnstash schedule install",
+        message: `This turnstash does not sync ${interval}. Run: turnstash schedule install${wanted === undefined ? "" : ` --every ${wanted}m`}`,
       });
     }
     yield* print([`${mark.done} The scheduled sync is on`]);

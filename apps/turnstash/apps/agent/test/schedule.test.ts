@@ -28,10 +28,11 @@ test("scheduled sync preserves selected paths, excludes credentials, and propaga
       OPENAI_API_KEY: "must-not-be-saved-either",
     };
     const command = await run(
-      writeScheduledSync({ os: windows ? "win32" : "linux", home: directory, env: environment }, [
-        process.execPath,
-        source,
-      ]),
+      writeScheduledSync(
+        { os: windows ? "win32" : "linux", home: directory, env: environment },
+        [process.execPath, source],
+        15,
+      ),
     );
     const [, , ...args] = command;
     const result = await runCli(directory, args, { PATH: "/missing", CODEX_HOME: "/wrong" });
@@ -75,8 +76,8 @@ esac
         );
       }
       const config = join(directory, "config");
-      const schedule = (command: string) =>
-        runCli(directory, ["schedule", command], {
+      const schedule = (...command: ReadonlyArray<string>) =>
+        runCli(directory, ["schedule", ...command], {
           PATH: `${programs}:${process.env["PATH"]}`,
           XDG_CONFIG_HOME: join(directory, "xdg"),
         });
@@ -91,6 +92,8 @@ esac
       expect((await schedule("status")).exitCode).toBe(1);
       expect((await schedule("install")).exitCode).toBe(0);
       expect((await schedule("status")).exitCode).toBe(0);
+      expect((await schedule("status", "--every", "15m")).exitCode).toBe(0);
+      expect((await schedule("status", "--every", "1h")).exitCode).toBe(1);
       expect((await readdir(config)).toSorted()).toEqual([
         "config.json",
         "config.json.schedule.json",

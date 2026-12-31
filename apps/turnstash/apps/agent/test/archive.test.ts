@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { Unauthorized } from "@aqt/turnstash-api";
@@ -131,23 +131,28 @@ test("Markdown export replaces wrapped image bodies without losing surrounding t
     );
   }));
 
-test("the read token comes from the file beside the config unless the environment has one", () =>
+test("the saved read token goes only to the connected server, and the environment wins over it", () =>
   withDirectory(async (directory) => {
-    await mkdir(join(directory, "config"));
-    await writeFile(join(directory, "config", "read-token"), "from-file\n");
-    const seen: Array<string | null> = [];
-    await withServer(
-      (_, request) => {
-        seen.push(request.headers.get("authorization"));
-        return Response.json({ filename: "example.md", markdown: "" });
-      },
-      async (server) => {
-        const args = ["sessions", "export", sessionId, "--server", server];
+    const seen: Array<string> = [];
+    const record = (name: string) => (_: URL, request: Request) => {
+      seen.push(`${name} ${request.headers.get("authorization")}`);
+      return Response.json({ filename: "example.md", markdown: "" });
+    };
+    const args = ["sessions", "export", sessionId];
+    await withServer(record("connected"), (connected) =>
+      withServer(record("other"), async (other) => {
+        const identity = ["--server", connected, "--machine-id", machineId, "--token", "machine"];
+        await runCli(directory, ["connect", ...identity]);
+        await writeFile(join(directory, "config", "read-token"), "from-file\n");
         await runCli(directory, args);
-        await runCli(directory, args, { TURNSTASH_READ_TOKEN: "from-environment" });
-      },
+        const refused = await runCli(directory, args, { TURNSTASH_SERVER: other });
+        expect(refused.exitCode).toBe(1);
+        expect(refused.stderr).toContain("only goes to the server this machine is connected to");
+        const environment = { TURNSTASH_SERVER: other, TURNSTASH_READ_TOKEN: "from-environment" };
+        await runCli(directory, args, environment);
+      }),
     );
-    expect(seen).toEqual(["Bearer from-file", "Bearer from-environment"]);
+    expect(seen).toEqual(["connected Bearer from-file", "other Bearer from-environment"]);
   }));
 
 test("a token the read API refuses is explained without being printed", () =>

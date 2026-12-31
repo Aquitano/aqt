@@ -152,12 +152,22 @@ const sessionId = Argument.String("id").pipe(
   Argument.withDescription("Session id from turnstash sessions list"),
 );
 
-const savedReadToken = Effect.gen(function* () {
+/** A repository's `.env` or a pasted command can name another server, which must not get the saved token. */
+const savedReadToken = Effect.fn("Archive.savedReadToken")(function* (server: URL) {
   const fs = yield* FileSystem.FileSystem;
   const saved = (yield* fs.exists(readTokenFile))
     ? (yield* fs.readFileString(readTokenFile)).trim()
     : "";
   if (saved === "") return yield* new ArchiveError({ message: `No read token. ${tokenHint}` });
+  const connected = yield* readConfig(configFile).pipe(
+    Effect.map(({ serverUrl }) => URL.parse(serverUrl)?.href),
+    Effect.catchTag("NotEnrolled", () => Effect.succeed(undefined)),
+  );
+  if (server.href !== connected) {
+    return yield* new ArchiveError({
+      message: `The saved read token only goes to the server this machine is connected to, not to ${server.origin}. Pass a token for that server with --token or TURNSTASH_READ_TOKEN.`,
+    });
+  }
   return Redacted.make(saved);
 });
 
@@ -187,7 +197,7 @@ export const clientFor = Effect.fn("Archive.client")(function* (
   }
   const token = yield* Option.match(flags.token, {
     onSome: Effect.succeed,
-    onNone: () => savedReadToken,
+    onNone: () => savedReadToken(url),
   });
   return { client: yield* apiClientFor(serverUrl, token, options), origin: url.origin };
 });

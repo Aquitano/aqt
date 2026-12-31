@@ -84,25 +84,41 @@ Alerts appear throughout the dashboard. Desktop notifications are a separate opt
 
 ## Agent
 
-Install [Bun](https://bun.sh/docs/installation) 1.4.2 or newer and [GitHub CLI](https://cli.github.com/) on each machine that collects transcripts. Run the agent as the same OS user who runs your coding tools. Authenticate with an account that can access the private repository, then download the newest agent release, check it and install it:
+The [`turnstash` module of aqt-rig](https://github.com/Aquitano/aqt-rig/blob/main/docs/modules/turnstash.md) installs the agent and keeps it up to date. To do it by hand, install [GitHub CLI](https://cli.github.com/) on each machine that collects transcripts. Run the agent as the same OS user who runs your coding tools. Authenticate with an account that can access the repository, then download the newest executable, check it and install it. On macOS and Linux:
 
 ```sh
 gh auth login
 tag=$(gh release list --repo Aquitano/aqt --json tagName --jq '[.[].tagName | select(startswith("turnstash/v"))][0]')
+file=turnstash-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
 cd "$(mktemp -d)"
-gh release download "$tag" --repo Aquitano/aqt --pattern turnstash.js --pattern turnstash.tgz --pattern SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-mkdir -p "$HOME/.local/bin"
-install -m 755 turnstash.js "$HOME/.local/bin/turnstash"
-export PATH="$HOME/.local/bin:$PATH"
-turnstash --help
+gh release download "$tag" --repo Aquitano/aqt --pattern "$file" --pattern SHA256SUMS
+grep " $file\$" SHA256SUMS | shasum -a 256 -c - &&
+  mkdir -p "$HOME/.local/bin" &&
+  install -m 755 "$file" "$HOME/.local/bin/turnstash"
+"$HOME/.local/bin/turnstash" --help
 ```
 
-Keep `~/.local/bin` and Bun on your shell's `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. On Windows, keep the downloaded `turnstash.js` in a fixed place and run it with `bun <path>/turnstash.js` in place of `turnstash` in the commands below.
+On Windows, in PowerShell 7:
 
-Each release also has an executable that needs no Bun, for `linux`, `darwin` and `windows` on `x64` and `arm64`, such as `turnstash-darwin-arm64` and `turnstash-windows-x64.exe`. `SHA256SUMS` lists them too. Install one as `~/.local/bin/turnstash`, or `turnstash.exe` on Windows, in place of `turnstash.js`, then run `turnstash schedule install` again, since the schedule still starts the CLI that installed it. The `turnstash` module of [aqt-rig](https://github.com/Aquitano/aqt-rig) does all of this and keeps it up to date.
+```powershell
+gh auth login
+$tag = gh release list --repo Aquitano/aqt --json tagName --jq '[.[].tagName | select(startswith("turnstash/v"))][0]'
+$cpu = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$file = "turnstash-windows-$cpu.exe"
+Set-Location (New-Item -ItemType Directory "$env:TEMP\turnstash-$(New-Guid)")
+gh release download $tag --repo Aquitano/aqt --pattern $file --pattern SHA256SUMS
+$hash = (Get-FileHash $file).Hash.ToLower()
+if (!(Select-String -Quiet -SimpleMatch "$hash  $file" SHA256SUMS)) { throw "$file does not match SHA256SUMS" }
+New-Item -ItemType Directory -Force "$HOME\.local\bin" | Out-Null
+Copy-Item $file "$HOME\.local\bin\turnstash.exe"
+& "$HOME\.local\bin\turnstash.exe" --help
+```
 
-To run an unreleased change, build the agent from a checkout instead: `gh repo clone Aquitano/aqt`, then in `aqt/apps/turnstash` run `bun install --frozen-lockfile` and `bun run --cwd apps/agent build`, and install `apps/agent/dist/turnstash.js` the same way.
+Keep `~/.local/bin` on your `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. Windows cannot replace a program that runs, so when the copy fails, rename the old `turnstash.exe` first.
+
+Each release also has `turnstash.js` for [Bun](https://bun.sh/docs/installation) 1.4.2 or newer. Installed as `turnstash` on macOS or Linux, its first line passes Bun the right options. Anywhere else, start it with `bun --no-env-file --config=/dev/null <path>/turnstash.js`. Without these options Bun loads the `.env` and `bunfig.toml` of the current folder, so a repository could redirect a sync or run its own code. After replacing the script with the executable, run `turnstash schedule install` again.
+
+To run an unreleased change, build from a checkout instead: `gh repo clone Aquitano/aqt`, then in `aqt/apps/turnstash` run `bun install --frozen-lockfile` and `bun run --cwd apps/agent build`, and install `apps/agent/dist/turnstash.js` as `turnstash`.
 
 With authentik enabled, sign in to the dashboard and open **Settings > Machines > Enrol machine**. Choose the machine name, operating system, and architecture. On that machine, run `turnstash connect` and paste the generated command when it asks, which keeps the token out of the shell history and the process list. Then run `turnstash sync` and `turnstash status`. The UI shows the machine token once. Each machine has its own token and does not need an authentik browser session to sync.
 
@@ -124,7 +140,7 @@ Replace the example URL with your server's HTTPS URL and choose a different name
 turnstash schedule install --every 15m
 ```
 
-On a Linux machine that must sync after logout, enable its user services with `sudo loginctl enable-linger "$USER"`. Keep Bun and the installed agent at their current paths, or reinstall the schedule after moving them.
+On a Linux machine that must sync after logout, enable its user services with `sudo loginctl enable-linger "$USER"`. Keep the installed agent at its current path, or reinstall the schedule after moving it.
 
 If you create a machine in Settings, use `turnstash connect` instead of `enroll`. This saves that machine's credentials without creating another machine. A script can pass `--server`, `--machine-id` and `--token` itself.
 
@@ -146,7 +162,7 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 `sync` also reads T3 Code's state database, `~/.t3/userdata/statev2.sqlite` unless `TURNSTASH_T3_STATE_DB` names another, read-only. It sends each thread's title, project, creator (you, a delegating agent, or a subagent), parent thread, model, reasoning effort, fast mode, branch, worktree and linked pull requests. For each run it sends the status, the time requested, started and completed, the number of attempts, and the Claude Code session or Codex rollout the run wrote. The server stores them in `t3_threads` and `t3_runs`, and the `t3_runs` view links each run to its archived session. Each sync sends the threads and runs that changed since ten minutes before the previous sync started, which covers rows T3 was still writing, and every run that has not finished yet, so a run is sent again until it completes. A failure here, such as a T3 release that changes its tables, is reported without failing the sync.
 
-`schedule install` needs a connected machine. It saves the current config, state, and provider path overrides and `PATH` in the private file `config.json.schedule.json` beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. `turnstash schedule status` exits with 1 when the schedule is off or starts another installation. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
+`schedule install` needs a connected machine. It saves the current config, state, and provider path overrides and `PATH` in the private file `config.json.schedule.json` beside the agent config. Reinstall the schedule after changing those overrides or moving the installed agent. `turnstash schedule status` exits with 1 when the schedule is off or starts another installation, and with `--every 15m` also when it has another interval. On Linux, the systemd user timer runs while your user manager is active. Enable lingering for your user if it must run after logout.
 
 ### Read the archive
 
@@ -154,7 +170,7 @@ In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation
 
 **Search** includes tool inputs and the output of failed calls. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
 
-The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. Set it as `TURNSTASH_READ_TOKEN`, or save it in the file `read-token` beside `config.json`, readable only by you. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
+The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. Set it as `TURNSTASH_READ_TOKEN`, or save it in the file `read-token` beside `config.json`, readable only by you. The saved token only goes to the server this machine is connected to. Another server needs its own token in `TURNSTASH_READ_TOKEN` or `--token`. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
 
 ```sh
 printf 'Read token: '
@@ -181,7 +197,7 @@ The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled
 
 `turnstash read <id>` prints the messages around `--position`, or the end of the session, with commands and their output. A page holds at most 50 items and 30,000 bytes. Cut text names the `--text-offset` that continues it, and the last line names the `--before` and `--after` of the neighbouring pages.
 
-`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs the read token, best in the `read-token` file, and `TURNSTASH_SERVER` on a machine that is not enrolled:
+`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs the read token, best in the `read-token` file. A machine that is not enrolled needs `TURNSTASH_SERVER` and `TURNSTASH_READ_TOKEN` instead:
 
 ```sh
 claude mcp add --scope user turnstash -- turnstash mcp
