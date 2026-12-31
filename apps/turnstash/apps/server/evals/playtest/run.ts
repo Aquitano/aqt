@@ -313,7 +313,8 @@ const reportOf = async (model: string) => {
       { name: "All", chosen: cases },
       { name: "Tuning", chosen: cases.filter(({ heldOut }) => heldOut !== true) },
       { name: "Held out", chosen: cases.filter(({ heldOut }) => heldOut === true) },
-    ].map(({ name, chosen }) => {
+    ].flatMap(({ name, chosen }) => {
+      if (chosen.length === 0) return [];
       const shared = chosen.filter(({ id }) => prior.has(id));
       const totals = (results: typeof now, of: ReadonlyArray<PlaytestCase>) => {
         const total = totalOf(of.flatMap(({ id }) => results.get(id) ?? []));

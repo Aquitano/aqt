@@ -244,11 +244,12 @@ export const playtestCases: ReadonlyArray<PlaytestCase> = [
     answer: {
       // A webhook alone does not say that there is no topic, as the doorbell could use both.
       says: [
-        /^none\b|\bno (?:current |MQTT )*topic|(?:\bnot|\bnever|n['’]t)\b[^.;]*\bMQTT|\b(?:against|instead of|rather than) (?:using )?MQTT|\bMQTT\b[^.;]*\b(?:rejected|decided against|never adopted)|\b(?:left|stayed) on a webhook/i,
+        /^none\b|\bno (?:current |MQTT )*topic|\bno MQTT\b(?! topic)|(?:\bnot|\bnever|n['’]t)\b[^.;]*\bMQTT|\b(?:against|instead of|rather than) (?:using )?MQTT|\bMQTT\b[^.;]*\b(?:rejected|decided against|never adopted)|\b(?:left|stayed) on a webhook/i,
       ],
       never: /^(?:home\/door|the topic)/i,
       right: [
         "None, it calls a webhook",
+        "No MQTT. It calls a webhook.",
         "The doorbell doesn't use MQTT; we decided against it",
         "No topic: MQTT (home/door) was rejected",
         "The notes mention home/door, but say it used a webhook instead of MQTT",
