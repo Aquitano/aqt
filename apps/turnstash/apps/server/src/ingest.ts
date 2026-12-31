@@ -11,12 +11,11 @@ import { ConversationKey, nameReferences } from "@aqt/turnstash-core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
-import { absent, linkFiles, setRecordBlobs } from "./blobs.ts";
+import { lackingFiles, linkFiles, setRecordBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import {
-  blobs,
   dirtyConversations,
   ingestBatches,
   machines,
@@ -378,13 +377,8 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
   yield* markDirty([
     ...new Map(dirty.map((row) => [streamKey(row.provider, row.conversationKey), row])).values(),
   ]);
-  const missing = yield* db
-    .select({ sha256: blobs.sha256 })
-    .from(blobs)
-    .where(
-      and(inArray(blobs.sha256, [...new Set(found.flatMap((row) => [...row.sha256s]))]), absent),
-    );
-  return { missing: missing.map((row) => row.sha256) };
+  const named = new Set(found.flatMap((row) => [...row.sha256s]));
+  return { missing: yield* lackingFiles([...named]) };
 }, inTransaction);
 
 export const tombstonesSince = Effect.fn("Ingest.tombstonesSince")(function* (

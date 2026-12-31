@@ -68,6 +68,7 @@ const imageBlock = (data: Buffer) => ({
   type: "image",
   source: { type: "base64", media_type: "image/png", data: data.toString("base64") },
 });
+const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`);
 const document = Buffer.from(`%PDF-1.7 ${"quarterly numbers ".repeat(100)}`);
 const line = (session: string, uuid: string, content: ReadonlyArray<object>) =>
   JSON.stringify({
@@ -82,17 +83,14 @@ const recordOf = (session: string, content: ReadonlyArray<object>) =>
 
 const fileOf = (sha256: string) => join(filesDir, sha256.slice(0, 2), sha256);
 
-dbTest("an upload that is not the image it claims to be leaves nothing behind", function* () {
+dbTest("an upload that does not match its digest leaves nothing behind", function* () {
   const image = picture(20, 1);
   const sha256 = sha256Hex(image);
   const record = recordOf(sessions[0], [imageBlock(image)]);
   yield* ingest([{ ...record, payload: omitInlineImages(record.payload) }]);
-  const page = Buffer.from("<html><script>alert(1)</script></html>");
-  for (const [name, data] of [
-    [sha256, image.subarray(0, 400)],
-    [sha256Hex(page), page],
-  ] as const)
-    expect(yield* pushImage(name, data).pipe(Effect.flip)).toBeInstanceOf(BadRequest);
+  expect(yield* pushImage(sha256, image.subarray(0, 400)).pipe(Effect.flip)).toBeInstanceOf(
+    BadRequest,
+  );
   expect(existsSync(fileOf(sha256))).toBe(false);
   expect(yield* getBlob(sha256).pipe(Effect.flip)).toBeInstanceOf(NotFound);
   yield* pushImage(sha256, image);
@@ -208,6 +206,8 @@ dbTest("stored images shrink on request, once", function* () {
   expect(yield* getBlob(sha256)).toEqual(small);
 });
 
+const allSent = /Images\s+all sent, as of/;
+
 /** Runs the real agent on machines of its own against this server, and notes what it uploads. */
 const machines = Effect.fn("test.machines")(function* (
   answer: (request: Request) => Response | undefined = () => undefined,
@@ -300,7 +300,7 @@ dbTest(
     expect(uploads.toSorted((x, y) => x - y)).toEqual(
       [shared, ...large].map((data) => data.length).toSorted((x, y) => x - y),
     );
-    expect(yield* a.run("status")).toMatch(/Images\s+all sent/);
+    expect(yield* a.run("status")).toMatch(allSent);
     // The server keeps a small copy, under the digest of what the agent has.
     expect((yield* getBlob(sha256Hex(shared))).length).toBeLessThan(shared.length);
 
@@ -385,7 +385,7 @@ dbTest(
     expect(yield* a.run("status")).toContain("waiting to be sent");
     server = "works";
     yield* a.run("sync");
-    expect(yield* a.run("status")).toMatch(/Images\s+all sent/);
+    expect(yield* a.run("status")).toMatch(allSent);
     expect(uploads).toHaveLength(3);
     expect(batches.filter((body) => body.includes('"batchId"'))).toEqual([]);
 
@@ -399,6 +399,109 @@ dbTest(
       images.slice(0, 2).map((data) => ({ type: "image", sha256: sha256Hex(data) })),
     );
     expect((yield* usage).map((request) => ({ ...request, id: "" }))).toEqual(before);
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "status calls the images sent only when it has read every session and the server has them",
+  function* () {
+    let refuse = false;
+    const { a, uploads } = yield* machines((request) =>
+      refuse && request.url.includes("/ingest/images")
+        ? new Response(null, { status: 404 })
+        : undefined,
+    );
+    yield* ingest([]);
+    yield* a.connect;
+    yield* a.write(sessions[0], line(sessions[0], "first", [imageBlock(picture(20, 1))]));
+    expect(yield* a.run("status")).toMatch(/Images\s+not checked yet/);
+    yield* a.run("sync", "--provider", "claude");
+    expect(yield* a.run("status")).toMatch(/Images\s+not checked yet/);
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(allSent);
+
+    // The state as an agent without images leaves it.
+    const state = new Database(join(a.home, "state/agent.db"));
+    state.run("DELETE FROM meta WHERE key LIKE '%images%'");
+    state.close();
+    expect(yield* a.run("status")).toMatch(/Images\s+not checked yet/);
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(allSent);
+
+    const rollout = join(
+      a.home,
+      ".codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-x.jsonl.zst",
+    );
+    yield* Effect.promise(() => Bun.write(rollout, "not compressed"));
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(/Images\s+unknown: .*could not be read/);
+    yield* Effect.promise(() => rm(rollout));
+
+    refuse = true;
+    yield* a.write(sessions[1], line(sessions[1], "second", [imageBlock(picture(20, 2))]));
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(/Images\s+1 image waiting to be sent/);
+    refuse = false;
+    yield* Effect.promise(() => rm(join(a.home, `.claude/projects/p/${sessions[1]}.jsonl`)));
+    yield* a.run("sync");
+    const lost = yield* a.run("status");
+    expect(lost).toMatch(/Images\s+1 image not on the server/);
+    expect(lost).not.toContain("all sent");
+    expect(uploads).toHaveLength(1);
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "a file of an unknown type and a document too large for a record are sent too",
+  function* () {
+    const db = yield* Db;
+    const { a, uploads } = yield* machines();
+    yield* ingest([]);
+    yield* a.connect;
+    const large = Buffer.concat([document, Buffer.alloc(7_000_000, document)]);
+    const block = (type: string, media_type: string, data: Buffer) => ({
+      type,
+      source: { type: "base64", media_type, data: data.toString("base64") },
+    });
+    yield* a.write(
+      sessions[0],
+      line(sessions[0], "first", [block("image", "image/svg+xml", svg)]),
+      line(sessions[0], "second", [block("document", "application/pdf", large)]),
+    );
+    expect(yield* a.run("sync")).toContain("Sent 2 images");
+    expect(uploads).toHaveLength(2);
+    expect(yield* a.run("status")).toMatch(allSent);
+    for (const data of [svg, large]) expect(yield* getBlob(sha256Hex(data))).toEqual(data);
+    expect(
+      yield* db.select({ mediaType: blobs.mediaType }).from(blobs).orderBy(blobs.bytes),
+    ).toEqual([{ mediaType: "application/octet-stream" }, { mediaType: "application/pdf" }]);
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "a server that lost its files asks for them again",
+  function* () {
+    const db = yield* Db;
+    const { a, uploads } = yield* machines();
+    yield* ingest([]);
+    yield* a.connect;
+    const images = [picture(20, 1), picture(20, 2)] as const;
+    yield* a.write(sessions[0], line(sessions[0], "first", images.map(imageBlock)));
+    yield* a.run("sync");
+    // A database restored without its files. One image turns up again, the other only in the old session.
+    for (const data of images) yield* Effect.promise(() => rm(fileOf(sha256Hex(data))));
+    yield* a.write(sessions[1], line(sessions[1], "second", [imageBlock(images[0])]));
+    expect(yield* a.run("sync")).toContain("Sent 1 image");
+    // The deploy README: an agent without its state reads and offers everything again.
+    for (const suffix of ["", "-wal", "-shm"])
+      yield* Effect.promise(() => rm(join(a.home, `state/agent.db${suffix}`), { force: true }));
+    expect(yield* a.run("sync")).toContain("Sent 1 image");
+    expect(uploads).toHaveLength(4);
+    for (const data of images) expect(yield* getBlob(sha256Hex(data))).toEqual(data);
+    expect(yield* db.$count(sourceRecords)).toBe(2);
   },
   { timeout: 60_000 },
 );

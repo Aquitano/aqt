@@ -23,16 +23,7 @@ const isBase64Text = (value: string): boolean =>
   (value.length % 4 === 0 || (!value.endsWith("=") && value.length % 4 !== 1));
 const mediaTypeKeys = ["mediaType", "mimeType", "media_type", "mime_type", "mime"];
 
-const decodedBytes = (base64: string): number =>
-  Math.floor((base64.replace(/=+$/, "").length * 3) / 4);
-
 type MarkerOf = (base64: string, mediaType: string | undefined) => OmittedBlob;
-
-const markerOf: MarkerOf = (base64, mediaType) => ({
-  omitted: "base64",
-  bytes: decodedBytes(base64),
-  ...(mediaType === undefined || mediaType === "" ? {} : { mediaType }),
-});
 
 // Claude image and document sources ({type: "base64", data}), Claude Read results ({base64}), MCP and Pi
 // images ({data, mimeType}) and data: URIs. Thinking signatures are base64 too and are kept, so a blob is
@@ -331,8 +322,12 @@ const replaceBlobs = (payload: string, marker: MarkerOf, minChars: number): stri
   );
 };
 
-export const omitInlineBlobs = (payload: string): string =>
-  replaceBlobs(payload, markerOf, minBlobChars);
+export const omitInlineBlobs = (payload: string, keep?: KeepImage): string =>
+  replaceBlobs(
+    payload,
+    (base64, mediaType) => imageReference(Buffer.from(base64, "base64"), mediaType, keep),
+    minBlobChars,
+  );
 
 // Tool output can hold JSON as text, so a marker's quotes may be escaped any number of times.
 const markerText =
@@ -363,7 +358,6 @@ export const nameReferences = (
   });
 };
 
-// The payload with each blob's marker naming its file by sha256, and the files it held, once each.
 // The payload with each blob's marker naming its file by sha256, and the files it held, once each.
 export const extractInlineBlobs = (payload: string) => {
   const blobs = new Map<string, Buffer>();

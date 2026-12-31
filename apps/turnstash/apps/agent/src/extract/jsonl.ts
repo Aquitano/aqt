@@ -129,7 +129,7 @@ const fitPayload = (text: string, maxBytes: number, keep?: KeepImage) =>
   Effect.try(() => {
     const stripped = omitInlineImages(text, "reference", keep);
     if (Buffer.byteLength(stripped) <= maxBytes) return stripped;
-    const compact = omitInlineBlobs(stripped);
+    const compact = omitInlineBlobs(stripped, keep);
     return Buffer.byteLength(compact) <= maxBytes ? compact : undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
 

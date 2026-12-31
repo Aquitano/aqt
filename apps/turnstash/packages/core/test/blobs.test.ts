@@ -18,28 +18,20 @@ test("inline base64 images give way to their size while signatures and plain rec
     output: [{ image_url: `data:image/jpeg;base64,${image}` }],
     result: { content: [{ type: "image", data: image, mimeType: "image/png" }, text] },
   });
+  const sha256 = sha256Hex(Buffer.from(image, "base64"));
+  const marker = { omitted: "base64", bytes: 1500, sha256 };
   expect(omitInlineBlobs(payload)).toBe(
     JSON.stringify({
       message: {
         content: [
-          {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: "image/png",
-              data: { omitted: "base64", bytes: 1500 },
-            },
-          },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: marker } },
           { type: "thinking", thinking: "plan", signature },
         ],
       },
-      toolUseResult: { file: { base64: { omitted: "base64", bytes: 1500 }, type: "image/png" } },
-      output: [{ image_url: { omitted: "base64", bytes: 1500, mediaType: "image/jpeg" } }],
+      toolUseResult: { file: { base64: marker, type: "image/png" } },
+      output: [{ image_url: { ...marker, mediaType: "image/jpeg" } }],
       result: {
-        content: [
-          { type: "image", data: { omitted: "base64", bytes: 1500 }, mimeType: "image/png" },
-          text,
-        ],
+        content: [{ type: "image", data: marker, mimeType: "image/png" }, text],
       },
     }),
   );

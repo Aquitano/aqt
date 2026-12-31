@@ -2,7 +2,6 @@ import { join } from "node:path";
 
 import {
   filePathOf,
-  fileTypeOf,
   type HostEnv,
   type KeepImage,
   type MachineId,
@@ -149,23 +148,21 @@ const sendImages = Effect.fn("Images.send")(function* (
           const data = files.get(sha256);
           // Two streams can hold the same image, and only one of them sends it.
           if (data === undefined || !wanted.delete(sha256)) continue;
-          if (fileTypeOf(data)?.startsWith("image/") === true) {
-            const taken = yield* client.ingest
-              .pushImage({ params: { sha256 }, payload: Stream.succeed(data) })
-              .pipe(
-                Effect.as(true),
-                Effect.catchIf(
-                  (error) => statusOf(error) === 413,
-                  () => Effect.succeed(false),
-                ),
-              );
-            if (!taken) {
-              wanted.add(sha256);
-              continue;
-            }
-            summary.sent += 1;
-            summary.bytes += data.length;
+          const taken = yield* client.ingest
+            .pushImage({ params: { sha256 }, payload: Stream.succeed(data) })
+            .pipe(
+              Effect.as(true),
+              Effect.catchIf(
+                (error) => statusOf(error) === 413,
+                () => Effect.succeed(false),
+              ),
+            );
+          if (!taken) {
+            wanted.add(sha256);
+            continue;
           }
+          summary.sent += 1;
+          summary.bytes += data.length;
           yield* handle(sha256);
         }
       }

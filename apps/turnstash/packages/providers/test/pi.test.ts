@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { omitInlineBlobs } from "@aqt/turnstash-core";
+import { omitInlineBlobs, sha256Hex } from "@aqt/turnstash-core";
 import { Option } from "effect";
 
 import { piNormalizer, piSource } from "../src/pi/index.ts";
@@ -105,7 +105,13 @@ test("an image keeps its type and size once its inline data is omitted", async (
     mediaType: "image/png",
     bytes: 1500,
   });
-  expect(withPrompt(omitInlineBlobs(line))).toEqual(inline);
+  const omitted = withPrompt(omitInlineBlobs(line));
+  expect(nth(omitted?.messages ?? [], 0).parts).toContainEqual({
+    type: "image",
+    mediaType: "image/png",
+    bytes: 1500,
+    sha256: sha256Hex(Buffer.from("iVBOR".padEnd(2000, "A"), "base64")),
+  });
 });
 
 test("tool executions pair a call with its result and keep an unanswered call open", async () => {

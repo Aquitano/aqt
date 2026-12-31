@@ -1,9 +1,9 @@
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { exists, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { BadRequest, NotFound } from "@aqt/turnstash-api";
 import { fileTypeOf, sha256Hex } from "@aqt/turnstash-core";
-import { and, asc, eq, gt, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
 import { ServerConfig } from "./config.ts";
@@ -75,15 +75,33 @@ const setFile = Effect.fn("Blobs.setFile")(function* (sha256: string, data: Uint
 });
 
 /** A record names the file, and it has yet to arrive. */
-export const absent = sql`(${blobs.bytes} IS NULL AND NOT EXISTS (
+const absent = sql`(${blobs.bytes} IS NULL AND NOT EXISTS (
   SELECT 1 FROM ${blobsToMove} WHERE ${blobsToMove.sha256} = ${blobs.sha256}))`;
 const unlinked = sql`NOT EXISTS (SELECT 1 FROM ${recordBlobs} WHERE ${recordBlobs.sha256} = ${blobs.sha256})`;
 
+/** The files among these that an agent has to send, also those gone from the folder, as after a restore without it. */
+export const lackingFiles = Effect.fn("Blobs.lacking")(function* (sha256s: ReadonlyArray<string>) {
+  const db = yield* Db;
+  const { filesDir } = yield* ServerConfig;
+  const rows = yield* db
+    .select({ sha256: blobs.sha256, bytes: blobs.bytes })
+    .from(blobs)
+    .where(and(inArray(blobs.sha256, [...sha256s]), or(absent, isNotNull(blobs.bytes))));
+  const lacking = yield* Effect.filter(
+    rows,
+    ({ sha256, bytes }) =>
+      bytes === null
+        ? Effect.succeed(true)
+        : attempt(() => exists(pathOf(filesDir, sha256))).pipe(Effect.map((here) => !here)),
+    { concurrency: 16 },
+  );
+  return lacking.map(({ sha256 }) => sha256);
+});
+
 // The caller holds the lock of the digest. A transaction that fails later leaves the file, and its retry finds it.
 const storeFile = Effect.fn("Blobs.store")(function* (sha256: string, data: Uint8Array) {
-  const db = yield* Db;
   const { filesDir, imageSize } = yield* ServerConfig;
-  if ((yield* db.$count(blobs, and(eq(blobs.sha256, sha256), absent))) === 0) return;
+  if ((yield* lackingFiles([sha256])).length === 0) return;
   const kept = imageSize === "small" ? yield* smaller(data) : data;
   yield* writeFile(pathOf(filesDir, sha256), kept);
   yield* setFile(sha256, kept);
@@ -131,12 +149,10 @@ export const setRecordBlobs = Effect.fn("Blobs.setForRecords")(function* (
   yield* linkFiles(records);
 });
 
-/** Stores an image that a record names. One that no record names, or that is here already, is dropped. */
+/** Stores a file that a record names. One that no record names, or that is here already, is dropped. */
 export const pushImage = Effect.fn("Blobs.pushImage")(function* (sha256: string, data: Uint8Array) {
   if (sha256Hex(data) !== sha256)
     return yield* new BadRequest({ message: "The image does not match its digest." });
-  if (fileTypeOf(data)?.startsWith("image/") !== true)
-    return yield* new BadRequest({ message: "This is not an image." });
   yield* inTransaction(Effect.andThen(lockBlobs([sha256]), storeFile(sha256, data)));
 });
 

@@ -242,8 +242,12 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   return { streams: discovered.success.length, records, errors };
 });
 
+/** Holds since when the server is offered every image of a provider's sessions, or nothing if one was unreadable. */
+export const imagesReadKey = (provider: ProviderId) => `images_read_${provider}`;
+
 export const collect = Effect.fn("Agent.collect")(function* (options: CollectOptions) {
   const { sources } = yield* Providers;
+  const state = yield* AgentState.Service;
   const selected = sources.filter(
     (source) => options.providers === undefined || options.providers.includes(source.id),
   );
@@ -252,12 +256,19 @@ export const collect = Effect.fn("Agent.collect")(function* (options: CollectOpt
   let records = 0;
   for (const source of selected) {
     const summary = { streams: 0, records: 0 };
+    const startedAt = yield* isoNow;
+    const failedBefore = errors.length;
     for (const root of source.roots(options.host)) {
       const scanned = yield* scanRoot(source, root, options);
       summary.streams += scanned.streams;
       summary.records += scanned.records;
       errors.push(...scanned.errors);
     }
+    if (!options.dryRun)
+      yield* state.setMeta(
+        imagesReadKey(source.id),
+        errors.length === failedBefore ? startedAt : "",
+      );
     byProvider[source.id] = summary;
     records += summary.records;
   }

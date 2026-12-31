@@ -29,7 +29,7 @@ import { CliError, Command, Flag } from "effect/cli";
 
 import pkg from "../package.json" with { type: "json" };
 import { archiveCommands } from "./archive.ts";
-import { collect, type CollectSummary } from "./collect.ts";
+import { collect, type CollectSummary, imagesReadKey } from "./collect.ts";
 import {
   agentPaths,
   type AgentConfig,
@@ -145,6 +145,30 @@ const describeImages = ({ sent, bytes, waiting, lost, error }: ImageSyncSummary)
   describeLost(lost),
 ];
 
+/**
+ * People delete local sessions once this says that all images are sent. `readAt` has an entry for each provider: when
+ * its sessions were last read, "" if some could not be, and null if that never finished.
+ */
+const imageStatus = (
+  { waiting, lost }: { readonly waiting: number; readonly lost: number },
+  readAt: ReadonlyArray<string | null>,
+  tooLarge: number,
+  now: number,
+) => {
+  const open = [
+    waiting === 0 ? null : `${count(waiting, "image")} waiting to be sent`,
+    lost === 0 ? null : `${count(lost, "image")} not on the server`,
+    readAt.includes(null) ? "not checked yet, run turnstash sync" : null,
+    readAt.includes("")
+      ? "unknown: some sessions could not be read, turnstash sync names them"
+      : null,
+    tooLarge === 0 ? null : `unknown for ${count(tooLarge, "record")} too large to read`,
+  ].filter((line) => line !== null);
+  if (open.length > 0) return styleText("yellow", open.join(", "));
+  const [oldest] = readAt.filter((at) => at !== null).toSorted();
+  return oldest === undefined ? "none" : `all sent, as of ${ago(oldest, now)}`;
+};
+
 const describeLinked = ({ commits, repositories }: CommitSyncSummary) => {
   if (repositories === 0) return "No git repositories to link";
   const across = `across ${count(repositories, "repository", "repositories")}`;
@@ -180,6 +204,9 @@ const describeConfigWritten = (headline: string) =>
     dim(`  Config written to ${home(paths.configFile)}`),
     dim("  Next: turnstash sync"),
   ]);
+
+const enabledProviders = ({ disabledProviders = [] }: AgentConfig) =>
+  providerIds.filter((provider) => !disabledProviders.includes(provider));
 
 const parseEvery = (value: string): Option.Option<number> => {
   const match = /^(\d+)\s*(m|min|h)?$/.exec(value.trim());
@@ -276,9 +303,8 @@ const sync = Command.make(
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        const disabled = config.disabledProviders ?? [];
         const providers = Option.match(flags.provider, {
-          onNone: () => providerIds.filter((provider) => !disabled.includes(provider)),
+          onNone: () => enabledProviders(config),
           onSome: (provider) => [provider],
         });
         const client = yield* apiClientFor(config.serverUrl, Redacted.make(config.token));
@@ -344,13 +370,17 @@ const status = Command.make(
   "status",
   {},
   Effect.fn("cli.status")(function* () {
-    const { machineName, machineId, serverUrl } = yield* readConfig(paths.configFile);
+    const config = yield* readConfig(paths.configFile);
+    const { machineName, machineId, serverUrl } = config;
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
         const pending = yield* state.pendingCount();
         const pendingBytes = yield* state.pendingBytes();
         const images = yield* state.imageCounts();
+        const imagesReadAt = yield* Effect.forEach(enabledProviders(config), (provider) =>
+          state.getMeta(imagesReadKey(provider)),
+        );
         const rejected = yield* state.rejectedRecords();
         const lastSync = yield* state.getMeta("last_sync_at");
         const now = yield* Clock.currentTimeMillis;
@@ -375,9 +405,12 @@ const status = Command.make(
             ],
             [
               dim("Images"),
-              images.waiting === 0
-                ? "all sent"
-                : styleText("yellow", `${count(images.waiting, "image")} waiting to be sent`),
+              imageStatus(
+                images,
+                imagesReadAt,
+                rejected.filter(({ reason }) => reason === "read-limit").length,
+                now,
+              ),
             ],
           ]),
           describeLost(images.lost),
