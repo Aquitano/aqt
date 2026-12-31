@@ -21,7 +21,7 @@ import {
 
 // Bump on any pricing change outside catalog entries (aliases, routes, resolution, tiers, rules): valuations
 // written by an older version are recomputed and never carried over to a new catalog.
-export const pricingVersion = 2;
+export const pricingVersion = 3;
 
 export interface PriceHit {
   readonly priceKey: string;
@@ -94,7 +94,8 @@ const promptTiers: ReadonlyArray<{
       cacheWritePerToken: 5e-6,
       cacheReadPerToken: 1e-6,
       cacheWriteExplicit: false,
-      fastMultiplier: 1,
+      fastMultiplier: null,
+      ultrafastMultiplier: null,
     },
   },
 ];
@@ -114,6 +115,7 @@ const unpricedReasonOfRule: Record<"free" | "subscription" | "local", UnpricedRe
   local: "local_model",
 };
 
+// A rate the user entered applies as it is at the faster speeds too.
 const costsOfRateRule = (rule: RateRule): ModelCosts => ({
   inputPerToken: rule.inputPerMillion / 1e6,
   outputPerToken: rule.outputPerMillion / 1e6,
@@ -121,6 +123,7 @@ const costsOfRateRule = (rule: RateRule): ModelCosts => ({
   cacheReadPerToken: (rule.cacheReadPerMillion ?? rule.inputPerMillion * 0.1) / 1e6,
   cacheWriteExplicit: rule.cacheWritePerMillion !== undefined,
   fastMultiplier: 1,
+  ultrafastMultiplier: 1,
 });
 
 const userHit = (model: string, rule: RateRule): PriceHit => ({
@@ -128,6 +131,14 @@ const userHit = (model: string, rule: RateRule): PriceHit => ({
   costs: costsOfRateRule(rule),
   fromRule: true,
 });
+
+const multiplierOf = (costs: ModelCosts, speed: RequestSpeed = "standard"): number | null =>
+  ({
+    standard: 1,
+    fast: costs.fastMultiplier,
+    ultrafast: costs.ultrafastMultiplier,
+    unknown: null,
+  })[speed];
 
 const isFreeTier = (model: string): boolean =>
   /(?:-free|:free)$/i.test(model.slice(model.lastIndexOf("/") + 1));
@@ -221,7 +232,9 @@ export const priceRequest = (catalog: Catalog, input: PriceInput): Valuation => 
           usage.inputTokens + usage.cacheReadTokens >= candidate.promptTokens,
       );
   const costs = tier?.costs ?? found.costs;
-  const multiplier = input.speed === "fast" ? costs.fastMultiplier : 1;
+  const multiplier = multiplierOf(costs, input.speed);
+  if (multiplier === null)
+    return { kind: "unpriced", reason: "unknown_speed", priceKey: found.priceKey };
   const breakdown: CostBreakdown = {
     inputUsd: usage.inputTokens * costs.inputPerToken * multiplier,
     outputUsd: usage.outputTokens * costs.outputPerToken * multiplier,

@@ -249,6 +249,29 @@ test("v2 rows win over legacy rows carrying the same session id", () => {
   ).toBe(false);
 });
 
+test("a shell command that exits nonzero failed, though OpenCode calls it completed", () => {
+  const records = [
+    ...legacyRecords.filter((record) => record.recordKey !== "prt_0003"),
+    sqliteRow("part", {
+      id: "prt_0003",
+      message_id: "msg_DDDD4444",
+      session_id: "ses_EEEE5555",
+      data: {
+        type: "tool",
+        tool: "bash",
+        callID: "call_HHHH8888",
+        state: { status: "completed", output: "no such table", metadata: { exit: 2 } },
+      },
+    }),
+  ];
+  const conversation = normalized("ses_EEEE5555", records);
+  expect(conversation.toolExecutions.map((tool) => tool.status)).toEqual(["error"]);
+  expect(conversation.messages[1]?.parts.at(-1)).toMatchObject({
+    type: "tool_result",
+    isError: true,
+  });
+});
+
 test("legacy messages join their part rows and price every step-finish", () => {
   const conversation = normalized("ses_EEEE5555", legacyRecords);
   expect(conversation.projectPath).toBe("/home/dev/projects/legacy");

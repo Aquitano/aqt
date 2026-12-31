@@ -2,6 +2,7 @@ import {
   analysisVersion,
   analyzeConversation,
   type ConversationAnalysis,
+  isShellTool,
 } from "@aqt/turnstash-analysis";
 import {
   isJsonObject,
@@ -178,9 +179,14 @@ const stringsOf = (value: Schema.Json): ReadonlyArray<string> => {
   return [];
 };
 
+// Codex's automatic approval review pastes the transcript of the session it judges, and there is one per approval.
+const copiedTranscript = /^\s*The following is the Codex agent history/;
+// The words of an earlier lookup in this archive would outrank the session that answered it.
+const archiveLookup = /turnstash(?:\.js)?(?:__| )(?:find|read)\b/;
+
 // Search matches messages.text, so a message also carries the string values of the tool calls it made, such as
 // a shell command or a file path. Output is searched on its tool execution and left out, unless the execution
-// names no message a match could be listed on.
+// names no message a match could be listed on. System prompts repeat in every session and are not searched.
 const searchTextOf = (normalized: NormalizedConversation) => {
   const messageKeys = new Set(normalized.messages.map((message) => message.messageKey));
   const searchedParts = withoutRepeatedOutput(
@@ -192,13 +198,19 @@ const searchTextOf = (normalized: NormalizedConversation) => {
   for (const tool of normalized.toolExecutions) {
     if (tool.messageKey === undefined) continue;
     const strings = inputs.get(tool.messageKey) ?? [];
-    strings.push(...stringsOf(tool.input));
+    const values = stringsOf(tool.input);
+    const ran = isShellTool(tool.name) ? values : [];
+    if (![tool.name, ...ran].some((value) => archiveLookup.test(value))) strings.push(...values);
     inputs.set(tool.messageKey, strings);
   }
-  return (message: NormalizedMessage): string =>
-    [textOfParts(searchedParts(message.parts)), ...(inputs.get(message.messageKey) ?? [])]
-      .filter((text) => text !== "")
+  return (message: NormalizedMessage): string => {
+    const text = textOfParts(searchedParts(message.parts));
+    if (message.role === "system" || (message.role === "user" && copiedTranscript.test(text)))
+      return "";
+    return [text, ...(inputs.get(message.messageKey) ?? [])]
+      .filter((part) => part !== "")
       .join("\n");
+  };
 };
 
 const deleteUnlisted = (
@@ -419,6 +431,7 @@ const replaceLimits = Effect.fn("Normalize.replaceLimits")(function* (
           usedPercent: sample.usedPercent,
           resetsAt: new Date(sample.resetsAt),
           plan: scrubOptional(sample.plan),
+          account: sample.account ?? null,
         })),
       )
       .onConflictDoNothing();

@@ -13,7 +13,15 @@ import { limitResetToleranceMs, type LimitBatch, type ProviderId } from "@aqt/tu
 import { and, type AnyColumn, asc, count, desc, eq, gte, lte, max, or, sql } from "drizzle-orm";
 import { Clock, Effect, Number as Num } from "effect";
 
-import { iso, limitWindowView, windowsOfSamples } from "./current-limits.ts";
+import {
+  accountsOf,
+  iso,
+  limitWindowView,
+  namedAccounts,
+  sameAccount,
+  windowsOfSamples,
+  withKnownAccounts,
+} from "./current-limits.ts";
 import { Db } from "./db/client.ts";
 import {
   conversations,
@@ -60,6 +68,7 @@ export const applyLimitBatch = Effect.fn("Limits.applyBatch")(function* (batch: 
 
 interface LocatedWindow {
   readonly provider: ProviderId;
+  readonly account: string | null;
   readonly windowMinutes: number;
   readonly built: BuiltLimitWindow;
 }
@@ -192,20 +201,30 @@ const limitHistory = Effect.fn("Limits.history")(function* (query: LimitsQuery) 
   const inHistory = (time: AnyColumn<{ data: Date }>) =>
     or(and(gte(time, since), until && lte(time, until)), gte(time, recentSince));
 
-  const samples = yield* db
-    .select()
-    .from(limitSamples)
-    .where(or(inHistory(limitSamples.observedAt), inHistory(limitSamples.resetsAt)))
-    .orderBy(asc(limitSamples.observedAt));
+  const named = yield* namedAccounts();
+  // Requests and plan prices name no account, so what one of several accounts spent is unknown.
+  const shared = new Set(
+    [...Map.groupBy(named, ({ provider }) => provider)].flatMap(([provider, own]) =>
+      own.length > 1 ? [provider] : [],
+    ),
+  );
+  const samples = withKnownAccounts(
+    yield* db
+      .select()
+      .from(limitSamples)
+      .where(or(inHistory(limitSamples.observedAt), inHistory(limitSamples.resetsAt)))
+      .orderBy(asc(limitSamples.observedAt)),
+    named,
+  );
   const plans = yield* db.select().from(subscriptionPlans);
 
-  const providers = [...new Set(samples.map((row) => row.provider))].toSorted();
-  const located = providers.flatMap((provider) => {
-    const own = samples.filter((sample) => sample.provider === provider);
+  const accounts = accountsOf(samples);
+  const located = accounts.flatMap((entry) => {
+    const own = samples.filter(sameAccount(entry));
     return [...Map.groupBy(own, (sample) => sample.windowMinutes)].flatMap(
       ([windowMinutes, group]) =>
         windowsOfSamples(windowMinutes, group, nowMs).map((built): LocatedWindow => ({
-          provider,
+          ...entry,
           windowMinutes,
           built,
         })),
@@ -216,8 +235,10 @@ const limitHistory = Effect.fn("Limits.history")(function* (query: LimitsQuery) 
     spanFromMs,
     spanToMs,
     inHistory,
+    named,
+    shared,
     samples,
-    providers,
+    accounts,
     located,
     plans,
   };
@@ -248,15 +269,24 @@ const expiredValuesOf = (
 
 export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQuery) {
   const db = yield* Db;
-  const { nowMs, spanFromMs, spanToMs, inHistory, samples, located, plans } =
+  const { nowMs, spanFromMs, spanToMs, inHistory, named, shared, samples, located, plans } =
     yield* limitHistory(query);
-  const hits = yield* db.select().from(limitHits).where(inHistory(limitHits.occurredAt));
-  const providers = [...new Set([...samples, ...hits].map((row) => row.provider))].toSorted();
+  const hitRows = yield* db.select().from(limitHits).where(inHistory(limitHits.occurredAt));
+  // A hit never names its account.
+  const hits = withKnownAccounts(
+    [
+      ...samples.map(({ provider, account }) => ({ provider, account, hit: null })),
+      ...hitRows.map((hit) => ({ provider: hit.provider, account: null, hit })),
+    ],
+    named,
+  );
   const expired = expiredValuesOf(located, plans);
   const costs = yield* windowCosts(located);
   const views = located.map((window, index) => {
-    const { provider, windowMinutes, built } = window;
-    const cost = costs.get(index) ?? { costUsd: 0, deltaCostUsd: 0, requests: 0 };
+    const { provider, account, windowMinutes, built } = window;
+    const cost = shared.has(provider)
+      ? null
+      : (costs.get(index) ?? { costUsd: 0, deltaCostUsd: 0, requests: 0 });
     const rose = built.usedPercent - built.firstUsedPercent;
     const inSpan = built.endedAtMs >= spanFromMs && built.startsAtMs < spanToMs;
     const view: LimitWindow = {
@@ -265,39 +295,44 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
         built,
         inSpan || built.outcome === "open" ? built.points : [],
       ),
-      costUsd: cost.costUsd,
-      requests: cost.requests,
+      costUsd: cost?.costUsd ?? null,
+      requests: cost?.requests ?? null,
       costPerPercentUsd:
-        rose >= minimumPercentForRate && cost.deltaCostUsd > 0 ? cost.deltaCostUsd / rose : null,
-      expiredValue: expired.get(window) ?? [],
+        cost !== null && rose >= minimumPercentForRate && cost.deltaCostUsd > 0
+          ? cost.deltaCostUsd / rose
+          : null,
+      expiredValue: shared.has(provider) ? null : (expired.get(window) ?? []),
     };
-    return { provider, view };
+    return { provider, account, view };
   });
 
   const report: LimitsReport = {
     generatedAt: iso(nowMs),
-    providers: providers.map((provider): ProviderLimits => {
+    providers: accountsOf(hits).map((entry): ProviderLimits => {
+      const isOwn = sameAccount(entry);
       const series = Map.groupBy(
-        views.flatMap((entry) => (entry.provider === provider ? [entry.view] : [])),
+        views.filter(isOwn).map(({ view }) => view),
         (view) => view.windowMinutes,
       );
-      const latestPlan = samples.findLast(
-        (sample) => sample.provider === provider && sample.plan !== null,
-      )?.plan;
+      const latestPlan = samples.findLast((sample) => isOwn(sample) && sample.plan !== null)?.plan;
       return {
-        provider,
+        ...entry,
         plan: latestPlan == null ? null : planLabel(latestPlan),
         series: [...series]
           .toSorted(([a], [b]) => b - a)
           .map(([windowMinutes, windows]) => ({ windowMinutes, windows })),
         hits: collapseLimitHits(
-          hits
-            .filter((hit) => hit.provider === provider)
-            .map((hit) => ({
-              atMs: hit.occurredAt.getTime(),
-              windowMinutes: hit.windowMinutes,
-              message: hit.message,
-            })),
+          hits.filter(isOwn).flatMap(({ hit }) =>
+            hit === null
+              ? []
+              : [
+                  {
+                    atMs: hit.occurredAt.getTime(),
+                    windowMinutes: hit.windowMinutes,
+                    message: hit.message,
+                  },
+                ],
+          ),
         ).map(({ atMs, ...hit }) => ({ at: iso(atMs), ...hit })),
       };
     }),
@@ -306,12 +341,13 @@ export const limitsReport = Effect.fn("Limits.report")(function* (query: LimitsQ
 });
 
 export const limitsOverview = Effect.fn("Limits.overview")(function* (query: LimitsQuery) {
-  const { nowMs, spanFromMs, spanToMs, providers, located, plans } = yield* limitHistory(query);
+  const { nowMs, spanFromMs, spanToMs, shared, accounts, located, plans } =
+    yield* limitHistory(query);
   const expired = expiredValuesOf(located, plans);
   return {
     generatedAt: iso(nowMs),
-    providers: providers.map((provider) => {
-      const own = located.filter((window) => window.provider === provider);
+    providers: accounts.map((entry) => {
+      const own = located.filter(sameAccount(entry));
       const latest = new Map<number, BuiltLimitWindow>();
       const totals = new Map<string, number>();
       for (const window of own) {
@@ -321,7 +357,7 @@ export const limitsOverview = Effect.fn("Limits.overview")(function* (query: Lim
           totals.set(currency, (totals.get(currency) ?? 0) + amount);
       }
       return {
-        provider,
+        ...entry,
         series: [...latest]
           .toSorted(([a], [b]) => b - a)
           .map(([windowMinutes, window]) => ({
@@ -331,10 +367,13 @@ export const limitsOverview = Effect.fn("Limits.overview")(function* (query: Lim
                 outcome: window.outcome,
                 usedPercent: window.usedPercent,
                 resetsAt: iso(window.resetsAtMs),
+                lastObservedAt: iso(window.lastObservedAtMs),
               },
             ],
           })),
-        expiredValue: [...totals].map(([currency, amount]) => ({ currency, amount })),
+        expiredValue: shared.has(entry.provider)
+          ? null
+          : [...totals].map(([currency, amount]) => ({ currency, amount })),
       };
     }),
   } satisfies LimitsOverview;

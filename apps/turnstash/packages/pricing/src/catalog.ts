@@ -4,9 +4,10 @@ import { Schema } from "effect";
 import snapshotJson from "../data/litellm-snapshot.json" with { type: "json" };
 import fallbackJson from "../data/pricing-fallback.json" with { type: "json" };
 
+// Input, output, cache write and cache read rates, then the multipliers of the fast and ultrafast speeds.
 export const RateTuple = Schema.Array(Schema.NullOr(Schema.Finite)).check(
   Schema.isMinLength(2),
-  Schema.isMaxLength(5),
+  Schema.isMaxLength(6),
 );
 export type RateTuple = typeof RateTuple.Type;
 
@@ -23,7 +24,9 @@ export interface ModelCosts {
   readonly cacheWritePerToken: number;
   readonly cacheReadPerToken: number;
   readonly cacheWriteExplicit: boolean;
-  readonly fastMultiplier: number;
+  /** Null for a speed the catalog does not price. */
+  readonly fastMultiplier: number | null;
+  readonly ultrafastMultiplier: number | null;
 }
 
 // Rates LiteLLM does not carry, applied over both the bundled snapshot and every refresh.
@@ -48,19 +51,22 @@ const maxPerTokenRate = 1;
 const safeRate = (rate: number | null | undefined): number | null =>
   rate === null || rate === undefined || rate < 0 ? null : Math.min(rate, maxPerTokenRate);
 
+const safeMultiplier = (multiplier: number | null | undefined): number | null =>
+  multiplier === null || multiplier === undefined || multiplier <= 0 ? null : multiplier;
+
 const costsOfTuple = (tuple: RateTuple): ModelCosts | null => {
   const input = safeRate(tuple[0]);
   const output = safeRate(tuple[1]);
   if (input === null || output === null) return null;
   const cacheWrite = safeRate(tuple[2]);
-  const fast = tuple[4];
   return {
     inputPerToken: input,
     outputPerToken: output,
     cacheWritePerToken: cacheWrite ?? input * 1.25,
     cacheReadPerToken: safeRate(tuple[3]) ?? input * 0.1,
     cacheWriteExplicit: cacheWrite !== null,
-    fastMultiplier: fast === null || fast === undefined || fast <= 0 ? 1 : fast,
+    fastMultiplier: safeMultiplier(tuple[4]),
+    ultrafastMultiplier: safeMultiplier(tuple[5]),
   };
 };
 
