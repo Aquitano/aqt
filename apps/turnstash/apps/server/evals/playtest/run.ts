@@ -231,6 +231,8 @@ const before =
 interface CaseResult {
   readonly good: number;
   readonly of: number;
+  /** Lookups of all samples together. An older score lacks them. */
+  readonly calls: number | undefined;
 }
 const resultsOf = (list: ReadonlyArray<Sample>, model: string) =>
   new Map(
@@ -241,17 +243,34 @@ const resultsOf = (list: ReadonlyArray<Sample>, model: string) =>
       ),
     ].map(([id, mine]): [string, CaseResult] => [
       id,
-      { good: mine.filter((sample) => sample.mistakes.length === 0).length, of: mine.length },
+      {
+        good: mine.filter((sample) => sample.mistakes.length === 0).length,
+        of: mine.length,
+        calls: mine.reduce((sum, sample) => sum + sample.calls.length, 0),
+      },
     ]),
   );
 const passes = ({ good, of }: CaseResult) => good > of / 2;
 const cell = (result: CaseResult | undefined) =>
   result === undefined ? "not run" : `${result.good}/${result.of}`;
+const callsEach = (result: CaseResult | undefined) =>
+  result === undefined
+    ? "not run"
+    : result.calls === undefined
+      ? "not recorded"
+      : (result.calls / result.of).toFixed(1);
 const totalOf = (results: ReadonlyArray<CaseResult>) => {
-  const sum = (key: keyof CaseResult) => results.reduce((all, result) => all + result[key], 0);
+  const sum = (key: "good" | "of") => results.reduce((all, result) => all + result[key], 0);
+  const calls = results.reduce<number | undefined>(
+    (all, result) =>
+      all === undefined || result.calls === undefined ? undefined : all + result.calls,
+    0,
+  );
   return {
     passed: `${results.filter(passes).length}/${results.length}`,
     good: `${sum("good")}/${sum("of")}`,
+    calls,
+    each: calls === undefined ? "" : (calls / sum("of")).toFixed(1),
   };
 };
 
@@ -265,27 +284,26 @@ const reportOf = async (model: string) => {
       ? new Map(
           Object.entries(last?.cases ?? {}).map(([id, good]): [string, CaseResult] => [
             id,
-            { good, of: last?.samples ?? 0 },
+            { good, of: last?.samples ?? 0, calls: last?.caseCalls?.[id] },
           ]),
         )
       : resultsOf(before, model);
   const since =
     flags.baseline ?? (last === undefined ? "nothing yet" : `${last.date}, ${last.commit}`);
-  const calls = mine.reduce((sum, sample) => sum + sample.calls.length, 0);
   const costUsd = Number(mine.reduce((sum, sample) => sum + sample.costUsd, 0).toFixed(3));
   const thinking = mine[0]?.thinking ?? "off";
-  const all = totalOf([...now.values()]);
+  const { passed, good, calls = 0 } = totalOf([...now.values()]);
   const lines = [
     `## ${model}, thinking ${thinking}`,
     "",
-    "| Case | Before | Good | Calls each | Result | Mistakes |",
-    "| --- | --- | --- | --- | --- | --- |",
+    "| Case | Before | Good | Calls each before | Calls each | Result | Mistakes |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
     ...cases.map(({ id }) => {
       const result = now.get(id);
       const own = mine.filter((sample) => sample.id === id);
-      const each = own.reduce((sum, sample) => sum + sample.calls.length, 0) / own.length;
       const wrong = new Set(own.flatMap((sample) => sample.mistakes));
-      const cells = [id, cell(prior.get(id)), cell(result), each.toFixed(1)];
+      const was = prior.get(id);
+      const cells = [id, cell(was), cell(result), callsEach(was), callsEach(result)];
       cells.push(result !== undefined && passes(result) ? "pass" : "FAIL", [...wrong].join(", "));
       return `| ${cells.join(" | ")} |`;
     }),
@@ -298,8 +316,12 @@ const reportOf = async (model: string) => {
     ].map(({ name, chosen }) => {
       const shared = chosen.filter(({ id }) => prior.has(id));
       const totals = (results: typeof now, of: ReadonlyArray<PlaytestCase>) => {
-        const { passed, good } = totalOf(of.flatMap(({ id }) => results.get(id) ?? []));
-        return `${passed} cases, ${good} answers`;
+        const total = totalOf(of.flatMap(({ id }) => results.get(id) ?? []));
+        const spent =
+          total.calls === undefined
+            ? "calls not recorded"
+            : `${total.calls} calls (${total.each} each)`;
+        return `${total.passed} cases, ${total.good} answers, ${spent}`;
       };
       const change =
         shared.length === 0
@@ -316,11 +338,13 @@ const reportOf = async (model: string) => {
       model,
       thinking,
       samples: Number(flags.samples),
-      ...all,
+      passed,
+      good,
       calls,
+      caseCalls: Object.fromEntries([...now].map(([id, result]) => [id, result.calls ?? 0])),
       costUsd,
       failed: [...now].flatMap(([id, result]) => (passes(result) ? [] : [id])),
-      cases: Object.fromEntries([...now].map(([id, { good }]) => [id, good])),
+      cases: Object.fromEntries([...now].map(([id, result]) => [id, result.good])),
     });
   return lines.join("\n");
 };

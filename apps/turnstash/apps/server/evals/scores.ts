@@ -13,6 +13,8 @@ const Score = Schema.Struct({
   passed: Schema.String,
   good: Schema.optionalKey(Schema.String),
   calls: Schema.optionalKey(Schema.Number),
+  /** Per case, the lookups of all samples together. The first scores lack it. */
+  caseCalls: Schema.optionalKey(Schema.Record(Schema.String, Schema.Number)),
   costUsd: Schema.optionalKey(Schema.Number),
   first: Schema.optionalKey(Schema.String),
   top5: Schema.optionalKey(Schema.String),
