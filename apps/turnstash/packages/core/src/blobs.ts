@@ -51,6 +51,7 @@ const encodedBody = String.raw`[\w+/%-]+(?:[ \t]*\r?\n[ \t]*[\w+/%-]+)*={0,2}`;
 const imagePrefix = /data:image\/[\w.+-]+(?:;[^;,\s]+)*;base64,(?:[ \t]*\r?\n[ \t]*)?/i;
 const base64Uri = new RegExp(imagePrefix.source + encodedBody, "gi");
 const imageUri = new RegExp(`^(${imagePrefix.source})(${encodedBody})$`, "i");
+const svgUri = /^data:image\/svg\+xml(?:;(?!base64)[^;,\s]*)*,([^]*)$/i;
 const imageData = /data:image\/[\w.+-]+(?:;[^,\s]*)?,(?:<svg\b[\s\S]*?<\/svg>|[^\s"'<>()[\]{}]+)/gi;
 const encodedImage = new RegExp(
   String.raw`(?<![\w+/-])(?:${imageSignature.source})${encodedBody}`,
@@ -197,6 +198,13 @@ const afterImage = (encoded: string): string | undefined => {
 export type KeepImage = (sha256: string, data: Uint8Array) => void;
 
 const imageMarker = (uri: string, keep?: KeepImage) => {
+  const svg = svgUri.exec(uri)?.[1];
+  if (svg !== undefined) {
+    const text = Result.getOrUndefined(Result.try(() => decodeURIComponent(svg)));
+    return text !== undefined && /^\s*<[^]*>\s*$/.test(text)
+      ? imageReference(Buffer.from(text), "image/svg+xml", keep)
+      : undefined;
+  }
   const match = imageUri.exec(uri);
   const encoded = match?.[2];
   if (!match || !encoded || afterImage(uri)) return undefined;

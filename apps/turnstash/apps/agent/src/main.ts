@@ -153,7 +153,6 @@ const imageStatus = (
   { waiting, lost }: { readonly waiting: number; readonly lost: number },
   readAt: ReadonlyArray<string | null>,
   tooLarge: number,
-  now: number,
 ) => {
   const open = [
     waiting === 0 ? null : `${count(waiting, "image")} waiting to be sent`,
@@ -166,7 +165,7 @@ const imageStatus = (
   ].filter((line) => line !== null);
   if (open.length > 0) return styleText("yellow", open.join(", "));
   const [oldest] = readAt.filter((at) => at !== null).toSorted();
-  return oldest === undefined ? "none" : `all sent, as of ${ago(oldest, now)}`;
+  return oldest === undefined ? "none" : `all sent, as of ${formatTime(oldest)}`;
 };
 
 const describeLinked = ({ commits, repositories }: CommitSyncSummary) => {
@@ -410,7 +409,6 @@ const status = Command.make(
                 images,
                 imagesReadAt,
                 rejected.filter(({ reason }) => reason === "read-limit").length,
-                now,
               ),
             ],
           ]),

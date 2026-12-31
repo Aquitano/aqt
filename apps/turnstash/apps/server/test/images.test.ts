@@ -493,7 +493,13 @@ dbTest(
     yield* a.run("sync");
     // A database restored without its files. One image turns up again, the other only in the old session.
     for (const data of images) yield* Effect.promise(() => rm(fileOf(sha256Hex(data))));
-    yield* a.write(sessions[1], line(sessions[1], "second", [imageBlock(images[0])]));
+    // Its last line has no line break, as some tools leave it.
+    yield* Effect.promise(() =>
+      Bun.write(
+        join(a.home, `.claude/projects/p/${sessions[1]}.jsonl`),
+        line(sessions[1], "second", [imageBlock(images[0])]),
+      ),
+    );
     expect(yield* a.run("sync")).toContain("Sent 1 image");
     // The deploy README: an agent without its state reads and offers everything again.
     for (const suffix of ["", "-wal", "-shm"])

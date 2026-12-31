@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { exists, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -284,7 +285,7 @@ export const shrinkImages = Effect.fn("Blobs.shrink")(function* () {
 export const checkFilesDir = Effect.gen(function* () {
   const { filesDir } = yield* ServerConfig;
   // Beside the files, because a write also opens the folder above its own.
-  const probe = join(filesDir, "00", ".probe");
+  const probe = join(filesDir, "00", `.probe-${randomUUID()}`);
   yield* writeFile(probe, new Uint8Array());
   yield* attempt(() => rm(probe));
 });

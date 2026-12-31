@@ -47,6 +47,25 @@ test("JSONL pages preserve byte offsets, partial lines and shrink resets", () =>
     expect(reset.records.map((record) => String(record.recordKey))).toEqual(["0"]);
   }));
 
+test("a last line without a line break is read once it is whole, and once only", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "session.jsonl");
+    const image = (data: unknown) => ({ type: "image", source: { type: "base64", data } });
+    for (const last of [{ last: true }, image("A".repeat(4000))]) {
+      const line = JSON.stringify(last);
+      await Bun.write(path, `{}\n${line.slice(0, -1)}`);
+      const cut = await readJsonl(path, { byteOffset: 0 }, { maxRecords: 1, maxBytes: 1000 });
+      expect(cut.records.map((record) => record.payload)).toEqual(["{}"]);
+      expect((await readJsonl(path, cut.checkpoint, { maxBytes: 1000 })).records).toEqual([]);
+      await Bun.write(path, `{}\n${line}`);
+      const whole = await readJsonl(path, cut.checkpoint, { maxBytes: 1000 });
+      expect(whole.records.map((record) => String(record.recordKey))).toEqual(["3"]);
+      await Bun.write(path, `{}\n${line}\r\n{"more":1}\n`);
+      const more = await readJsonl(path, whole.checkpoint, { maxBytes: 1000 });
+      expect(more.records.map((record) => record.payload)).toEqual(['{"more":1}']);
+    }
+  }));
+
 test("file extraction bounds each read and skips a line too large to send once it is complete", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");

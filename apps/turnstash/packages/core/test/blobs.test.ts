@@ -217,3 +217,16 @@ test("a long run of backslashes is read in one pass", () => {
   expect(extractInlineBlobs(payload).payload).toBe(payload);
   expect(performance.now() - started).toBeLessThan(1000);
 });
+
+test("an SVG in an image field is a file, whichever way its address is written", () => {
+  const svg = "<svg xmlns='http://www.w3.org/2000/svg'><text>5% off</text></svg>";
+  for (const uri of [encodeURIComponent(svg), svg.replace("%", "%25")]) {
+    const kept: Array<string> = [];
+    const payload = JSON.stringify({ image_url: `data:image/svg+xml;charset=utf-8,${uri}` });
+    const clean = omitInlineImages(payload, "reference", (_, data) =>
+      kept.push(Buffer.from(data).toString()),
+    );
+    expect(kept).toEqual([svg]);
+    expect(clean).toContain(sha256Hex(Buffer.from(svg)));
+  }
+});
