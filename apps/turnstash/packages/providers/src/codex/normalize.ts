@@ -629,7 +629,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const codexNormalizer: Normalizer = {
   id: "codex",
-  parserVersion: 8,
+  parserVersion: 9,
   conversationKeyOf: (streamId) => {
     const uuid = rolloutUuid.exec(streamId)?.[1];
     return uuid === undefined ? Option.none() : Option.some(uuid.toLowerCase());

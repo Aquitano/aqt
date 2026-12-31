@@ -375,7 +375,8 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
                content_hash AS contentHash, images
              FROM pending_images WHERE id > ? AND NOT EXISTS (
                SELECT 1 FROM outbox WHERE outbox.provider = pending_images.provider
-                 AND outbox.stream_id = pending_images.stream_id AND outbox.record_key = pending_images.record_key)
+                 AND outbox.stream_id = pending_images.stream_id AND outbox.record_key = pending_images.record_key
+                 AND outbox.content_hash = pending_images.content_hash)
              ORDER BY id LIMIT ?`,
           )
           .all(after, limit),

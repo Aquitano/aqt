@@ -12,7 +12,7 @@ import {
   type StreamId,
   streamIdOf,
 } from "@aqt/turnstash-core";
-import { Effect, type FileSystem, Option, type Path, Stream } from "effect";
+import { Effect, type FileSystem, Option, type Path, Predicate, Stream } from "effect";
 import { HttpClientError } from "effect/http";
 
 import { extractWholeFile, openJsonlRecords } from "./extract/jsonl.ts";
@@ -38,6 +38,17 @@ interface Source {
 
 const statusOf = <E>(error: E) =>
   HttpClientError.isHttpClientError(error) ? error.response?.status : undefined;
+
+type PushFailure = Effect.Error<ReturnType<ApiClient["ingest"]["pushImage"]>>;
+const maxFailures = 3;
+
+// The server or a proxy will not take this image, whatever happens to the others.
+const isRefused = (error: PushFailure) => {
+  const status = statusOf(error);
+  return (
+    Predicate.isTagged(error, "BadRequest") || status === 400 || status === 413 || status === 422
+  );
+};
 
 const sourcesOf = Effect.fn("Images.sources")(function* (host: HostEnv) {
   const { sources } = yield* Providers;
@@ -108,19 +119,21 @@ const sendImages = Effect.fn("Images.send")(function* (
     handled.add(sha256);
     return onProgress({ done: Math.min(handled.size, total), total });
   };
+  const failures: Array<PushFailure> = [];
   let sources: Map<string, Source> | undefined;
   let after = 0;
 
   while (true) {
     const page = yield* state.pendingImages(after, maxImageRecords);
     const last = page.at(-1);
-    if (last === undefined) return;
+    if (last === undefined) break;
     after = last.id;
     const { missing, unknown } = yield* client.ingest.linkImages({
       payload: { machineId, records: page },
     });
     const wanted = new Set(missing);
     const untaken = new Set(unknown);
+    const later = new Set<string>();
     for (const { images } of page)
       for (const { sha256 } of images)
         if (!wanted.has(sha256) && !untaken.has(sha256)) yield* handle(sha256);
@@ -154,10 +167,13 @@ const sendImages = Effect.fn("Images.send")(function* (
             .pushImage({ params: { sha256 }, payload: Stream.succeed(data) })
             .pipe(
               Effect.as(true),
-              Effect.catchIf(
-                (error) => statusOf(error) === 413,
-                () => Effect.succeed(false),
-              ),
+              // One image must not keep the others from being sent, but a server that is down stops the sync.
+              Effect.catch((error) => {
+                if (isRefused(error)) return Effect.succeed(false);
+                failures.push(error);
+                later.add(sha256);
+                return failures.length < maxFailures ? Effect.succeed(false) : Effect.fail(error);
+              }),
             );
           if (!taken) {
             wanted.add(sha256);
@@ -179,9 +195,13 @@ const sendImages = Effect.fn("Images.send")(function* (
       record.images.some(({ sha256 }) => wanted.has(sha256) || untaken.has(sha256));
     yield* state.settleImages(
       page.filter((record) => !left(record)).map(({ id }) => id),
-      page.filter(left).map(({ id }) => id),
+      page
+        .filter((record) => left(record) && !record.images.some(({ sha256 }) => later.has(sha256)))
+        .map(({ id }) => id),
     );
   }
+  const [failure] = failures;
+  if (failure !== undefined) yield* Effect.fail(failure);
 });
 
 /** A failure here must not fail the sync of the transcripts, which has already happened. */

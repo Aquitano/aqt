@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { extractInlineBlobs, omitInlineBlobs, omitInlineImages } from "../src/blobs.ts";
+import {
+  extractInlineBlobs,
+  nameReferences,
+  omitInlineBlobs,
+  omitInlineImages,
+} from "../src/blobs.ts";
 import { sha256Hex } from "../src/hash.ts";
 
 test("inline base64 images give way to their size while signatures and plain records stay as they were", () => {
@@ -192,4 +197,23 @@ test("small attachments are archived while oversized-line omission keeps its thr
   const payload = JSON.stringify({ mime: "image/png", data: data.toString("base64") });
   expect([...extractInlineBlobs(payload).blobs]).toEqual([[sha256Hex(data), data]]);
   expect(omitInlineBlobs(payload)).toBe(payload);
+});
+
+test("a file that a record names already keeps its name when images of the same size get theirs", () => {
+  const [document, first, second] = ["d", "a", "b"].map((digit) => digit.repeat(64));
+  const marker = (sha256?: string) => ({ omitted: "base64", bytes: 1500, sha256 });
+  const images = [first!, second!].map((sha256) => ({ sha256, bytes: 1500 }));
+  expect(nameReferences(JSON.stringify([marker(document), marker(), marker()]), images)).toBe(
+    JSON.stringify([marker(document), marker(first), marker(second)]),
+  );
+  expect(nameReferences(JSON.stringify([marker(first), marker()]), images)).toBe(
+    JSON.stringify([marker(first), marker(second)]),
+  );
+});
+
+test("a long run of backslashes is read in one pass", () => {
+  const payload = JSON.stringify({ text: "\\".repeat(100_000) });
+  const started = performance.now();
+  expect(extractInlineBlobs(payload).payload).toBe(payload);
+  expect(performance.now() - started).toBeLessThan(1000);
 });

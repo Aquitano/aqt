@@ -375,12 +375,13 @@ const status = Command.make(
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        const pending = yield* state.pendingCount();
-        const pendingBytes = yield* state.pendingBytes();
-        const images = yield* state.imageCounts();
+        // Read first: whatever a sync finds after this time is not covered by it, and shows up in the counts below.
         const imagesReadAt = yield* Effect.forEach(enabledProviders(config), (provider) =>
           state.getMeta(imagesReadKey(provider)),
         );
+        const pending = yield* state.pendingCount();
+        const pendingBytes = yield* state.pendingBytes();
+        const images = yield* state.imageCounts();
         const rejected = yield* state.rejectedRecords();
         const lastSync = yield* state.getMeta("last_sync_at");
         const now = yield* Clock.currentTimeMillis;

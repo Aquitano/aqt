@@ -331,7 +331,7 @@ export const omitInlineBlobs = (payload: string, keep?: KeepImage): string =>
 
 // Tool output can hold JSON as text, so a marker's quotes may be escaped any number of times.
 const markerText =
-  /(\\*)"omitted\1":\1"base64\1",\1"bytes\1":(\d+)(?:,\1"mediaType\1":\1"[^"\\]*\1")?(?:,\1"sha256\1":\1"([0-9a-f]{64})\1")?/g;
+  /(?<!\\)(\\*)"omitted\1":\1"base64\1",\1"bytes\1":(\d{1,12})(?:,\1"mediaType\1":\1"[^"\\]*\1")?(?:,\1"sha256\1":\1"([0-9a-f]{64})\1")?/g;
 
 /** Whether text holds a marker, also one that was stored without a digest and gets it later. */
 export const mentionsFile = (text: string): boolean => text.search(markerText) !== -1;
@@ -349,12 +349,14 @@ export const nameReferences = (
 ): string => {
   let next = 0;
   return payload.replace(markerText, (marker, quote: string, bytes: string, sha256?: string) => {
-    const index = references.findIndex(
-      (file, position) => position >= next && file.bytes === Number(bytes),
+    const index = references.findIndex((file, position) =>
+      sha256 === undefined
+        ? position >= next && file.bytes === Number(bytes)
+        : file.sha256 === sha256,
     );
     const file = references[index];
     if (file === undefined) return marker;
-    next = index + 1;
+    next = Math.max(next, index + 1);
     return sha256 === undefined
       ? `${marker},${quote}"sha256${quote}":${quote}"${file.sha256}${quote}"`
       : marker;

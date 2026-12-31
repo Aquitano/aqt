@@ -380,7 +380,7 @@ dbTest(
     expect(yield* a.run("status")).toContain("3 images waiting to be sent");
     server = "breaks";
     yield* a.run("sync");
-    expect(yield* a.run("status")).toContain("waiting to be sent");
+    expect(yield* a.run("status")).toContain("2 images not on the server");
     server = "works";
     yield* a.run("sync");
     expect(yield* a.run("status")).toMatch(allSent);
@@ -513,6 +513,34 @@ dbTest(
     yield* a.run("sync");
     expect(yield* a.run("status")).toMatch(allSent);
     for (const data of images) expect(yield* getBlob(sha256Hex(data))).toEqual(data);
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "an image that fails to arrive does not keep the others from being sent",
+  function* () {
+    const [bad, good] = [picture(20, 1), picture(20, 2)];
+    let status = 500;
+    const { a, uploads } = yield* machines((request) =>
+      request.method === "PUT" && request.url.endsWith(sha256Hex(bad)) && status !== 200
+        ? new Response(null, { status })
+        : undefined,
+    );
+    yield* ingest([]);
+    yield* a.connect;
+    yield* a.write(sessions[0], line(sessions[0], "first", [imageBlock(bad)]));
+    yield* a.run("sync");
+    yield* a.write(sessions[1], line(sessions[1], "second", [imageBlock(good)]));
+    expect(yield* a.run("sync")).toContain("Could not send images");
+    expect(uploads).toEqual([good.length]);
+    expect(yield* a.run("status")).toContain("1 image waiting to be sent");
+    status = 400;
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toContain("1 image not on the server");
+    status = 200;
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(allSent);
   },
   { timeout: 60_000 },
 );
