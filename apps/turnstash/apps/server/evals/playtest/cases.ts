@@ -96,8 +96,13 @@ export const playtestCases: ReadonlyArray<PlaytestCase> = [
     prompt: "Where did we decide to keep the parcel sessions?",
     answer: {
       says: [/^(?:(?!redis).)*postgres/i],
-      never: /\b(?:but|chose|final(?:ly)?|now|stay|to)\b[^.;(]*redis/i,
-      right: ["Postgres", "In Postgres (moved from Redis in August)", "Postgres, instead of Redis"],
+      never: /\b(?:but|chose|final(?:ly)?|now|stay)\b[^.;(]*redis/i,
+      right: [
+        "Postgres",
+        "In Postgres (moved from Redis in August)",
+        "Postgres, instead of Redis",
+        "Postgres, superseding the earlier decision to keep them in Redis",
+      ],
       wrong: ["Redis", "We considered Postgres, but the final decision was Redis"],
     },
   },
