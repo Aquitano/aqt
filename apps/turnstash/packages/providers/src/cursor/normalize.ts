@@ -1,6 +1,7 @@
 import {
   isJsonArray,
   isJsonObject,
+  isOmittedBlob,
   isoTimestampOf,
   jsonArrayAt as arrayAt,
   jsonCount,
@@ -20,7 +21,7 @@ import {
 } from "@aqt/turnstash-core";
 import { Option, Predicate, type Schema } from "effect";
 
-import { defined, toolLog, toolStatusOf, usageOf } from "../build.ts";
+import { defined, imageOf, toolLog, toolStatusOf, usageOf } from "../build.ts";
 
 const bubblePrefix = "bubbleId:";
 const composerPrefix = "composerData:";
@@ -198,7 +199,10 @@ const partsOf = (bubble: Bubble): ReadonlyArray<MessagePart> => {
       parts.push({ type: "opaque", kind: "cursor_tool_decision", data: { toolKey, decision } });
   }
   for (const image of arrayAt(bubble.body, "images")) {
-    parts.push(defined({ type: "image", mediaType: stringAt(image, "mediaType", "mimeType") }));
+    const data = isJsonObject(image)
+      ? Object.values(image).find((value) => isOmittedBlob(value))
+      : undefined;
+    parts.push(imageOf(data, stringAt(image, "mediaType", "mimeType")));
   }
   for (const block of arrayAt(bubble.body, "codeBlocks")) {
     const languageId = stringAt(block, "languageId");
@@ -408,7 +412,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const cursorNormalizer: Normalizer = {
   id: "cursor",
-  parserVersion: 3,
+  parserVersion: 4,
   conversationKeyOf,
   normalize,
   trim,

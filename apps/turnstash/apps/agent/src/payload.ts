@@ -9,6 +9,7 @@ import {
   type ProviderId,
   type RawRecord,
   redact,
+  referencesOf,
   sha256Hex,
   type WireRecord,
   withJsonField,
@@ -62,6 +63,12 @@ export const prepareForSync = (
     redactions: record.redactions + count,
   };
 };
+
+/** The images a prepared record names, also when its SQLite column was encoded again to save space. */
+export const imagesOf = ({ streamId, payload }: RawRecord, normalizer: Normalizer) =>
+  referencesOf(
+    blobColumns[normalizer.id] ? (normalizer.trim?.(streamId, payload) ?? payload) : payload,
+  );
 
 /** Older agents can leave both claimed and unclaimed records with inline images. */
 export const outboxRecord = (record: WireRecord): WireRecord => {
