@@ -7,7 +7,6 @@ import {
   type ProviderId,
   type RawRecord,
   type RecordKey,
-  referencesOf,
   type SourceDescriptor,
   type SourceProvider,
   type SourceRoot,
@@ -20,7 +19,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
-import { type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
+import { imagesOf, type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -131,7 +130,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       }
       const ready = prepared ? source : prepareForSync(source, normalizer);
       const { recordKey, contentHash } = ready;
-      const images = referencesOf(ready.payload);
+      const images = imagesOf(ready, normalizer);
       if (images.length > 0)
         withImages.push({ provider, streamId, recordKey, contentHash, images });
       if (saved?.contentHash === contentHash) return [];

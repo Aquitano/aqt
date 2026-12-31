@@ -9,6 +9,7 @@ import { Effect, Result } from "effect";
 import { extractWholeFile, type JsonlCheckpoint, openJsonl } from "../src/extract/jsonl.ts";
 import type { ExtractionLimits } from "../src/extract/limits.ts";
 import { extractSqliteTable } from "../src/extract/sqlite.ts";
+import { imagesOf } from "../src/payload.ts";
 import { run, withDirectory } from "./support.ts";
 
 const streamId = StreamId.make("session");
@@ -259,6 +260,11 @@ test("fitting a large SQLite BLOB redacts decoded fields before compacting it", 
       token: "[REDACTED]",
       value: { text, api_key: "[REDACTED]", image_url: { omitted: "base64", bytes: 1800 } },
     });
+    const [compacted] = page.records;
+    expect(compacted?.payload).not.toContain("omitted");
+    expect(imagesOf(compacted!, cursorNormalizer)).toEqual([
+      { sha256: sha256Hex(Buffer.alloc(1800)), bytes: 1800 },
+    ]);
   }));
 
 test("SQLite extraction pages by the native key and sees updates on a fresh scan", () =>
