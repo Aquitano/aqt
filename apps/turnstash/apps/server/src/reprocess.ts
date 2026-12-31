@@ -2,7 +2,7 @@ import { type Normalizer, type ProviderId, providerIds, StreamId } from "@aqt/tu
 import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { deleteUnlinkedBlobs, setRecordBlobs } from "./blobs.ts";
+import { setRecordBlobs } from "./blobs.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import {
@@ -241,7 +241,6 @@ export const reprocessArchive = Effect.fn("Archive.reprocess")(function* () {
       yield* ensureBundledCatalog();
       const catalogVersion = yield* recalculateCatalogs();
       const opencodeFileTwins = yield* removeOpencodeFileTwins();
-      yield* deleteUnlinkedBlobs();
       const queued = yield* queueArchive();
       return { trimmed, opencodeFileTwins, queued, catalogVersion };
     }),

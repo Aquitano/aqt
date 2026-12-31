@@ -3,9 +3,11 @@ import { statSync } from "node:fs";
 import {
   filePathOf,
   type HostEnv,
+  type ImageRecord,
   type ProviderId,
   type RawRecord,
   type RecordKey,
+  referencesOf,
   type SourceDescriptor,
   type SourceProvider,
   type SourceRoot,
@@ -110,6 +112,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       records.map((record) => record.recordKey),
     );
     const sourceHashes = new Map<RecordKey, string>();
+    const withImages: Array<ImageRecord> = [];
     const changed = records.flatMap((record): ReadonlyArray<WireRecord> => {
       const saved = known.get(record.recordKey);
       const prepared = "contentHash" in record;
@@ -122,12 +125,16 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const source = prepared ? record : redactSource(record);
       if (descriptor.kind === "sqlite" && !prepared)
         sourceHashes.set(record.recordKey, sourceHashOf(record.payload, source.contentHash));
-      if (saved?.contentHash === source.contentHash) return [];
       if (tombstoned.size > 0) {
         const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
       const ready = prepared ? source : prepareForSync(source, normalizer);
+      const { recordKey, contentHash } = ready;
+      const images = referencesOf(ready.payload);
+      if (images.length > 0)
+        withImages.push({ provider, streamId, recordKey, contentHash, images });
+      if (saved?.contentHash === contentHash) return [];
       return [{ ...ready, provider, observedAt }];
     });
     if (!dryRun) {
@@ -139,6 +146,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         observedAt,
         skipped,
         sourceHashes,
+        withImages,
       );
       if (onCommit && changed.length > 0) yield* onCommit(changed);
     }

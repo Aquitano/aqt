@@ -53,6 +53,7 @@ test("image bodies are removed even in tool JSON without changing text fields or
   const reference = { omitted: "base64", bytes: 4, sha256: sha256Hex(Buffer.from(data, "base64")) };
   const marker = { ...reference, mediaType: "image/png" };
   const doc = { type: "application/pdf", base64: "JVBERi0xLjQ=" };
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   const source = {
     url,
     text: url,
@@ -67,6 +68,7 @@ test("image bodies are removed even in tool JSON without changing text fields or
     image: "alpine:3.18",
     images: [{ data }, { data: [1, 2, 255] }],
     generated: { type: "image_generation_call", result: data },
+    drawn: { type: "Extension", result: png.toString("base64") },
     signature: "AAAA/9j/" + "A".repeat(150),
   };
   const clean = omitInlineImages(JSON.stringify(source));
@@ -101,6 +103,10 @@ test("image bodies are removed even in tool JSON without changing text fields or
       { data: { omitted: "base64", bytes: 3, sha256: sha256Hex(Buffer.from([1, 2, 255])) } },
     ],
     generated: { type: "image_generation_call", result: reference },
+    drawn: {
+      type: "Extension",
+      result: { omitted: "base64", bytes: png.length, sha256: sha256Hex(png) },
+    },
     signature: source.signature,
   });
   expect(omitInlineImages(clean)).toBe(clean);
@@ -150,9 +156,7 @@ test("deeply nested tool data survives image removal and archive extraction", ()
   const uri = '"data:image/svg+xml;base64,PHN2Zy8+"';
   const clean = omitInlineImages(record(uri));
   expect(clean).not.toContain("PHN2Zy8+");
-  expect(extractInlineBlobs(clean, new Set()).payload).toBe(
-    record('{"omitted":"base64","bytes":6,"mediaType":"image/svg+xml"}'),
-  );
+  expect(extractInlineBlobs(clean).payload).toBe(clean);
 });
 
 test("extracting names each inline file by its sha256 in the marker and returns it once", () => {

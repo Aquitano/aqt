@@ -39,6 +39,7 @@ import {
 } from "./config.ts";
 import { findCommands } from "./find.ts";
 import { type CommitSyncSummary, syncCommits } from "./git.ts";
+import { type ImageSyncSummary, syncImages } from "./images.ts";
 import { type LimitSyncSummary, syncLimits } from "./limits.ts";
 import { mcp } from "./mcp.ts";
 import { Providers, providersLayer } from "./providers.ts";
@@ -131,6 +132,18 @@ const describePush = (summary: PushSummary): Summary => {
       : null,
   ];
 };
+
+const describeLost = (lost: number) =>
+  lost === 0
+    ? null
+    : `${mark.warn} ${count(lost, "image")} cannot be sent: the session is gone or changed, or a proxy refuses the size`;
+
+const describeImages = ({ sent, bytes, waiting, lost, error }: ImageSyncSummary): Summary => [
+  sent === 0 ? "No new images" : `Sent ${count(sent, "image")} (${formatBytes(bytes)})`,
+  error === null ? null : `${mark.warn} Could not send images: ${error}`,
+  waiting === 0 ? null : dim(`${count(waiting, "image")} left for the next sync`),
+  describeLost(lost),
+];
 
 const describeLinked = ({ commits, repositories }: CommitSyncSummary) => {
   if (repositories === 0) return "No git repositories to link";
@@ -299,6 +312,14 @@ const sync = Command.make(
         yield* step("Pushing records", (report) => upload.finish(reportPush(report)), describePush);
         yield* state.setMeta("last_sync_at", DateTime.formatIso(yield* DateTime.now));
         yield* step(
+          "Sending images",
+          (report) =>
+            syncImages(client, config.machineId, host, (progress) =>
+              report("Sending images", progress),
+            ),
+          describeImages,
+        );
+        yield* step(
           "Linking commits",
           () => syncCommits(client, config.machineId),
           describeCommits,
@@ -329,6 +350,7 @@ const status = Command.make(
         const state = yield* AgentState.Service;
         const pending = yield* state.pendingCount();
         const pendingBytes = yield* state.pendingBytes();
+        const images = yield* state.imageCounts();
         const rejected = yield* state.rejectedRecords();
         const lastSync = yield* state.getMeta("last_sync_at");
         const now = yield* Clock.currentTimeMillis;
@@ -351,7 +373,14 @@ const status = Command.make(
                     `${count(pending, "record")} (${formatBytes(pendingBytes)}) waiting to be pushed`,
                   ),
             ],
+            [
+              dim("Images"),
+              images.waiting === 0
+                ? "all sent"
+                : styleText("yellow", `${count(images.waiting, "image")} waiting to be sent`),
+            ],
           ]),
+          describeLost(images.lost),
           rejected.length > 0
             ? `${mark.warn} ${count(rejected.length, "record")} will not be sent: see turnstash doctor`
             : null,

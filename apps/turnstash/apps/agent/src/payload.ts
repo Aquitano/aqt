@@ -2,6 +2,7 @@ import {
   encodedJsonBytes,
   isJsonArray,
   isJsonObject,
+  type KeepImage,
   type Normalizer,
   omitInlineImages,
   parseJsonObject,
@@ -40,16 +41,20 @@ const compactColumn = (source: string, clean: string, column: string) => {
 };
 
 /** SQLite BLOBs only expose their JSON to redaction once the provider decodes them. */
-export const prepareForSync = (record: PreparedRecord, normalizer?: Normalizer): PreparedRecord => {
+export const prepareForSync = (
+  record: PreparedRecord,
+  normalizer?: Normalizer,
+  keep?: KeepImage,
+): PreparedRecord => {
   const { payload, streamId } = record;
   const trimmed = normalizer?.trim?.(streamId, payload) ?? payload;
   const column = normalizer && blobColumns[normalizer.id];
   if (!column) {
-    const clean = omitInlineImages(trimmed);
+    const clean = omitInlineImages(trimmed, "reference", keep);
     return clean === payload ? record : { ...record, payload: clean };
   }
   const { text, count } = redact(trimmed);
-  const clean = omitInlineImages(text);
+  const clean = omitInlineImages(text, "reference", keep);
   if (clean === payload) return record;
   return {
     ...record,

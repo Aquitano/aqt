@@ -1,20 +1,22 @@
 import { BadRequest } from "@aqt/turnstash-api";
 import type {
+  ImageBatch,
   IngestBatch,
   IngestResult,
   MachineId,
   ProviderId,
   Tombstone,
 } from "@aqt/turnstash-core";
-import { ConversationKey } from "@aqt/turnstash-core";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { ConversationKey, nameReferences } from "@aqt/turnstash-core";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
-import { setRecordBlobs } from "./blobs.ts";
+import { absent, linkFiles, setRecordBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import {
+  blobs,
   dirtyConversations,
   ingestBatches,
   machines,
@@ -26,12 +28,14 @@ import {
 import { excluded } from "./db/sql.ts";
 import { Normalizers, storedRecordOf } from "./registry.ts";
 import { scrubText } from "./scrub.ts";
+import { payloadsOf } from "./segments.ts";
 import { batchesIngested, recordsIngested } from "./telemetry.ts";
 
 type RecordOutcome = "accepted" | "replaced" | "duplicate";
 
 const streamKey = (provider: string, streamId: string) => `${provider}\u0000${streamId}`;
-const recordRef = (streamRef: number, recordKey: string) => `${streamRef}\u0000${recordKey}`;
+const recordRef = (streamRef: number | string, recordKey: string) =>
+  `${streamRef}\u0000${recordKey}`;
 
 // New records may be exactly what a failing conversation was missing, so a fresh mark also clears its backoff.
 // The mark comes due once the conversation stops receiving batches. Otherwise a first sync rebuilds a long
@@ -165,7 +169,6 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           ? []
           : yield* tx
               .select({
-                sha256: recordBlobs.sha256,
                 streamRef: sourceRecords.streamRef,
                 recordKey: sourceRecords.recordKey,
                 contentHash: sourceRecords.contentHash,
@@ -173,7 +176,6 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
                 observedAt: sourceRecords.observedAt,
               })
               .from(sourceRecords)
-              .leftJoin(recordBlobs, eq(sourceRecords.id, recordBlobs.recordId))
               .where(
                 and(
                   inArray(sourceRecords.streamRef, [...streamRefs.values()]),
@@ -182,20 +184,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
                   ]),
                 ),
               );
-      // Only a digest already linked to this record can preserve an image on a metadata-only update.
-      const linked = new Map<string, Set<string>>();
-      const noFiles = new Set<string>();
-      const known = new Map(
-        existing.map(({ sha256, ...row }) => {
-          const ref = recordRef(row.streamRef, row.recordKey);
-          if (sha256 !== null) {
-            const hashes = linked.get(ref) ?? new Set<string>();
-            hashes.add(sha256);
-            linked.set(ref, hashes);
-          }
-          return [ref, row] as const;
-        }),
-      );
+      const known = new Map(existing.map((row) => [recordRef(row.streamRef, row.recordKey), row]));
 
       const pending = new Map<
         string,
@@ -223,7 +212,6 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
           normalizers[record.provider],
           record.streamId,
           record.payload,
-          linked.get(ref) ?? noFiles,
         );
         const row = {
           streamRef,
@@ -308,6 +296,96 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
   }
   return outcome.result;
 });
+
+/**
+ * Takes the images of records that are already stored, and answers which files have yet to arrive. Records that
+ * came before the server kept images do not name them. Those get the digests added, and their conversations are
+ * built again.
+ */
+export const linkImages = Effect.fn("Ingest.linkImages")(function* (
+  machineId: MachineId,
+  records: ImageBatch["records"],
+) {
+  if (records.length === 0) return { missing: [] };
+  const db = yield* Db;
+  const refOf = (row: { provider: string; streamId: string; recordKey: string }) =>
+    recordRef(streamKey(row.provider, row.streamId), row.recordKey);
+  const sent = new Map(records.map((record) => [refOf(record), record]));
+  const rows = yield* db
+    .select({
+      id: sourceRecords.id,
+      provider: sourceRecords.provider,
+      conversationKey: sourceRecords.conversationKey,
+      streamId: sourceStreams.streamId,
+      recordKey: sourceRecords.recordKey,
+      contentHash: sourceRecords.contentHash,
+      payload: sourceRecords.payload,
+      segmentRef: sourceRecords.segmentRef,
+    })
+    .from(sourceRecords)
+    .innerJoin(sourceStreams, eq(sourceStreams.id, sourceRecords.streamRef))
+    .where(
+      and(
+        eq(sourceStreams.machineId, machineId),
+        inArray(sourceStreams.streamId, [...new Set(records.map((record) => record.streamId))]),
+        inArray(sourceRecords.recordKey, [...new Set(records.map((record) => record.recordKey))]),
+      ),
+    )
+    .orderBy(asc(sourceRecords.id))
+    .for("update", { of: sourceRecords });
+  // Rows matching a stream and a key from two different records are fetched too.
+  const found = rows.flatMap((row) => {
+    const record = sent.get(refOf(row));
+    return record?.contentHash === row.contentHash
+      ? [
+          {
+            ...row,
+            images: record.images,
+            sha256s: new Set(record.images.map((image) => image.sha256)),
+          },
+        ]
+      : [];
+  });
+  if (found.length === 0) return { missing: [] };
+  const links = yield* db
+    .select()
+    .from(recordBlobs)
+    .where(
+      inArray(
+        recordBlobs.recordId,
+        found.map((row) => row.id),
+      ),
+    );
+  const linked = Map.groupBy(links, (link) => link.recordId);
+  const unnamed = found.filter(({ id, sha256s }) => {
+    const known = new Set(linked.get(id)?.map((link) => link.sha256));
+    return !sha256s.isSubsetOf(known);
+  });
+  const payloads = yield* payloadsOf(unnamed);
+  for (const { id, images } of unnamed) {
+    const payload = payloads.get(id) ?? "";
+    const named = nameReferences(payload, images);
+    if (named !== payload)
+      yield* db
+        .update(sourceRecords)
+        .set({ payload: named, segmentRef: null })
+        .where(eq(sourceRecords.id, id));
+  }
+  yield* linkFiles(unnamed);
+  const dirty = unnamed.flatMap(({ provider, conversationKey }) =>
+    conversationKey === null ? [] : [{ provider, conversationKey }],
+  );
+  yield* markDirty([
+    ...new Map(dirty.map((row) => [streamKey(row.provider, row.conversationKey), row])).values(),
+  ]);
+  const missing = yield* db
+    .select({ sha256: blobs.sha256 })
+    .from(blobs)
+    .where(
+      and(inArray(blobs.sha256, [...new Set(found.flatMap((row) => [...row.sha256s]))]), absent),
+    );
+  return { missing: missing.map((row) => row.sha256) };
+}, inTransaction);
 
 export const tombstonesSince = Effect.fn("Ingest.tombstonesSince")(function* (
   since: string | undefined,

@@ -10,7 +10,7 @@ import { AuthLive } from "../src/auth.ts";
 import { type OidcAuth, ServerConfig } from "../src/config.ts";
 import { DashboardRoutes, sealLogin } from "../src/dashboard-auth.ts";
 import { Db } from "../src/db/client.ts";
-import { blobs, dashboardSessions } from "../src/db/schema.ts";
+import { blobs, blobsToMove, dashboardSessions } from "../src/db/schema.ts";
 import { ApiLive } from "../src/http.ts";
 import { OpenId } from "../src/openid.ts";
 import { dbTest, jsonBody, type TestServices, upstreamReturning } from "./support.ts";
@@ -181,13 +181,16 @@ dbTest("blob reads require dashboard authentication and return the original byte
   const { request, status } = dashboard;
   const data = Buffer.from([0, 255, 1, 254]);
   const sha256 = sha256Hex(data);
-  yield* db.insert(blobs).values({ sha256, data });
+  yield* db.insert(blobs).values({ sha256 });
+  yield* db.insert(blobsToMove).values({ sha256, data });
   const path = `/api/blobs/${sha256}`;
   expect(yield* status(path)).toBe(401);
   expect(yield* status(path, { authorization: "Bearer admin-secret" })).toBe(401);
   const { session } = yield* signIn(dashboard);
   const response = yield* request(path, session);
   expect(response.status).toBe(200);
+  // A browser that opens the address saves the file and never runs it.
+  expect(response.headers.get("content-type")).toBe("application/octet-stream");
   expect(Buffer.from(yield* Effect.promise(() => response.arrayBuffer()))).toEqual(data);
   expect(yield* status(`/api/blobs/${"0".repeat(64)}`, session)).toBe(404);
   expect(yield* status("/api/blobs/invalid", session)).toBe(400);

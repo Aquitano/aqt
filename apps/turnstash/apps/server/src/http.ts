@@ -1,6 +1,6 @@
 import { Api, BadRequest, CurrentActor } from "@aqt/turnstash-api";
 import { count, eq } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import {
@@ -15,7 +15,7 @@ import {
   updatePlan,
 } from "./admin.ts";
 import { cacheBreaks, computeAnalysis } from "./analysis.ts";
-import { getBlob } from "./blobs.ts";
+import { getBlob, pushImage } from "./blobs.ts";
 import { createBookmark, deleteBookmark, listBookmarks, updateBookmark } from "./bookmarks.ts";
 import { serverVersion } from "./config.ts";
 import {
@@ -32,8 +32,8 @@ import { Db } from "./db/client.ts";
 import { dirtyConversations, pricingCatalogs } from "./db/schema.ts";
 import { find } from "./find.ts";
 import { applyCommitBatch, repositoryTasks } from "./git.ts";
-import { databaseFailure } from "./http-errors.ts";
-import { applyBatch, tombstonesSince } from "./ingest.ts";
+import { databaseFailure, fileFailure } from "./http-errors.ts";
+import { applyBatch, linkImages, tombstonesSince } from "./ingest.ts";
 import { applyLimitBatch, limitDrain, limitsReport, limitsOverview } from "./limits.ts";
 import { exportMarkdown } from "./markdown-export.ts";
 import { runQuery } from "./query.ts";
@@ -103,6 +103,22 @@ const IngestLive = HttpApiBuilder.group(Api, "ingest", (handlers) =>
     .handle("pushBatch", ({ payload }) =>
       ownMachine(payload.machineId).pipe(
         Effect.flatMap((actor) => applyBatch(actor.machineId, payload)),
+        fileFailure,
+        databaseFailure,
+      ),
+    )
+    .handle("linkImages", ({ payload }) =>
+      ownMachine(payload.machineId).pipe(
+        Effect.flatMap((actor) => linkImages(actor.machineId, payload.records)),
+        fileFailure,
+        databaseFailure,
+      ),
+    )
+    .handle("pushImage", ({ params, payload }) =>
+      machineActor.pipe(
+        Effect.andThen(Stream.mkUint8Array(payload)),
+        Effect.flatMap((data) => pushImage(params.sha256, data)),
+        fileFailure,
         databaseFailure,
       ),
     )
@@ -154,7 +170,7 @@ const ReadLive = HttpApiBuilder.group(Api, "read", (handlers) =>
       getMessages(params.id, query.cursor, query.limit ?? 200, query).pipe(databaseFailure),
     )
     .handle("getToolOutput", ({ params }) => getToolOutput(params.id).pipe(databaseFailure))
-    .handle("getBlob", ({ params }) => getBlob(params.sha256).pipe(databaseFailure))
+    .handle("getBlob", ({ params }) => getBlob(params.key).pipe(databaseFailure))
     .handle("getRequest", ({ params }) => getRequest(params.id).pipe(databaseFailure))
     .handle("search", ({ query }) => search(query).pipe(databaseFailure))
     .handle("find", ({ query }) => find(query).pipe(databaseFailure))

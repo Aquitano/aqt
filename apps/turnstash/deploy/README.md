@@ -130,7 +130,7 @@ To return to token authentication, clear `OIDC_ISSUER`, set a nonempty `ADMIN_TO
 
 ## Back up
 
-The database contains transcripts and their images, normalized records, machine credentials, pricing, and deletion tombstones. Back up the database and `deploy/.env`. Protect both as sensitive data.
+The database contains transcripts, normalized records, machine credentials, pricing, and deletion tombstones. Images and documents are files on the `files-data` volume. Back up the database, that volume and `deploy/.env`, and protect all three as sensitive data. The server may be the only place that still has an image.
 
 Run a backup before each upgrade and on a regular schedule appropriate to the data you can afford to lose:
 
@@ -143,12 +143,17 @@ Run a backup before each upgrade and on a regular schedule appropriate to the da
   turnstash_compose exec -T db sh -c \
     'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-acl' \
     > "$backup_dir/database.dump"
+  turnstash_compose run --rm --no-deps -T server tar -C /data/files -cf - . \
+    > "$backup_dir/files.tar"
   cp deploy/.env "$backup_dir/server.env"
   git rev-parse HEAD > "$backup_dir/revision"
   turnstash_compose exec -T db pg_restore --list < "$backup_dir/database.dump" > /dev/null
+  tar -tf "$backup_dir/files.tar" > /dev/null
   printf 'Backup saved to %s\n' "$backup_dir"
 )
 ```
+
+Keep this order. Files saved after the dump do no harm, and a dump that names files the archive lacks shows them as missing. A file never changes unless you shrink the images, so `rsync` of the volume is quicker than a full archive once it is large.
 
 Copy successful backups to encrypted storage outside the VPS. A dump listing checks that the archive can be read, but only a restore drill verifies recovery. Test the restore procedure on a separate host or isolated Compose project with a different port and volume.
 
@@ -170,9 +175,21 @@ Version 0.12.0 stores record hashes as bytes and no longer stores a cost breakdo
 
 The server answers only after the migration. With several GB in `source_records` that can take longer than the two minutes its health check allows, and `up --wait` then reports the container as unhealthy. Leave it running and follow `turnstash_compose logs -f server` until it prints `Listening on`.
 
+Version 0.14.0 keeps images and documents as files instead of in Postgres, and it takes images from agents again. A host with its own Compose file needs three additions to the `server` service before the upgrade, as in [docker-compose.yml](docker-compose.yml): the variable `FILES_DIR=/data/files`, the mount `files-data:/data/files`, and the volume `files-data`. The server does not start without `FILES_DIR` or when it cannot write there. After the start it moves the files that Postgres holds, checks each one, and logs `moved files out of Postgres`. You can stop it at any point, and it goes on at the next start. Plan free disk space for the files Postgres holds now (`\dt+ blobs_to_move` after the start) and for the images that the agents will send, several GB per machine. Then upgrade the agents: the first `turnstash sync` reads all local sessions again and uploads what the server lacks, and `turnstash status` shows how much is left. Older images cannot read the result.
+
+## Make stored images smaller
+
+Set `IMAGE_SIZE=small` in `deploy/.env` and recreate the server. From then on it keeps each new PNG or JPEG as a WebP of at most 1568 pixels on the long side. To do the same to the images it already has, which cannot be undone:
+
+```sh
+turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server shrink-images
+```
+
+It can run while the server is up. If it stops halfway, run it again.
+
 ## Reprocess the archive
 
-After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into the `blobs` table, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.
+After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into files, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.
 
 ```sh
 turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dt+ source_records"'
@@ -198,15 +215,16 @@ turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -
 
 ## Restore
 
-The following commands replace the entire database selected by `POSTGRES_DB`, which defaults to `turnstash`. Keep a backup of the current database before restoring. Stop agent schedules during recovery and use the Git revision recorded with the backup. Set `SERVER_IMAGE` to the image in the backup's `server.env` before starting the server, because a newer image migrates the restored database again; without a pin there, the restore starts whatever `latest` points to now. Restore the other saved credentials to `deploy/.env` only if needed; retain the password of the target Postgres instance.
+The following commands replace the entire database selected by `POSTGRES_DB`, which defaults to `turnstash`, and add the files of the backup to the `files-data` volume. Keep a backup of the current database before restoring. Stop agent schedules during recovery and use the Git revision recorded with the backup. Set `SERVER_IMAGE` to the image in the backup's `server.env` before starting the server, because a newer image migrates the restored database again; without a pin there, the restore starts whatever `latest` points to now. Restore the other saved credentials to `deploy/.env` only if needed; retain the password of the target Postgres instance.
 
-Set `restore_dump` to the chosen dump file, then run:
+Set `restore_dir` to the chosen backup folder, then run:
 
 ```sh
 (
   set -eu
-  restore_dump=/absolute/path/to/database.dump
-  test -r "$restore_dump"
+  restore_dir=/absolute/path/to/backup
+  test -r "$restore_dir/database.dump"
+  test -r "$restore_dir/files.tar"
   turnstash_compose stop server
   turnstash_compose up -d --wait db
   turnstash_compose exec -T db sh -c \
@@ -215,8 +233,9 @@ Set `restore_dump` to the chosen dump file, then run:
     'createdb -U "$POSTGRES_USER" -T template0 "$POSTGRES_DB"'
   turnstash_compose exec -T db sh -c \
     'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' \
-    < "$restore_dump"
+    < "$restore_dir/database.dump"
   turnstash_compose pull server
+  turnstash_compose run --rm --no-deps -T server tar -C /data/files -xf - < "$restore_dir/files.tar"
   turnstash_compose up -d --wait --wait-timeout 300
 )
 ```

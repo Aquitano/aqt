@@ -1,0 +1,176 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ee96b2bc-91c0-4ef0-9ffb-6724de341ebe",
+  "prevIds": [
+    "e04e9f0c-0c21-47f6-9db0-c405f63fca56"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "blobs_to_move"
+      ],
+      "writes": [
+        "s|tbl|public.blobs_to_move",
+        "n|tbl|public.blobs_to_move",
+        "e|tbl|public.blobs_to_move",
+        "n|rel|public.blobs_to_move",
+        "n|type|public.blobs_to_move",
+        "n|rel|public.blobs_to_move_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "blobs",
+        "media_type"
+      ],
+      "writes": [
+        "s|col|public.blobs.media_type",
+        "n|col|public.blobs.media_type",
+        "e|col|public.blobs.media_type"
+      ],
+      "reads": [
+        "n|tbl|public.blobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "blobs",
+        "bytes"
+      ],
+      "writes": [
+        "s|col|public.blobs.bytes",
+        "n|col|public.blobs.bytes",
+        "e|col|public.blobs.bytes"
+      ],
+      "reads": [
+        "n|tbl|public.blobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "blobs",
+        "data"
+      ],
+      "writes": [
+        "s|col|public.blobs.data",
+        "n|col|public.blobs.data",
+        "e|col|public.blobs.data"
+      ],
+      "reads": [
+        "n|tbl|public.blobs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "blobs_to_move",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "blobs",
+        "name": "media_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "blobs",
+        "name": "bytes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "blobs_to_move",
+        "name": "sha256",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "blobs_to_move",
+        "name": "data",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "blobs_to_move",
+        "name": "blobs_to_move_pkey",
+        "columns": [
+          "sha256"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"blobs\",\"data\"]"
+    }
+  ]
+}
