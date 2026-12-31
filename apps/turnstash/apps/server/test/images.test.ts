@@ -502,6 +502,19 @@ dbTest(
     expect(uploads).toHaveLength(4);
     for (const data of images) expect(yield* getBlob(sha256Hex(data))).toEqual(data);
     expect(yield* db.$count(sourceRecords)).toBe(2);
+
+    // An older database that lacks the sessions too, which an agent offers again without their records.
+    yield* db.execute(sql`TRUNCATE source_records, blobs CASCADE`);
+    const state = new Database(join(a.home, "state/agent.db"));
+    state.run("DELETE FROM meta WHERE key = 'reread_images'");
+    state.close();
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toContain("2 images not on the server");
+    for (const suffix of ["", "-wal", "-shm"])
+      yield* Effect.promise(() => rm(join(a.home, `state/agent.db${suffix}`), { force: true }));
+    yield* a.run("sync");
+    expect(yield* a.run("status")).toMatch(allSent);
+    for (const data of images) expect(yield* getBlob(sha256Hex(data))).toEqual(data);
   },
   { timeout: 60_000 },
 );

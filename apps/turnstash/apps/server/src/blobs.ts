@@ -98,6 +98,17 @@ export const lackingFiles = Effect.fn("Blobs.lacking")(function* (sha256s: Reado
   return lacking.map(({ sha256 }) => sha256);
 });
 
+export const heldFiles = Effect.fn("Blobs.held")(function* (sha256s: ReadonlyArray<string>) {
+  const db = yield* Db;
+  const rows = yield* db
+    .select({ sha256: blobs.sha256 })
+    .from(blobs)
+    .where(inArray(blobs.sha256, [...sha256s]));
+  return new Set(rows.map(({ sha256 }) => sha256)).difference(
+    new Set(yield* lackingFiles(sha256s)),
+  );
+});
+
 // The caller holds the lock of the digest. A transaction that fails later leaves the file, and its retry finds it.
 const storeFile = Effect.fn("Blobs.store")(function* (sha256: string, data: Uint8Array) {
   const { filesDir, imageSize } = yield* ServerConfig;

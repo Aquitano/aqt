@@ -11,7 +11,7 @@ import { ConversationKey, nameReferences } from "@aqt/turnstash-core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
-import { lackingFiles, linkFiles, setRecordBlobs } from "./blobs.ts";
+import { heldFiles, lackingFiles, linkFiles, setRecordBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
@@ -305,7 +305,6 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
   machineId: MachineId,
   records: ImageBatch["records"],
 ) {
-  if (records.length === 0) return { missing: [] };
   const db = yield* Db;
   const refOf = (row: { provider: string; streamId: string; recordKey: string }) =>
     recordRef(streamKey(row.provider, row.streamId), row.recordKey);
@@ -345,7 +344,6 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
         ]
       : [];
   });
-  if (found.length === 0) return { missing: [] };
   const links = yield* db
     .select()
     .from(recordBlobs)
@@ -378,7 +376,17 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
     ...new Map(dirty.map((row) => [streamKey(row.provider, row.conversationKey), row])).values(),
   ]);
   const named = new Set(found.flatMap((row) => [...row.sha256s]));
-  return { missing: yield* lackingFiles([...named]) };
+  const stored = new Set(found.map(refOf));
+  const others = new Set(
+    records
+      .filter((record) => !stored.has(refOf(record)))
+      .flatMap(({ images }) => images.map((image) => image.sha256))
+      .filter((sha256) => !named.has(sha256)),
+  );
+  return {
+    missing: yield* lackingFiles([...named]),
+    unknown: [...others.difference(yield* heldFiles([...others]))],
+  };
 }, inTransaction);
 
 export const tombstonesSince = Effect.fn("Ingest.tombstonesSince")(function* (
