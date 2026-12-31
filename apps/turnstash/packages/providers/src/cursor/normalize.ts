@@ -412,7 +412,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const cursorNormalizer: Normalizer = {
   id: "cursor",
-  parserVersion: 3,
+  parserVersion: 4,
   conversationKeyOf,
   normalize,
   trim,
