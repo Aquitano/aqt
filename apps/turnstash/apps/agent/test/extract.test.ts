@@ -214,6 +214,12 @@ test("a stripped record is not read again, and the records after it keep their k
     expect((await keysOf({ byteOffset: 0 })).keys).toEqual(["0", "1003", "2011"]);
     const first = await keysOf({ byteOffset: 0 }, { maxRecords: 2 });
     expect((await keysOf(first.checkpoint)).keys).toEqual(["2011"]);
+
+    // A Codex record keeps its length, which may be more than fits into a batch.
+    await Bun.write(path, `${stripped.padEnd(999)}\n{"b":2}\n`);
+    const padded = await keysOf({ byteOffset: 0 }, { maxBytes: 100 });
+    expect(padded).toMatchObject({ skipped: [], hasMore: true });
+    expect((await keysOf(padded.checkpoint)).keys).toEqual(["1000"]);
   }));
 
 test("a zstd JSONL file pages with the keys and checkpoint of the file it was compressed from", () =>

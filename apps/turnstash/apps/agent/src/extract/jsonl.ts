@@ -219,24 +219,27 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
     // complete keeps the lines after it flowing instead of failing on it every pass.
     if (lineStart === 0 && bytes.length > limits.maxBytes) {
       // An incomplete oversized line leaves both the checkpoint and its digest unchanged.
-      const extended = hash.copy().update(bytes.subarray(0, limits.maxBytes));
+      const head = bytes.subarray(0, limits.maxBytes);
+      const extended = hash.copy().update(head);
       const end = yield* endOfLine(file, start + limits.maxBytes, extended);
       if (end === null) return page({});
       const recordKey = RecordKey.make(String(start + removed));
-      const payload = yield* fittedLine(file, start, end, limits.maxBytes);
-      const original = payload === undefined ? undefined : originalLength(payload);
-      const bytesRead = end - start;
+      const from = start;
       start = end;
       hash = extended;
+      const hasMore = BigInt(end) < file.size;
+      // Strip fills a Codex record up to its old length, and what is left of it always fits.
+      const original = originalLength(decoder.decode(head));
       if (original !== undefined) {
-        removed += original - bytesRead;
-        return page({ hasMore: BigInt(end) < file.size });
+        removed += original - (end - from);
+        return page({ hasMore });
       }
+      const payload = yield* fittedLine(file, from, end, limits.maxBytes);
       return page({
         ...(payload === undefined
-          ? { skipped: [{ recordKey, bytes: bytesRead }] }
+          ? { skipped: [{ recordKey, bytes: end - from }] }
           : { records: [{ streamId, recordKey, payload }] }),
-        hasMore: BigInt(end) < file.size,
+        hasMore,
       });
     }
     hash.update(bytes.subarray(0, lineStart));
