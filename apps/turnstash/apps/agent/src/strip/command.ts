@@ -67,7 +67,7 @@ const describePreview = (
           ],
     ),
     ...section(
-      "Long output of calls that worked",
+      "Long output of commands, file reads and searches that worked",
       oneOutput === undefined
         ? ["None"]
         : [
@@ -87,8 +87,8 @@ const describePreview = (
           ],
     ),
     ...section("What stays", [
-      "Your messages and the images you attached, replies, commands, edits, reports of subagents,",
-      "the full output of failed calls, and all usage. Sessions still resume.",
+      "Your messages and the images you attached, replies, commands, edits, what subagents, MCP and all",
+      "other tools returned, the full output of failed calls, and all usage. Sessions still resume.",
     ]),
     "",
     ...leftAlone(summary),
@@ -116,7 +116,9 @@ const stripCommand = Command.make(
     ),
     output: Flag.Boolean("cut-output").pipe(
       Flag.withDefault(false),
-      Flag.withDescription("Cut the output of calls that worked to its last 2 KiB"),
+      Flag.withDescription(
+        "Cut the output of commands, file reads and searches that worked to its last 2 KiB",
+      ),
     ),
     days: Flag.Int("days").pipe(
       Flag.withDefault(14),

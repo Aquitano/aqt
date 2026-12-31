@@ -44,6 +44,7 @@ const result = (id: string, content: Schema.Json, rest: Fields = {}) => ({
   ...said(`u-${id}`, [{ type: "tool_result", tool_use_id: id, content, ...rest }]),
   toolUseResult: { content },
 });
+const edited = { originalFile: long("original"), structuredPatch: [{ lines: [long("patch")] }] };
 const damaged = '{"type":"user","message":{"content":[{"type":"tool_result"\n';
 const claudeSession =
   lines([
@@ -56,23 +57,55 @@ const claudeSession =
     result("see", [image(picture(2))]),
     call("ask", "AskUserQuestion", {}),
     result("ask", long("answer")),
+    call("edit", "Edit", { file_path: "/a.ts" }),
+    { ...result("edit", long("edited")), toolUseResult: edited },
   ]) + damaged;
-const codexSession = lines([
-  { ordinal: 0, type: "session_meta", payload: { id: session } },
-  {
-    ordinal: 1,
-    type: "response_item",
-    payload: {
-      type: "function_call",
-      call_id: "c",
-      name: "shell",
-      arguments: '{"command":"make"}',
-    },
+const codexCall = (id: string, name: string, input: string) => ({
+  type: "response_item",
+  payload: { type: "custom_tool_call", call_id: id, name, input },
+});
+const codexOutput = (id: string, output: Schema.Json) => ({
+  type: "response_item",
+  payload: { type: "custom_tool_call_output", call_id: id, output },
+});
+const command = (exitCode: number) => ({
+  type: "event_msg",
+  payload: {
+    type: "item_completed",
+    item: { type: "CommandExecution", status: "completed", exit_code: exitCode },
   },
+});
+const script = 'text(await tools.exec_command({ cmd: "make" }))';
+const printed = (word: string) => `Script completed\n${long(word)}`;
+const inputImage = (data: string) => ({
+  type: "input_image",
+  image_url: `data:image/png;base64,${data}`,
+});
+const codexSession = lines([
+  { type: "session_meta", payload: { id: session } },
+  codexCall("c", "shell", '{"command":"make"}'),
+  codexOutput("c", long("run")),
+  codexCall("agent", "spawn_agent", "{}"),
+  codexOutput("agent", long("report")),
+  codexCall("good", "exec", script),
+  command(0),
+  codexOutput("good", printed("good")),
+  codexCall("bad", "exec", script),
+  command(1),
+  codexOutput("bad", printed("bad")),
+  codexCall("unknown", "exec", script),
+  codexOutput("unknown", printed("unknown")),
+  codexCall("mixed", "exec", `${script}; text(await tools.mcp__notes__read({}))`),
+  command(0),
+  codexOutput("mixed", printed("mixed")),
   {
-    ordinal: 2,
-    type: "response_item",
-    payload: { type: "function_call_output", call_id: "c", output: long("run") },
+    type: "compacted",
+    payload: {
+      replacement_history: [
+        { type: "message", role: "user", content: [inputImage(picture(1))] },
+        { type: "custom_tool_call_output", call_id: "see", output: [inputImage(picture(2))] },
+      ],
+    },
   },
 ]);
 
@@ -153,6 +186,8 @@ test("strips only what was chosen, keeps the rest, and changes nothing the secon
     const text = await Bun.file(claude).text();
     for (const kept of ["ask-start", picture(1), "run-end", "fail-start", "answer-start"])
       expect(text).toContain(kept);
+    expect(text).toContain(JSON.stringify(edited));
+    expect(text).toContain("edited-start");
     expect(text).not.toContain("run-start");
     expect(text.endsWith(damaged)).toBe(true);
     expect((await stat(claude)).mtimeMs).toBe(old.getTime());
@@ -183,15 +218,18 @@ test("a stripped session is not sent again, even when the agent lost its state",
       if (!payload.includes("one more")) expect(full.get(recordKey)).toBe(contentHash);
   }));
 
-test("keeps the length of a Codex session, whose turns Codex finds by byte offset", () =>
+test("cuts only commands known to have worked in a Codex session, and keeps its length", () =>
   withDirectory(async (directory) => {
     const { codex, stripped, sync } = machine(directory);
     await writeOld(codex, Bun.zstdCompressSync(codexSession));
     await sync();
     await stripped(both);
     const text = Buffer.from(Bun.zstdDecompressSync(await Bun.file(codex).bytes())).toString();
-    expect(text).not.toContain("run-start");
-    expect(text).toContain("run-end");
+    for (const gone of ["run-start", "good-start", picture(2)]) expect(text).not.toContain(gone);
+    for (const kept of ["run-end", "report-start", "bad-start", "unknown-start", "mixed-start"])
+      expect(text).toContain(kept);
+    expect(text).toContain(picture(1));
+    // Codex finds the turns by byte offset.
     expect(text.split("\n").map((line) => line.length)).toEqual(
       codexSession.split("\n").map((line) => line.length),
     );
