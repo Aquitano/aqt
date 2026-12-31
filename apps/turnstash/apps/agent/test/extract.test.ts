@@ -222,6 +222,24 @@ test("a stripped record is not read again, and the records after it keep their k
     expect((await keysOf(padded.checkpoint)).keys).toEqual(["1000"]);
   }));
 
+const nested = '{"a":{"b":1,"strippedBytes":7}';
+test.each([
+  ["inside it", `${nested},"c":"${"x".repeat(200)}"}`],
+  ["before other text", `{"a":1,"strippedBytes":7}${" ".repeat(200)}x`],
+  ["where it was cut off", nested],
+])("a full record with the mark of a stripped one %s keeps its place", (_, line) =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "session.jsonl");
+    await Bun.write(path, `${line}\n{"b":2}\n`);
+    const first = await readJsonl(path, { byteOffset: 0 }, { maxBytes: 100, maxRecords: 1 });
+    expect(first.records.length + first.skipped.length).toBe(1);
+    const next = await readJsonl(path, first.checkpoint);
+    expect(next.records.map(({ recordKey }) => String(recordKey))).toEqual([
+      String(line.length + 1),
+    ]);
+  }),
+);
+
 test("a zstd JSONL file pages with the keys and checkpoint of the file it was compressed from", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");

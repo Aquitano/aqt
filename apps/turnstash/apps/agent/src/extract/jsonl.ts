@@ -36,6 +36,7 @@ export interface JsonlExtraction {
 }
 
 const newline = 0x0a;
+const space = 0x20;
 
 export class CompressedFileUnreadable extends Schema.TaggedError<CompressedFileUnreadable>()(
   "CompressedFileUnreadable",
@@ -86,7 +87,7 @@ const openZstd = Effect.fn("Extract.openZstd")(function* (absolutePath: string) 
 });
 
 // Offset just past the next newline at or after `from`, or null when the line is not finished yet.
-// Every byte read is fed into `hash`.
+// Every byte read is fed into `hash`. `blank` tells that only spaces came before the newline.
 const endOfLine = Effect.fn("Extract.endOfLine")(function* (
   file: ByteSource,
   from: number,
@@ -95,12 +96,14 @@ const endOfLine = Effect.fn("Extract.endOfLine")(function* (
   yield* file.seek(from);
   const chunk = new Uint8Array(64 * 1024);
   let position = from;
+  let blank = true;
   while (true) {
     const read = yield* file.read(chunk);
     if (read === 0) return null;
     const index = chunk.subarray(0, read).indexOf(newline);
+    blank &&= chunk.subarray(0, index >= 0 ? index : read).every((byte) => byte === space);
     hash.update(chunk.subarray(0, index >= 0 ? index + 1 : read));
-    if (index >= 0) return position + index + 1;
+    if (index >= 0) return { end: position + index + 1, blank };
     position += read;
   }
 });
@@ -221,15 +224,16 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       // An incomplete oversized line leaves both the checkpoint and its digest unchanged.
       const head = bytes.subarray(0, limits.maxBytes);
       const extended = hash.copy().update(head);
-      const end = yield* endOfLine(file, start + limits.maxBytes, extended);
-      if (end === null) return page({});
+      const line = yield* endOfLine(file, start + limits.maxBytes, extended);
+      if (line === null) return page({});
+      const { end, blank } = line;
       const recordKey = RecordKey.make(String(start + removed));
       const from = start;
       start = end;
       hash = extended;
       const hasMore = BigInt(end) < file.size;
       // Strip fills a Codex record up to its old length, and what is left of it always fits.
-      const original = originalLength(decoder.decode(head));
+      const original = blank ? originalLength(decoder.decode(head)) : undefined;
       if (original !== undefined) {
         removed += original - (end - from);
         return page({ hasMore });

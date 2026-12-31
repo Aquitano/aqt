@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 
 import { HostOs } from "./host.ts";
+import { parseJsonObject } from "./json.ts";
 import { ProviderId } from "./provider.ts";
 
 export const Uuid = Schema.String.check(Schema.isUUID());
@@ -46,12 +47,13 @@ const strippedField = /,"strippedBytes":(\d+)\}$/;
 
 /**
  * The length a record's line had before `turnstash strip` shortened it, or undefined for a full record. The field
- * ends the record. A record's key is its byte offset, so the length keeps the keys of the records after it.
+ * ends the record, and only spaces may follow. A record's key is its byte offset, so the length keeps the keys of the records after it.
  */
 export const originalLength = (record: string): number | undefined => {
-  const end = record.lastIndexOf("}") + 1;
-  const match = strippedField.exec(record.slice(Math.max(0, end - 48), end));
-  return match ? Number(match[1]) : undefined;
+  const text = record.trimEnd();
+  const match = strippedField.exec(text.slice(-48));
+  // In a record that was cut off, the field may belong to an object inside it.
+  return match && parseJsonObject(text) ? Number(match[1]) : undefined;
 };
 
 export const batchLimits = {
