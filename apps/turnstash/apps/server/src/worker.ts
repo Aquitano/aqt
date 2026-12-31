@@ -82,7 +82,7 @@ export const SealingLive = Layer.effectDiscard(
 
 export const FilesLive = Layer.effectDiscard(
   repeatInBackground(
-    Effect.andThen(deleteUnlinkedBlobs(), moveBlobs()).pipe(
+    Effect.andThen(deleteUnlinkedBlobs().pipe(Effect.ignore({ log: true })), moveBlobs()).pipe(
       Effect.tapErrorTag("FileError", (error) => Effect.logError("FILES_DIR failed", error)),
     ),
     "1 hour",

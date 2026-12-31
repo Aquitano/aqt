@@ -1,4 +1,3 @@
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -240,11 +239,10 @@ const image = Command.make(
         ),
       ),
     );
-    const directory = join(tmpdir(), "turnstash-images");
     const extension = fileTypeOf(data)?.split("/")[1] ?? "bin";
-    const path = join(directory, `${imageKeyOf(flags.key)}.${extension}`);
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    const directory = yield* fs.makeTempDirectory({ prefix: "turnstash-" });
+    const path = join(directory, `${imageKeyOf(flags.key)}.${extension}`);
     yield* fs.writeFile(path, data, { mode: 0o600 });
     yield* print([path]);
   }, explainFailures),

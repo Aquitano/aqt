@@ -28,8 +28,11 @@ export class FileError extends Schema.TaggedError<FileError>()("FileError", {
   cause: Schema.Defect(),
 }) {}
 
+// Not interruptible: a write or a delete that goes on alone would outlive the lock of its digest.
 const attempt = <A>(body: () => Promise<A>) =>
-  Effect.tryPromise({ try: body, catch: (cause) => new FileError({ cause }) });
+  Effect.uninterruptible(
+    Effect.tryPromise({ try: body, catch: (cause) => new FileError({ cause }) }),
+  );
 
 const pathOf = (directory: string, sha256: string) => join(directory, sha256.slice(0, 2), sha256);
 
@@ -37,7 +40,7 @@ const pathOf = (directory: string, sha256: string) => join(directory, sha256.sli
 const writeFile = (path: string, data: Uint8Array) =>
   attempt(async () => {
     const folder = dirname(path);
-    await mkdir(folder, { recursive: true });
+    const isNew = (await mkdir(folder, { recursive: true })) !== undefined;
     const file = await open(`${path}.tmp`, "w", 0o600);
     try {
       await file.writeFile(data);
@@ -48,8 +51,10 @@ const writeFile = (path: string, data: Uint8Array) =>
     await rename(`${path}.tmp`, path);
     // The new name has to survive a power cut too. Windows cannot open a folder.
     if (process.platform === "win32") return;
-    const parent = await open(folder, "r");
-    await parent.sync().finally(() => parent.close());
+    for (const changed of isNew ? [folder, dirname(folder)] : [folder]) {
+      const parent = await open(changed, "r");
+      await parent.sync().finally(() => parent.close());
+    }
   });
 
 const longSide = 1568;
@@ -257,7 +262,11 @@ export const shrinkImages = Effect.fn("Blobs.shrink")(function* () {
   yield* eachBlob(inArray(blobs.mediaType, ["image/png", "image/jpeg"]), (sha256) =>
     Effect.gen(function* () {
       const path = pathOf(filesDir, sha256);
-      const data = yield* attempt(() => readFile(path));
+      const data = yield* attempt(() => readFile(path)).pipe(
+        Effect.tapError((error) => Effect.logError("a stored file cannot be read", error)),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (data === undefined) return false;
       const small = yield* smaller(data);
       if (small !== data) yield* writeFile(path, small);
       // After an interruption the file can be small already while its row says otherwise.
