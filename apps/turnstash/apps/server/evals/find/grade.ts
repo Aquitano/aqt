@@ -5,7 +5,7 @@ import type { FindCase } from "./cases.ts";
 
 export interface Row {
   readonly id: string;
-  readonly kind: string;
+  readonly open: boolean;
   readonly heldOut: boolean;
   /** Where the wanted session came, from 1, or null when it did not come at all. */
   readonly rank: number | null;
@@ -32,7 +32,7 @@ export const gradeCase = <E, R>(
       (entry.excerpt === undefined || hit.excerpt.includes(entry.excerpt));
     return {
       id: entry.id,
-      kind: entry.kind,
+      open: entry.open ?? false,
       heldOut: entry.heldOut ?? false,
       rank: hit === undefined ? null : at + 1,
       wanted: entry.session,

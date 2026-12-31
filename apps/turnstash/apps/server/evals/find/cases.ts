@@ -2,8 +2,8 @@ import type { FindQuery } from "@aqt/turnstash-api";
 
 export interface FindCase {
   readonly id: string;
-  /** `bad` reproduces a miss, `guard` protects an order that is right, `open` is a miss we live with for now. */
-  readonly kind: "bad" | "guard" | "open";
+  /** A miss we live with for now. */
+  readonly open?: true;
   readonly from: string;
   /** Tune on the one half and check the result on the other. */
   readonly heldOut?: true;
@@ -25,7 +25,6 @@ const review = "Review of #288";
 export const findCases: ReadonlyArray<FindCase> = [
   {
     id: "whole-question",
-    kind: "bad",
     from: "First version of find, which wanted every word",
     query:
       "The label printer was offline again after a restart. What did we do about it last time?",
@@ -34,7 +33,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "words-nobody-said",
-    kind: "guard",
     from: "First version of find, which wanted every word",
     heldOut: true,
     query: "printer spooler driver cups systemd offline",
@@ -43,7 +41,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "prose-over-commands",
-    kind: "bad",
     from: "Real searches: paths in commands outranked the reply",
     query: "Why did the parallel kiln builds take so long?",
     session: "kiln-build",
@@ -51,7 +48,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "error-in-failed-output",
-    kind: "bad",
     from: "Real searches: logs that mention an error hid the failure",
     query: "ETIDEGATE: gate 7 did not answer",
     session: "tide-timeout",
@@ -61,7 +57,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "error-in-successful-output",
-    kind: "bad",
     from: `${review}: \`build | tail\` succeeds`,
     query: "error TS2741: Property 'weft' is missing",
     session: "loom-build",
@@ -71,7 +66,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "path-of-another-machine",
-    kind: "bad",
     from: `${review}: backslashes glued a path into one word`,
     query: "C:\\Users\\me\\heddle\\Shuttle.ts",
     session: "loom-build",
@@ -79,7 +73,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "one-hit-per-family",
-    kind: "bad",
     from: "Real searches: forks and subagents filled the answer",
     query: "sprocket exporter",
     filter: { limit: 3 },
@@ -88,7 +81,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "asking-session-left-out",
-    kind: "bad",
     from: "Real searches: the session that asks matched best",
     query: "sprocket exporter empty files",
     filter: { asking: "unknown sprocket-worker-1" },
@@ -97,7 +89,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "word-of-an-identifier",
-    kind: "guard",
     from: "Tokenizer choice",
     query: "harvest plan parser",
     session: "identifier",
@@ -105,7 +96,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "project-filter",
-    kind: "guard",
     from: "A filter takes part of the path",
     query: "glaze recipes builds",
     filter: { project: "kiln\\build" },
@@ -115,7 +105,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "flag-on-a-shortcut",
-    kind: "guard",
     from: asked,
     query:
       "My browser keeps freezing when maximized. Didn't we already put some flag on the shortcut for that?",
@@ -123,7 +112,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "allow-all-rule",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query:
@@ -132,7 +120,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "odd-links",
-    kind: "guard",
     from: asked,
     query:
       "The walker had something odd with relative links under a Windows junction. What was that?",
@@ -140,7 +127,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "red-on-two-systems",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query:
@@ -149,7 +135,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "camera-lag",
-    kind: "guard",
     from: asked,
     query:
       "The camera lags behind moving trains. Is that lag compensation, or did we solve this before?",
@@ -157,7 +142,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "removed-plugin",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query:
@@ -166,14 +150,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "colour-per-lamp",
-    kind: "guard",
     from: asked,
     query: "How did we make the lens a different colour per lamp?",
     session: "lens-tint",
   },
   {
     id: "old-theme",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query: "I applied a theme and it kept showing the old one. What was the cause last time?",
@@ -181,14 +163,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "missing-tiles",
-    kind: "guard",
     from: asked,
     query: "Tiles were disappearing after moving to the new launcher. How did we fix that?",
     session: "tiles-invisible",
   },
   {
     id: "config-default",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query: "The sprinkler only waters one bed. Didn't we have a config default problem there?",
@@ -196,7 +176,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "which-limit",
-    kind: "guard",
     from: asked,
     query:
       "We limited the Go tests on the dev box because it got overloaded. What did we set it to?",
@@ -204,7 +183,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "which-test",
-    kind: "bad",
     from: `${asked}: the output says "--- FAIL:" and "denied", which find did not take for an error`,
     heldOut: true,
     query:
@@ -215,14 +193,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "reproduced-or-not",
-    kind: "guard",
     from: asked,
     query: "Did we ever actually reproduce a deadlock when retiring a ledger?",
     session: "retire-deadlock",
   },
   {
     id: "index-lock",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query:
@@ -231,14 +207,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "german",
-    kind: "guard",
     from: asked,
     query: "Wieso lief der Messdienst nach einem Neustart nicht mehr? Das hatten wir doch schon.",
     session: "dienst-netzwerk",
   },
   {
     id: "umlaut-from-a-mac",
-    kind: "bad",
     from: "T3 Code #50292: accents a Mac writes as two characters",
     heldOut: true,
     query: "Pru\u0308fu\u0308bersicht.pdf",
@@ -247,14 +221,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "asked-often-answered-once",
-    kind: "guard",
     from: "Real searches: a session that asks the same question matches best",
     query: "Why does the beacon drop its connection every night? Didn't we fix that?",
     session: "beacon-answer",
   },
   {
     id: "latest-decision",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query: "Where did we decide to keep the parcel sessions?",
@@ -262,7 +234,7 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "named-by-its-project",
-    kind: "bad",
+    open: true,
     from: "T3 Code #62632: people name the project",
     query: "How did we fix the crash on start in lantern?",
     session: "lantern-crash",
@@ -270,7 +242,7 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "project-name-alone",
-    kind: "bad",
+    open: true,
     from: "T3 Code #62632: people name the project",
     heldOut: true,
     query: "lantern crash",
@@ -279,15 +251,51 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "answer-in-another-project",
-    kind: "guard",
     from: "Overcorrection: a project's own sessions must not bury the one that answers",
     query: "Why did the shelf sync skip photos?",
     session: "phone-photos",
     within: 1,
   },
   {
+    id: "contraction",
+    from: 'Review of #290: "didn\'t" counted as a telling word',
+    query: "Didn't the gate sensor drift?",
+    session: "gate-sensor",
+    within: 1,
+  },
+  {
+    id: "folder-is-no-project",
+    from: 'Review of #290: "code" preferred every project in a folder named Code',
+    heldOut: true,
+    query: "Why did the access code not work?",
+    session: "locker-code",
+    within: 1,
+  },
+  {
+    id: "exact-file-name",
+    from: "Review of #290: word stems tied settings.ts with setting.ts",
+    query: "settings.ts",
+    session: "settings-file",
+    within: 1,
+  },
+  {
+    id: "exact-function-name",
+    from: "Review of #290: word stems tied loadUser with loadUsers and loading users",
+    heldOut: true,
+    query: "loadUser",
+    session: "load-user",
+    within: 1,
+  },
+  {
+    id: "exact-name-only",
+    from: "Review of #290: word stems matched prose",
+    query: "parseHarvestPlan",
+    session: "identifier",
+    within: 1,
+    absent: ["harvest-prose"],
+  },
+  {
     id: "exact-constant",
-    kind: "guard",
     from: "Tokenizer choice",
     query: "MAX_RETRY_BUDGET",
     session: "retry-constant",
@@ -295,7 +303,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "words-of-a-constant",
-    kind: "guard",
     from: "Tokenizer choice",
     heldOut: true,
     query: "retry budget of uploads",
@@ -303,7 +310,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "command-line-flag",
-    kind: "guard",
     from: "Tokenizer choice",
     query: "--max-old-space-size",
     session: "heap-flag",
@@ -311,7 +317,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "port-number",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query: "EADDRINUSE: address already in use :::8000",
@@ -320,14 +325,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "version-number",
-    kind: "guard",
     from: asked,
     query: "Which renderer version did we need, 0.9.2 or 0.9.3?",
     session: "tiles-invisible",
   },
   {
     id: "subagent-knows",
-    kind: "guard",
     from: "Real searches: only a subagent saw the answer",
     heldOut: true,
     query: "gate mutex released before the flag race",
@@ -336,7 +339,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "machine-filter",
-    kind: "guard",
     from: "A filter picks the machine",
     query: "nightly backup",
     session: "backup-desk",
@@ -346,7 +348,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "since-filter",
-    kind: "guard",
     from: "A filter picks the time",
     heldOut: true,
     query: "parcel sessions decided",
@@ -357,14 +358,12 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "other-verb-form",
-    kind: "guard",
     from: "Words are not reduced to their stem",
     query: "importer crash on parsed invoice",
     session: "crash-verb",
   },
   {
     id: "curly-apostrophe",
-    kind: "guard",
     from: "T3 Code #36832: curly apostrophes dropped a word",
     heldOut: true,
     query: "Didn’t the lamp’s lens get its own material?",
@@ -372,7 +371,7 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "two-japanese-characters",
-    kind: "open",
+    open: true,
     from: "T3 Code #59700: short words without spaces",
     query: "灯台",
     session: "lighthouse-japanese",
@@ -380,7 +379,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "nothing-to-find",
-    kind: "guard",
     from: asked,
     heldOut: true,
     query: "zeppelin hangar mooring",
@@ -388,7 +386,6 @@ export const findCases: ReadonlyArray<FindCase> = [
   },
   {
     id: "whole-trace",
-    kind: "guard",
     from: `${review}: only the first 24 words count`,
     query: [
       "Error: something went wrong",

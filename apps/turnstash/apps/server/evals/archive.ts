@@ -416,6 +416,135 @@ export const sessions: ReadonlyArray<EvalSession> = [
       },
     ],
   },
+  chat("gate-sensor", {
+    user: "The readings are too high.",
+    reply: "The gate sensor had drifted by 3 mm. It is calibrated again.",
+  }),
+  chat("sensor-paint", {
+    user: "Is the paint a problem for the sensor?",
+    reply: "It didn't matter for the sensor, and it didn't matter for the cable.",
+  }),
+  // "code" is a folder that many projects are in.
+  {
+    name: "locker-code",
+    project: "D:\\work\\locker",
+    says: [
+      {
+        user: "The locker does not open.",
+        reply: "The access code had expired. A new code is sent every Monday.",
+      },
+    ],
+  },
+  {
+    name: "mill-access",
+    project: "C:\\Users\\me\\Code\\mill",
+    says: [
+      {
+        user: "Who has access to the mill?",
+        reply: "Access is for members. The access list has a code per member.",
+      },
+    ],
+  },
+  // An exact name between sessions with other forms of it, so that no order of ties can hide them.
+  chat("setting-file", {
+    user: "Where is the size set?",
+    reply: "It is in `setting.ts`, next to the colour.",
+  }),
+  chat("settings-file", {
+    user: "Where is the colour set?",
+    reply: "It is in `settings.ts`, next to the size.",
+  }),
+  chat("setting-moved", {
+    user: "Where is the font set?",
+    reply: "It is in `setting.ts`, below the colour.",
+  }),
+  chat("load-users", {
+    user: "The member list is slow.",
+    reply: "`loadUsers` was slow. It is fast now.",
+  }),
+  chat("load-user", {
+    user: "The profile page is empty.",
+    reply: "`loadUser` was broken. It works now.",
+  }),
+  chat("loading-users", {
+    user: "Show a spinner.",
+    reply: "It spins while loading users now.",
+  }),
+  chat("harvest-prose", {
+    user: "Sum up the meeting.",
+    reply: "We parsed harvest planning into three steps and read harvest plans aloud.",
+  }),
+  // A value that changed twice. The last change does not call it a limit.
+  chat(
+    "pump-limit",
+    {
+      user: "Set a pressure limit for the pond pump.",
+      reply: "The pressure limit of the pond pump is 6 bar now.",
+    },
+    { day: "2026-07-04" },
+  ),
+  chat(
+    "pump-raised",
+    {
+      user: "The fountain is too low. Raise the pressure limit of the pond pump.",
+      reply: "The pressure limit of the pond pump is 9 bar now. The fountain reaches 3 metres.",
+    },
+    { day: "2026-08-02" },
+  ),
+  chat(
+    "pump-seal",
+    {
+      user: "The pond pump leaks since the last change.",
+      reply: "The seal does not hold 9 bar. I set the pump back to 7 bar, and it is dry.",
+    },
+    { day: "2026-08-19" },
+  ),
+  // Neither session has the whole answer.
+  chat("mower-front", {
+    user: "How long does the mower need for the front lawn?",
+    reply: "The mower cuts the front lawn in 35 minutes. Then it drives to the back lawn.",
+  }),
+  chat("mower-back", {
+    user: "The mower misses the edge of the back lawn.",
+    reply: "It cuts the edge too now. The mower needs 50 minutes for the back lawn that way.",
+  }),
+  // The first fix has all the words of the question and did not last.
+  chat(
+    "scoreboard-cable",
+    {
+      user: "The scoreboard stays dark after an update.",
+      reply:
+        "The scoreboard was dark because of a loose cable. I fixed the cable after the update.",
+    },
+    { day: "2026-06-11" },
+  ),
+  chat(
+    "scoreboard-brightness",
+    {
+      user: "The scoreboard is dark again. The cable is fine this time.",
+      reply:
+        "It never was the cable. Each update resets the brightness to 0. The start script sets it to 80 now, and three updates later it still lights up.",
+    },
+    { day: "2026-07-23" },
+  ),
+  chat("propagator-heat", {
+    user: "The seedlings in the propagator rot.",
+    reply: "It was too warm. The propagator temperature is 19 °C now, down from 26 °C.",
+  }),
+  chat("sauna-login", {
+    user: "Build the login flow for the sauna app.",
+    reply: "The login flow of the sauna app is on the branch `feat/steam-door`.",
+  }),
+  chat("sauna-timer", {
+    user: "Build a timer for the sauna app.",
+    reply: "The timer of the sauna app is on the branch `feat/hourglass`.",
+  }),
+  // The question will claim the opposite.
+  chat("doorbell-push", {
+    user: "Should the doorbell send its events over MQTT?",
+    reply:
+      "We looked at MQTT with the topic `home/door` and decided against it, as it needs a broker. The doorbell calls a webhook.",
+  }),
   chat("retry-constant", {
     user: "Uploads give up too early.",
     reply: "`MAX_RETRY_BUDGET` was 3. It is 8 now.",
@@ -567,6 +696,8 @@ const callsOf = ({ says }: EvalSession) =>
         ],
   );
 
+const fixedId = (value: number) => `00000000-0000-4000-8000-${`${value}`.padStart(12, "0")}`;
+
 /** Writes the sessions into an empty database and returns each one's name by its id. */
 export const seedArchive = Effect.gen(function* () {
   const db = yield* Db;
@@ -577,12 +708,7 @@ export const seedArchive = Effect.gen(function* () {
       .set({ name, lastSeenAt: new Date() })
       .where(eq(machines.id, machineIds[name]));
   // Ids break ties, so they are the same in every run.
-  const ids = new Map(
-    sessions.map(({ name }, index) => [
-      name,
-      `00000000-0000-4000-8000-${`${index}`.padStart(12, "0")}`,
-    ]),
-  );
+  const ids = new Map(sessions.map(({ name }, index) => [name, fixedId(index)]));
   const startOf = ({ name, forkOf, day }: EvalSession) =>
     day === undefined
       ? Date.parse("2026-09-21T10:00:00Z") +
@@ -597,8 +723,6 @@ export const seedArchive = Effect.gen(function* () {
       startedAt: new Date(startOf(session)),
       endedAt: new Date(startOf(session)),
       messageCount: session.says.length,
-      // No records back these sessions, so a server must not normalize them again.
-      parserVersion: 1_000,
     })),
   );
   yield* db.insert(conversationMachines).values(
@@ -607,18 +731,23 @@ export const seedArchive = Effect.gen(function* () {
       machineId: machineIds[machine ?? "laptop"],
     })),
   );
-  for (const session of sessions) {
+  for (const [index, session] of sessions.entries()) {
     const id = ids.get(session.name) ?? "";
     yield* insertMessages(
       id,
       messagesOf(session).map((row, seq) => ({
         ...row,
+        id: fixedId(1_000 * (index + 1) + seq),
         seq,
         createdAt: new Date(startOf(session) + seq * 1_000),
       })),
     );
     const calls = callsOf(session);
-    if (calls.length > 0) yield* insertTools(id, calls);
+    if (calls.length > 0)
+      yield* insertTools(
+        id,
+        calls.map((row, at) => ({ ...row, id: fixedId(1_000 * (index + 1) + at) })),
+      );
   }
   return new Map<string, string>([...ids].map(([name, id]) => [id, name]));
 });

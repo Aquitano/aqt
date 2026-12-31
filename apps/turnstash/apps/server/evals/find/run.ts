@@ -8,6 +8,7 @@ import { Effect, Schema } from "effect";
 import { find } from "../../src/find.ts";
 import { withEmptyDatabase } from "../../test/support.ts";
 import { seedArchive } from "../archive.ts";
+import { lastScore, recordScore } from "../scores.ts";
 import { type FindCase, findCases } from "./cases.ts";
 import { gradeCase, type Row, scoreOf } from "./grade.ts";
 
@@ -17,16 +18,19 @@ const { values: flags } = parseArgs({
     baseline: { type: "string" },
     case: { type: "string" },
     private: { type: "string" },
+    record: { type: "boolean", default: false },
   },
 });
 const { out } = flags;
 if (out === undefined) throw new Error("Pass --out <folder>");
+if (flags.record && (flags.case !== undefined || flags.private !== undefined))
+  throw new Error("Record a run of every made-up case");
 
 const Rows = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({
       id: Schema.String,
-      kind: Schema.String,
+      open: Schema.Boolean,
       heldOut: Schema.Boolean,
       rank: Schema.NullOr(Schema.Number),
       wanted: Schema.NullOr(Schema.String),
@@ -86,7 +90,6 @@ const ownSessions = async (file: string) => {
       pick(
         cases.map(({ id, session, within = 5, query, ...filter }) => ({
           id,
-          kind: "guard" as const,
           from: file,
           query,
           filter,
@@ -103,41 +106,69 @@ const ownSessions = async (file: string) => {
 };
 
 const rows = flags.private === undefined ? await madeUp() : await ownSessions(flags.private);
+const last = flags.private === undefined ? await lastScore("find") : undefined;
+// Ranks of the run to compare with, where 0 says missing: a results file, or else the last recorded run.
 const before =
   flags.baseline === undefined
-    ? undefined
-    : Schema.decodeUnknownSync(Rows)(await Bun.file(flags.baseline).text());
+    ? new Map(Object.entries(last?.cases ?? {}))
+    : new Map(
+        Schema.decodeUnknownSync(Rows)(await Bun.file(flags.baseline).text()).map(
+          ({ id, rank }): [string, number] => [id, rank ?? 0],
+        ),
+      );
+const since =
+  flags.baseline ?? (last === undefined ? "nothing yet" : `${last.date}, ${last.commit}`);
 
-const place = (row: Row | undefined) =>
-  row === undefined ? "not run" : row.wanted === null ? "none wanted" : (row.rank ?? "missing");
+const place = (rank: number | undefined) =>
+  rank === undefined ? "not run" : rank === 0 ? "missing" : `${rank}`;
 const lineOf = (row: Row) => {
-  const prior = before?.find(({ id }) => id === row.id);
-  const result = row.passed ? "pass" : row.kind === "open" ? "open" : "FAIL";
-  const cells = [row.id, row.kind, ...(before === undefined ? [] : [place(prior)]), place(row)];
-  const [was, now] = [prior?.rank ?? 99, row.rank ?? 99];
-  const change = prior === undefined || was === now ? "" : now < was ? " (better)" : " (worse)";
-  return `| ${cells.join(" | ")} | ${result}${change} |`;
+  const [was, now] = [before.get(row.id), row.rank ?? 0];
+  const result = row.passed ? "pass" : row.open ? "open" : "FAIL";
+  const better = (was === 0 ? Infinity : (was ?? now)) - (now === 0 ? Infinity : now);
+  const change = was === undefined || was === now ? "" : better > 0 ? " (better)" : " (worse)";
+  const ranks = row.wanted === null ? ["none wanted", "none wanted"] : [place(was), place(now)];
+  return `| ${[row.id, ...ranks].join(" | ")} | ${result}${change} |`;
 };
-const totals = (name: string, part: (row: Row) => boolean) =>
-  [before, rows].flatMap((list, index) => {
-    const chosen = list?.filter(part) ?? [];
-    if (!chosen.some(({ wanted }) => wanted !== null)) return [];
-    const { first, top5, of, mrr } = scoreOf(chosen);
-    const when = index === 0 ? " before" : "";
-    return [`${name}${when}: first ${first}/${of}, top 5 ${top5}/${of}, MRR ${mrr.toFixed(3)}`];
-  });
+const show = (list: ReadonlyArray<Row>) => {
+  const { first, top5, of, mrr } = scoreOf(list);
+  return `first ${first}/${of}, top 5 ${top5}/${of}, MRR ${mrr.toFixed(3)}`;
+};
+const totals = (name: string, part: (row: Row) => boolean) => {
+  const chosen = rows.filter((row) => row.wanted !== null && part(row));
+  const shared = chosen.filter(({ id }) => before.has(id));
+  if (chosen.length === 0) return [];
+  if (shared.length === 0) return [`${name}: ${show(chosen)}`];
+  const then = shared.map((row) => ({ ...row, rank: before.get(row.id) || null }));
+  return [
+    `${name}: ${show(chosen)}`,
+    `  the ${shared.length} shared cases: ${show(then)} before, ${show(shared)} now`,
+  ];
+};
 const summary = [
-  `| Case | Kind | ${before === undefined ? "" : "Before | "}Rank | Result |`,
-  `| --- | --- | ${before === undefined ? "" : "--- | "}--- | --- |`,
+  "| Case | Before | Rank | Result |",
+  "| --- | --- | --- | --- |",
   ...rows.map(lineOf),
   "",
+  `Compared with: ${since}`,
   ...totals("All", () => true),
   ...totals("Tuning", (row) => !row.heldOut),
   ...totals("Held out", (row) => row.heldOut),
 ].join("\n");
 
+if (flags.record) {
+  const { first, top5, of, mrr } = scoreOf(rows);
+  await recordScore({
+    eval: "find",
+    passed: `${rows.filter(({ passed }) => passed).length}/${rows.length}`,
+    first: `${first}/${of}`,
+    top5: `${top5}/${of}`,
+    mrr: Number(mrr.toFixed(3)),
+    failed: rows.flatMap(({ id, passed }) => (passed ? [] : [id])),
+    cases: Object.fromEntries(rows.map(({ id, rank }) => [id, rank ?? 0])),
+  });
+}
 await mkdir(out, { recursive: true });
 await Bun.write(join(out, "results.json"), JSON.stringify(rows, null, 2));
 await Bun.write(join(out, "summary.md"), `${summary}\n`);
 console.log(summary);
-process.exit(rows.some((row) => !row.passed && row.kind !== "open") ? 1 : 0);
+process.exit(rows.some((row) => !row.passed && !row.open) ? 1 : 0);

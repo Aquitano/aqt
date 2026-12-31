@@ -31,8 +31,6 @@ const maxWords = 24;
 // Commands repeat paths and file names, and BM25 favours them for being short. An error in successful output is
 // often only quoted in code or a log. Prose and failures say what happened.
 const faintWeight = 0.7;
-// People say which project they mean, while its sessions seldom name it.
-const projectWeight = 1.3;
 const excerptChars = 700;
 const shownLinks = 3;
 
@@ -62,7 +60,12 @@ export const wordsOf = (query: string): ReadonlyArray<string> => {
       .normalize("NFC")
       // A backslash separates the folders of a Windows path.
       .split(/[\s\\]+/)
-      .map((word) => word.replace(/"/g, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+      .map((word) =>
+        word
+          .replace(/"/g, "")
+          .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+          .replace(/(?:n['’]t|['’](?:s|re|ve|ll|d|m))$/iu, ""),
+      )
       .filter((word) => word !== "")
       .map((word) => [word.toLowerCase(), word]),
   );
@@ -142,10 +145,8 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       join messages m on m.conversation_id = t.conversation_id and m.message_key = t.message_key
       where ${isSearchedOutput(sql`t`)} and t.id @@@ ${matching("output")}
     ), matched as (
-      select f.id, f.family, f.message_count, f.ended_at, hits.message_id, hits.tool, hits.failed, hits.score,
-        max(hits.score) over (partition by f.family) as best,
-        string_to_array(lower(replace(f.project_path, '\\', '/')), '/')
-          && string_to_array(${words.join(" ").toLowerCase()}, ' ') as names_project
+      select f.id, f.family, f.message_count, hits.message_id, hits.tool, hits.failed, hits.score,
+        max(hits.score) over (partition by f.family) as best
       from hits join families f on f.id = hits.conversation_id
       where ${wanted}
     ), weighed as (
@@ -157,22 +158,18 @@ const bestMatches = Effect.fn("Find.matches")(function* (
       -- A lower score loses to the family's best one at any weight.
       where score >= best * ${faintWeight}::float8
     ), sessions as (
-      select distinct on (family) id, message_id, ended_at,
-        weight * case when names_project then ${projectWeight}::float8 else 1 end as weight
-      from weighed order by family, weighed.weight desc, message_count desc, tool, message_id
+      select distinct on (family) id, message_id, weight
+      from weighed order by family, weight desc, message_count desc, tool, message_id
     )
     select id as "sessionId", message_id as "messageId"
-    from sessions order by weight desc, ended_at desc, id limit ${limit}`,
+    from sessions order by weight desc, id limit ${limit}`,
     "objects",
   );
 });
 
 /** The part of the passages that holds the most different words, starting a little before the first of them. */
 export const excerptOf = (passages: ReadonlyArray<Passage>, words: ReadonlyArray<string>) => {
-  // The index matches other forms of a word, so look for its stem.
-  const wanted = words.map((word) =>
-    word.toLowerCase().replace(/(?<=.{4})(?:e?s|e?d|ing|er)$/, ""),
-  );
+  const wanted = words.map((word) => word.toLowerCase());
   let best = { count: 0, source: passages[0]?.source ?? "reply", start: 0, text: "" };
   for (const { source, text } of passages) {
     const lower = text.toLowerCase();

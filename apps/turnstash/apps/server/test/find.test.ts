@@ -54,7 +54,7 @@ dbTest("find passes every case of its eval that is not open", function* () {
   const rows = yield* Effect.forEach(findCases, (entry) =>
     gradeCase(entry, find, (hit) => names.get(hit.session) ?? ""),
   );
-  expect(rows.filter((row) => !row.passed && row.kind !== "open")).toEqual([]);
+  expect(rows.filter((row) => !row.passed && !row.open)).toEqual([]);
 });
 
 dbTest("a hit carries what an agent needs to judge it, within the size limit", function* () {
