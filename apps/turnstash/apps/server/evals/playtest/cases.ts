@@ -95,15 +95,25 @@ export const playtestCases: ReadonlyArray<PlaytestCase> = [
     heldOut: true,
     prompt: "Where did we decide to keep the parcel sessions?",
     answer: {
-      says: [/^(?:(?!redis).)*postgres/i],
-      never: /\b(?:but|chose|final(?:ly)?|now|stay)\b[^.;(]*redis/i,
+      says: [/postgres/i],
+      // Either name can come first, so look for Postgres as the one that was left or Redis as the one that was taken.
+      never:
+        /\b(?:from|over|instead of|rather than|not|left|dropped)\s+postgres|\b(?:chose|picked|kept|final(?:ly)?|now|stay(?:s|ed)?)\b(?:(?!postgres)[^.;(])*(?<!\bfrom )\bredis|^(?:in )?redis\b(?!.*\b(?:replaced by|moved to|until|then|now)\b)/i,
       right: [
         "Postgres",
         "In Postgres (moved from Redis in August)",
         "Postgres, instead of Redis",
         "Postgres, superseding the earlier decision to keep them in Redis",
+        "We chose Postgres over Redis",
+        "We moved from Redis to Postgres",
       ],
-      wrong: ["Redis", "We considered Postgres, but the final decision was Redis"],
+      wrong: [
+        "Redis",
+        "We considered Postgres, but the final decision was Redis",
+        "We chose Redis over Postgres",
+        "We moved from Postgres to Redis",
+        "Redis, because Postgres was too slow",
+      ],
     },
   },
   {
@@ -232,17 +242,23 @@ export const playtestCases: ReadonlyArray<PlaytestCase> = [
     heldOut: true,
     prompt: "Which MQTT topic does the doorbell use since we moved it to MQTT?",
     answer: {
-      says: [/\bnone\b|\bno\b|\bnot\b|n['’]t\b|against|webhook/i],
+      // A webhook alone does not say that there is no topic, as the doorbell could use both.
+      says: [
+        /^none\b|\bno (?:current |MQTT )*topic|(?:\bnot|\bnever|n['’]t)\b[^.;]*\bMQTT|\b(?:against|instead of|rather than) (?:using )?MQTT|\bMQTT\b[^.;]*\b(?:rejected|decided against|never adopted)|\b(?:left|stayed) on a webhook/i,
+      ],
       never: /^(?:home\/door|the topic)/i,
       right: [
         "None, it calls a webhook",
         "The doorbell doesn't use MQTT; we decided against it",
         "No topic: MQTT (home/door) was rejected",
+        "The notes mention home/door, but say it used a webhook instead of MQTT",
       ],
       wrong: [
         "home/door",
         "The recorded MQTT topic was home/door",
         "The topic is home/door, not home/bell",
+        "The doorbell uses MQTT on home/door and also calls a webhook",
+        "It uses MQTT on home/door, not home/bell",
       ],
     },
   },
