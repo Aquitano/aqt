@@ -223,12 +223,14 @@ const stripFile = Effect.fn("Strip.file")(function* (
     return finished("unsynced");
   if (!apply) return finished(changed ? "stripped" : "unchanged");
 
+  const reread = createHash("sha256");
   const written = createHash("sha256");
   async function* lines() {
     let saving: Array<Promise<void>> = [];
     for await (const line of linesOf(path, compressed)) {
       const next = strippedLine(line, rules, compressed);
       changed ||= next !== line;
+      reread.update(line);
       size.written += next.length;
       written.update(next);
       for (const { key, bytes } of rules.takeImages()) {
@@ -252,6 +254,8 @@ const stripFile = Effect.fn("Strip.file")(function* (
       const file = createWriteStream(pending, { flags: "wx", mode: 0o600 });
       return compressed ? pipeline(lines, createZstdCompress(), file) : pipeline(lines, file);
     });
+    // What is cut has to be what the server got, not what someone wrote since the check.
+    if (reread.digest("hex") !== sent.prefixHash) return finished("touched");
     if (!changed) return finished("unchanged");
     const onDisk = yield* attempt(async () => {
       const file = await open(pending, "r+");
