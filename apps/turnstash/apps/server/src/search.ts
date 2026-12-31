@@ -39,7 +39,7 @@ const snippets = Effect.fn("Search.snippets")(function* (
 
 // Seek on (conversation_id, seq) on each side of the match. Sequence numbers can have gaps.
 const contextWindow = (count: number) => {
-  const neighbors = sql`select m.seq, m.role, m.parts, m.text from messages m where m.conversation_id = page.conversation_id`;
+  const neighbors = sql`select m.seq, m.role, m.parts from messages m where m.conversation_id = page.conversation_id`;
   return jsonRows(sql`
     select nearby.seq, nearby.role, left(excerpt, 500) as text
     from (
@@ -49,7 +49,7 @@ const contextWindow = (count: number) => {
     ) nearby
     cross join lateral (
       select string_agg(case part->>'type'
-        when 'text' then coalesce(part->>'text', substr(nearby.text, (part->>'at')::int + 1, (part->>'length')::int), nearby.text)
+        when 'text' then part->>'text'
         when 'thinking' then '[thinking]'
         when 'tool_call' then part->>'name'
         when 'tool_result' then '[tool result]'

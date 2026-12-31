@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { randomBytes } from "node:crypto";
 
 import {
   omitInlineImages,
@@ -8,8 +7,7 @@ import {
   type SourceDescriptor,
   streamIdOf,
 } from "@aqt/turnstash-core";
-import { claudeNormalizer } from "@aqt/turnstash-providers";
-import { asc, eq, isNotNull, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Metric, type Schema } from "effect";
 
 import { getBlob, setRecordBlobs } from "../src/blobs.ts";
@@ -21,44 +19,25 @@ import {
   messages,
   modelRequests,
   recordBlobs,
-  recordSegments,
   sourceRecords,
 } from "../src/db/schema.ts";
-import { normalizeConversation, normalizeDirty } from "../src/normalize.ts";
+import { normalizeDirty } from "../src/normalize.ts";
 import { Normalizers } from "../src/registry.ts";
 import { reprocessArchive } from "../src/reprocess.ts";
-import { payloadsOf, sealConversation, sealIdle } from "../src/segments.ts";
 import { archiveRows, sampleArchive, unpricedRequests } from "../src/telemetry.ts";
 import { workOnce } from "../src/worker.ts";
-import {
-  dbTest,
-  edited,
-  ingest,
-  jsonlRecords,
-  rowCount,
-  theConversation,
-  wireRecord,
-} from "./support.ts";
+import { dbTest, edited, ingest, jsonlRecords, rowCount, wireRecord } from "./support.ts";
 
 const observedAt = "2026-10-17T10:00:00.000Z";
-const codexKey = "00000000-0000-7000-0000-00000000bbbb";
-const rollout = `sessions/2026/09/20/rollout-2026-09-20T10-58-17-${codexKey}.jsonl`;
+const rollout = `sessions/2026/09/20/rollout-2026-09-20T10-58-17-00000000-0000-7000-0000-00000000bbbb.jsonl`;
 const codexRecords = () => jsonlRecords("codex", `codex/${rollout}`, `fixture/jsonl/${rollout}`);
 
-const stored = Effect.gen(function* () {
-  const db = yield* Db;
-  const rows = yield* db
-    .select({
-      id: sourceRecords.id,
-      hash: sourceRecords.contentHash,
-      payload: sourceRecords.payload,
-      segmentRef: sourceRecords.segmentRef,
-    })
+const stored = Effect.flatMap(Db, (db) =>
+  db
+    .select({ hash: sourceRecords.contentHash, payload: sourceRecords.payload })
     .from(sourceRecords)
-    .orderBy(asc(sourceRecords.id));
-  const payloads = yield* payloadsOf(rows);
-  return rows.map((row) => ({ hash: row.hash, payload: payloads.get(row.id) ?? "" }));
-});
+    .orderBy(asc(sourceRecords.id)),
+);
 
 const untrimmedCodex = Effect.map(Normalizers, ({ codex, ...rest }) => ({
   ...rest,
@@ -361,112 +340,3 @@ dbTest(
     expect(files.map(({ payload }) => kept.has(payload))).toEqual([false, true, true, true, true]);
   },
 );
-
-dbTest(
-  "a sealed conversation normalizes as before, and a record replaced after sealing is read from its row",
-  function* () {
-    const db = yield* Db;
-    const records = codexRecords();
-    yield* ingest(records);
-    yield* workOnce();
-    const before = yield* stored;
-    const built = yield* conversation;
-
-    expect(yield* sealIdle(0)).toEqual({ conversations: 1, records: records.length });
-    const inline = rowCount(sourceRecords, isNotNull(sourceRecords.payload));
-    expect(yield* inline).toBe(0);
-    expect(yield* stored).toEqual(before);
-    yield* normalizeConversation("codex", codexKey);
-    expect(yield* conversation).toEqual(built);
-
-    const last = records.at(-1)!;
-    const payload = JSON.stringify(
-      Object.assign({}, parseJsonObject(last.payload), { resent: true }),
-    );
-    yield* ingest([{ ...edited(last, payload), observedAt: "2026-10-18T10:00:00.000Z" }]);
-    expect(yield* inline).toBe(1);
-    const after = yield* stored;
-    expect(after.slice(0, -1)).toEqual(before.slice(0, -1));
-    expect(after.at(-1)?.payload).toContain('"resent":true');
-    yield* workOnce();
-    expect(yield* conversation).toEqual(built);
-
-    yield* reprocessArchive();
-    const [segment] = yield* db.select({ records: recordSegments.records }).from(recordSegments);
-    expect(segment?.records).toBe(records.length - 1);
-  },
-);
-
-dbTest(
-  "reprocessing trims sealed records, and deleting the conversation removes its segments",
-  function* () {
-    yield* ingest(codexRecords()).pipe(Effect.provideService(Normalizers, yield* untrimmedCodex));
-    yield* workOnce();
-    const before = yield* stored;
-    const built = yield* conversation;
-    yield* sealIdle(0);
-
-    expect((yield* reprocessArchive()).trimmed).toBeGreaterThan(0);
-    yield* workOnce();
-    const after = yield* stored;
-    expect(after.map((row) => row.hash)).toEqual(before.map((row) => row.hash));
-    expect(after.some((row) => row.payload.includes("encrypted_content"))).toBe(false);
-    expect(yield* conversation).toEqual(built);
-
-    yield* deleteConversation((yield* theConversation).id);
-    expect(yield* rowCount(recordSegments)).toBe(0);
-    expect(yield* rowCount(sourceRecords)).toBe(0);
-  },
-);
-
-dbTest(
-  "a sealed conversation that receives a new record normalizes with it and leaves its sealed records as they are",
-  function* () {
-    const prompt = "please review the build output\n".repeat(40);
-    const first = userLine(sessionA, "build it");
-    const blob = {
-      type: "api-request-blob",
-      sessionId: sessionA,
-      hash: "b".repeat(64),
-      message: { role: "user", content: [{ type: "text", text: prompt }] },
-    };
-    const records = [
-      first,
-      wireRecord("claude", first.streamId, "100", JSON.stringify(blob)),
-      userLine(sessionA, prompt, 5000),
-    ];
-    yield* ingest(records.slice(0, 2));
-    yield* workOnce();
-    expect(yield* sealIdle(0)).toEqual({ conversations: 1, records: 2 });
-
-    yield* ingest(records.slice(2));
-    yield* normalizeConversation("claude", sessionA);
-    const expected = claudeNormalizer.normalize(sessionA, records);
-    expect((yield* conversation).messages.map((message) => message.key)).toEqual(
-      expected?.messages.map((message) => message.messageKey) ?? [],
-    );
-    expect((yield* stored).map((row) => row.payload)).toEqual(
-      records.map((record) => record.payload),
-    );
-  },
-);
-
-dbTest("a sealed conversation whose segment compresses poorly reads back", function* () {
-  for (let line = 0; line < 4; line++)
-    yield* ingest([userLine(sessionA, randomBytes(4_500_000).toString("base64"), line)]);
-  yield* workOnce();
-  expect(yield* sealIdle(0)).toEqual({ conversations: 1, records: 4 });
-
-  yield* normalizeConversation("claude", sessionA);
-  expect((yield* theConversation).messageCount).toBe(4);
-});
-
-dbTest("a conversation that received records after the idle listing stays unsealed", function* () {
-  const records = codexRecords();
-  yield* ingest(records);
-
-  expect(yield* sealConversation("codex", codexKey, 0)).toBe(0);
-  yield* workOnce();
-  expect(yield* sealConversation("codex", codexKey, 1)).toBe(0);
-  expect(yield* sealConversation("codex", codexKey, 0)).toBe(records.length);
-});

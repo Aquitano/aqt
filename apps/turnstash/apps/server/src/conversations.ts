@@ -54,8 +54,7 @@ import {
   unknownProject,
 } from "./filters.ts";
 import { commitsForConversation } from "./git.ts";
-import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
-import { deleteConversationSegments } from "./segments.ts";
+import { executionsOf, restoreParts } from "./message-parts.ts";
 import { activeCatalog, costBreakdown } from "./valuation.ts";
 
 const tokens = (count: SQLWrapper) => sql`coalesce(sum(${count}), 0)`.mapWith(Number);
@@ -303,7 +302,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
       role: messages.role,
       parentMessageKey: messages.parentMessageKey,
       createdAt: messages.createdAt,
-      ...messageContent,
+      parts: messages.parts,
     })
     .from(messages)
     .where(
@@ -360,10 +359,10 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
   const requestsByMessage = Map.groupBy(requests, ({ request }) => request.messageKey);
   return {
-    items: page.map(({ body, ...row }) => ({
+    items: page.map((row) => ({
       ...row,
       createdAt: row.createdAt.toISOString(),
-      parts: restoreParts({ body, parts: row.parts }, inputs, omitDetails),
+      parts: restoreParts(row.parts, inputs, omitDetails),
       requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
     })),
     toolExecutions: tools.map(({ deferred: outputDeferred, ...tool }) => ({
@@ -469,7 +468,6 @@ export const deleteConversation = Effect.fn("Conversations.delete")(function* (i
             eq(sourceRecords.conversationKey, row.conversationKey),
           ),
         );
-      yield* deleteConversationSegments(row.provider, row.conversationKey);
       yield* tx.delete(conversations).where(eq(conversations.id, id));
       yield* deleteUnlinkedBlobs();
     }),

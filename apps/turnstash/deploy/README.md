@@ -166,7 +166,16 @@ Check the dashboard and run an agent sync. Migrations can change the database ir
 
 Stop older servers before the upgrade. They can change conversations and prices without updating the new usage summaries. If an older server wrote to the upgraded database, stop it and [reprocess the archive](#reprocess-the-archive). Wait for the worker to finish before relying on the totals.
 
-Version 0.12.0 stores record hashes as bytes and no longer stores a cost breakdown per request. Its migration rewrites `source_records`, `valuations` and `model_requests`, which also returns the space that sealed records left behind. It locks those tables until it finishes. Check the free disk space first. The migration needs room for a compact copy of the tables and their indexes, plus one or two GB for the write-ahead log. If few records are sealed yet, the copy can be as large as the tables are now. Older images cannot read the result.
+Version 0.12.0 stores record hashes as bytes and no longer stores a cost breakdown per request. Its migration rewrites `source_records`, `valuations` and `model_requests`. It locks those tables until it finishes. Check the free disk space first. The migration needs room for a compact copy of the tables and their indexes, plus one or two GB for the write-ahead log. The copy can be as large as the tables are now. Older images cannot read the result.
+
+Version 0.14.0 writes the raw records that 0.11 to 0.13 packed back into `source_records` as plain text. Before upgrading, back up the database and check that the disk has the space this prints, plus 2 GB for the write-ahead log. Plain records take about four times the space of packed ones:
+
+```sh
+turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_size_pretty(5 * pg_total_relation_size('"'record_segments'"'))"'
+df -h
+```
+
+The server unpacks one packed segment at a time and checks it before it deletes the packed copy. You can stop it at any point and it goes on at the next start. Until the last segment is done, version 0.13 can still use the database. If a segment cannot be read, the server keeps it, names it in the log and does not start; go back to 0.13 in that case. After the last segment, a migration drops the packed table, and older images can no longer read the database.
 
 The server answers only after the migration. With several GB in `source_records` that can take longer than the two minutes its health check allows, and `up --wait` then reports the container as unhealthy. Leave it running and follow `turnstash_compose logs -f server` until it prints `Listening on`.
 
@@ -184,7 +193,7 @@ turnstash_compose up -d --wait --wait-timeout 300
 
 Totals are incomplete until the worker finishes. See the [main README](../README.md#server) for what reprocessing keeps.
 
-Once `dirty_conversations` is empty, return the space freed by trimmed records and rebuilt conversations to the file system. The same applies after the first start on a version that seals idle conversations: the first hourly run seals everything that is idle and then logs `sealed idle conversations`, after which the vacuum pays off. `VACUUM FULL` rewrites each table and its indexes, including the search index, and locks the table while it runs. It needs free space for a full copy of the largest table and its indexes. It also clears each table's visibility map, and without one Postgres reads table rows for counts that an index could answer. A plain `VACUUM (ANALYZE)` rebuilds the maps and can run while the server is up:
+Once `dirty_conversations` is empty, return the space freed by trimmed records and rebuilt conversations to the file system. `VACUUM FULL` rewrites each table and its indexes, including the search index, and locks the table while it runs. It needs free space for a full copy of the largest table and its indexes. It also clears each table's visibility map, and without one Postgres reads table rows for counts that an index could answer. A plain `VACUUM (ANALYZE)` rebuilds the maps and can run while the server is up:
 
 ```sh
 turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM dirty_conversations"'

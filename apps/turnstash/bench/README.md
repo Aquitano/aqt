@@ -37,4 +37,4 @@ Run it on both commits with the same flags and compare the two summaries. Look a
 
 Some problems need more data. The worker prices 2,000 requests at a time, so use at least `--size 100m` to see how it handles a conversation larger than that.
 
-The run does not seal old records, because the server does that only days after they arrive. It also does not measure reads while the worker is busy.
+The run does not measure reads while the worker is busy.

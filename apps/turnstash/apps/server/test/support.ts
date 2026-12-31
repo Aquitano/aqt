@@ -205,19 +205,26 @@ export const insertConversation = (row: Partial<typeof schema.conversations.$inf
 
 export const insertMessages = (
   conversationId: string,
-  rows: ReadonlyArray<Partial<typeof schema.messages.$inferInsert>>,
+  rows: ReadonlyArray<
+    Partial<Omit<typeof schema.messages.$inferInsert, "parts">> & {
+      /** A text part without its own text is the whole text of the message. */
+      readonly parts?: ReadonlyArray<schema.StoredPart | { readonly type: "text" }>;
+    }
+  >,
 ) =>
   Effect.flatMap(Db, (db) =>
     db.insert(schema.messages).values(
-      rows.map((row, seq) => ({
+      rows.map(({ parts = [], ...row }, seq) => ({
         conversationId,
         messageKey: `message-${seq}`,
         seq,
         role: "assistant" as const,
         createdAt: at,
-        parts: [],
         text: "",
         ...row,
+        parts: parts.map((part) =>
+          part.type === "text" && !("text" in part) ? { ...part, text: row.text ?? "" } : part,
+        ),
       })),
     ),
   );

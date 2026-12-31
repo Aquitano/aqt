@@ -6,7 +6,6 @@ import { deleteById } from "./admin.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { bookmarks, conversations, conversationTurns, messages } from "./db/schema.ts";
-import { messageContent, partTextOf } from "./message-parts.ts";
 import { scrubText } from "./scrub.ts";
 
 const bookmarkRows = (db: Db["Service"]) =>
@@ -14,7 +13,7 @@ const bookmarkRows = (db: Db["Service"]) =>
     .select({
       bookmark: bookmarks,
       conversationTitle: conversations.title,
-      ...messageContent,
+      parts: messages.parts,
       messageKey: messages.messageKey,
       turnExcerpt: sql<
         string | null
@@ -32,7 +31,6 @@ const bookmarkRows = (db: Db["Service"]) =>
 
 const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]): BookmarkView => {
   const { kind, messageKey, ...bookmark } = row.bookmark;
-  const textOf = partTextOf(row.body);
   return {
     ...bookmark,
     conversationTitle: row.conversationTitle,
@@ -41,7 +39,7 @@ const view = (row: Effect.Success<ReturnType<typeof bookmarkRows>>[number]): Boo
       kind === "turn"
         ? (row.turnExcerpt ?? "")
         : (row.parts ?? [])
-            .flatMap((part) => (part.type === "text" ? [textOf(part)] : []))
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("\n")
             .slice(0, 240),
     available:

@@ -12,7 +12,6 @@ import {
   type NormalizedToolExecution,
   type ProviderId,
   RecordKey,
-  type SourceRecordRow,
   StreamId,
   textOfParts,
 } from "@aqt/turnstash-core";
@@ -46,7 +45,6 @@ import { relinkConversations } from "./git.ts";
 import { storedPartsOf } from "./message-parts.ts";
 import { Normalizers } from "./registry.ts";
 import { scrubJson, scrubOptional, scrubText } from "./scrub.ts";
-import { payloadsOf } from "./segments.ts";
 import { normalizeFailures } from "./telemetry.ts";
 import { refreshMessageCounts, refreshUsage } from "./usage.ts";
 import { activeCatalog } from "./valuation.ts";
@@ -82,14 +80,13 @@ const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   conversationKey: string,
 ) {
   const db = yield* Db;
-  return yield* db
+  const rows = yield* db
     .select({
       id: sourceRecords.id,
       streamId: sourceStreams.streamId,
       machineId: sourceStreams.machineId,
       recordKey: sourceRecords.recordKey,
       payload: sourceRecords.payload,
-      segmentRef: sourceRecords.segmentRef,
       observedAt: sourceRecords.observedAt,
     })
     .from(sourceRecords)
@@ -97,6 +94,12 @@ const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
     .where(
       and(eq(sourceRecords.provider, provider), eq(sourceRecords.conversationKey, conversationKey)),
     );
+  return rows.map((row) => ({
+    ...row,
+    streamId: StreamId.make(row.streamId),
+    recordKey: RecordKey.make(row.recordKey),
+    observedAt: row.observedAt.toISOString(),
+  }));
 });
 
 const upsertConversationRow = Effect.fn("Normalize.upsertConversationRow")(function* (
@@ -260,7 +263,7 @@ const replaceMessages = Effect.fn("Normalize.replaceMessages")(function* (
             role: message.role,
             parentMessageKey: message.parentMessageKey ?? null,
             createdAt: new Date(message.createdAt),
-            parts: scrubJson(storedParts(message, text)),
+            parts: scrubJson(storedParts(message)),
             text: scrubText(text),
           };
         }),
@@ -492,14 +495,7 @@ export const normalizeConversation = Effect.fn("Normalize.conversation")(functio
     .where(and(eq(tombstones.provider, provider), eq(tombstones.conversationKey, conversationKey)));
   if (deleted.length > 0) return null;
   const records = yield* loadRecords(provider, conversationKey);
-  const payloads = yield* payloadsOf(records);
-  const rows = records.map((row): SourceRecordRow => ({
-    streamId: StreamId.make(row.streamId),
-    recordKey: RecordKey.make(row.recordKey),
-    payload: payloads.get(row.id) ?? "",
-    observedAt: row.observedAt.toISOString(),
-  }));
-  const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, rows);
+  const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, records);
   if (normalized === null) {
     yield* db
       .delete(conversations)

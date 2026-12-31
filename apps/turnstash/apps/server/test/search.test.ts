@@ -1,14 +1,10 @@
 import { expect } from "bun:test";
 
-import { textOfParts, type MessagePart } from "@aqt/turnstash-core";
 import { Effect } from "effect";
 
-import { createBookmark } from "../src/bookmarks.ts";
 import { getMessages, getToolOutput, projectKeys } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
-import { conversationMachines, messages, type StoredPart } from "../src/db/schema.ts";
-import { exportMarkdown } from "../src/markdown-export.ts";
-import { messageContent, storedPartsOf } from "../src/message-parts.ts";
+import { conversationMachines, type StoredPart } from "../src/db/schema.ts";
 import { search } from "../src/search.ts";
 import {
   dbTest,
@@ -21,7 +17,6 @@ import {
   machineA,
 } from "./support.ts";
 
-const at = new Date("2026-09-21T10:00:00Z");
 const hitsOf = (filter: Parameters<typeof search>[0]) =>
   Effect.map(search(filter), ({ hits }) => hits.map((hit) => hit.messageKey).toSorted());
 
@@ -81,8 +76,7 @@ dbTest(
     const target = "10 / & ? # +";
     const key = (index: number) => (index === 10 ? target : `message-${index}`);
     const parts = (index: number): ReadonlyArray<StoredPart> => {
-      if (index === 9) return [{ type: "text" }];
-      if (index === 11) return [{ type: "thinking" }];
+      if (index === 11) return [{ type: "thinking", text: key(index) }];
       return [{ type: "text", text: key(index) }];
     };
     yield* insertMessages(
@@ -150,110 +144,6 @@ dbTest(
     expect(tail.nextCursor).toBeNull();
     const missing = yield* getMessages(id, undefined, 6, { message: "missing" }).pipe(Effect.flip);
     expect(missing).toMatchObject({ entity: "message", id: "missing" });
-  },
-);
-
-dbTest(
-  "parts that borrow their text from the search column read back unchanged everywhere",
-  function* () {
-    const db = yield* Db;
-    const id = yield* insertConversation();
-    const thinking = `\u{1F9ED} weighing the options ${"carefully ".repeat(10)}`;
-    const answer = `The lighthouse \u{1F5FC} answer ${"repeats itself ".repeat(10)}`;
-    const input = { command: "ls lighthouse" };
-    const parts: ReadonlyArray<MessagePart> = [
-      { type: "thinking", text: thinking },
-      { type: "text", text: "short" },
-      { type: "text", text: answer },
-      { type: "text", text: answer },
-      { type: "tool_call", toolKey: "tool", name: "shell", input },
-    ];
-    const tool = {
-      toolKey: "tool",
-      messageKey: "answer",
-      name: "shell",
-      input,
-      output: null,
-      status: "ok" as const,
-    };
-    const text = [thinking, "short", answer, answer, "shell", input.command].join("\n");
-    const stored = storedPartsOf([tool])(
-      {
-        messageKey: "answer",
-        seq: 0,
-        role: "assistant",
-        createdAt: at.toISOString(),
-        parts,
-        text,
-      },
-      text,
-    );
-    expect(JSON.stringify(stored)).not.toContain("carefully");
-    expect(JSON.stringify(stored)).not.toContain("repeats");
-    yield* insertMessages(id, [
-      { messageKey: "answer", parts: stored, text },
-      { messageKey: "compass", parts: [{ type: "text" }], text: "compass" },
-    ]);
-    yield* insertTools(id, [tool]);
-
-    const [row] = yield* db.select(messageContent).from(messages).orderBy(messages.seq).limit(1);
-    expect(row?.body).toBe([thinking, "short", answer, answer].join("\n"));
-    const page = yield* getMessages(id, undefined, 10);
-    expect(page.items[0]?.parts).toEqual(parts);
-    const [hit] = (yield* search({ q: "compass", context: 1 })).hits;
-    expect(hit?.context?.[0]?.text).toBe(
-      ["[thinking]", "short", answer, answer, "shell"].join("\n"),
-    );
-    const { markdown } = yield* exportMarkdown(id, { selection: { kind: "conversation" } });
-    expect(markdown).toContain(["short", answer, answer].join("\n\n"));
-    const bookmark = yield* createBookmark({
-      conversationId: id,
-      target: { kind: "message", messageKey: "answer" },
-    });
-    expect(bookmark.excerpt).toBe(["short", answer, answer].join("\n").slice(0, 240));
-  },
-);
-
-dbTest(
-  "text behind a larger tool output keeps its copy, so reads do not fetch the output twice",
-  function* () {
-    const db = yield* Db;
-    const id = yield* insertConversation();
-    const output = `\u{1F5FC} ${"log line ".repeat(2_000)}`;
-    const note = `The note \u{1F9ED} after the output ${"goes on ".repeat(10)}`;
-    const answer = `The longer \u{1F5FC} answer ${"repeats itself ".repeat(2_000)}`;
-    const result: MessagePart = { type: "tool_result", toolKey: "unknown", output };
-    const partsOf: Record<string, ReadonlyArray<MessagePart>> = {
-      note: [result, { type: "text", text: note }],
-      answer: [
-        result,
-        { type: "text", text: note },
-        { type: "text", text: answer },
-        { type: "text", text: note },
-      ],
-    };
-    yield* insertMessages(
-      id,
-      Object.entries(partsOf).map(([messageKey, parts], seq) => {
-        const message = { messageKey, seq, role: "tool" as const, parts, text: textOfParts(parts) };
-        const store = storedPartsOf([]);
-        return {
-          ...message,
-          parts: store({ ...message, createdAt: at.toISOString() }, message.text),
-        };
-      }),
-    );
-
-    const rows = yield* db.select(messageContent).from(messages).orderBy(messages.seq);
-    expect(rows.map((row) => row.body)).toEqual([null, [output, note, answer, note].join("\n")]);
-    expect(JSON.stringify(rows[1]?.parts)).not.toContain("repeats");
-    const page = yield* getMessages(id, undefined, 10);
-    expect(page.items.map((item) => item.parts)).toEqual(Object.values(partsOf));
-    const bookmark = yield* createBookmark({
-      conversationId: id,
-      target: { kind: "message", messageKey: "note" },
-    });
-    expect(bookmark.excerpt).toBe(note);
   },
 );
 

@@ -14,6 +14,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { ServerConfig } from "../config.ts";
 import { createAnalytics, dropAnalytics } from "./analytics.ts";
+import { unpackSegments } from "./unpack.ts";
 
 export type Database = PgEffectDatabase<EffectPgQueryEffectHKT, EffectPgQueryResultHKT>;
 
@@ -24,8 +25,7 @@ export const PgLive = Layer.unwrap(
     PgClient.layer({
       url: config.databaseUrl,
       maxConnections: 10,
-      // A sealed segment holds up to 32M characters, and one that compresses poorly, such as records that still
-      // carry inline images, reads back larger than the driver's 16 MiB default.
+      // A packed segment that unpack.ts reads can be larger than the driver's 16 MiB default.
       maxMessageSize: 256 * 1024 * 1024,
       startupParameters: { statement_timeout: String(config.statementTimeoutMillis) },
     }),
@@ -42,6 +42,7 @@ const migrationLock = 7_365_742_019;
 // together would both apply the same migration, and an index build on a large table would hit the timeout.
 export const runMigrations = Effect.fn("Db.migrate")(function* () {
   const db = yield* PgDrizzle.makeWithDefaults();
+  yield* unpackSegments(db);
   yield* db.transaction(() =>
     Effect.gen(function* () {
       yield* db.execute(sql`SET LOCAL statement_timeout = 0`);

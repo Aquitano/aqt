@@ -3,7 +3,6 @@ import { Clock, Effect, Layer, Metric, Ref } from "effect";
 import { repeatInBackground } from "./background.ts";
 import { ServerConfig } from "./config.ts";
 import { hasDueConversations, normalizeDirty, queueStale } from "./normalize.ts";
-import { deleteUnreferencedSegments, sealIdle } from "./segments.ts";
 import { workerItems, workerPassMillis } from "./telemetry.ts";
 import { autoRefreshPricing, hasCatalogWork, pruneValuations, valuePending } from "./valuation.ts";
 
@@ -25,7 +24,7 @@ const hasWork = Effect.gen(function* () {
   return (yield* hasDueConversations()) || (yield* hasCatalogWork());
 }).pipe(Effect.withTracerEnabled(false));
 
-// Rebuilding or sealing a long conversation fills the heap with its transcript, and Bun keeps that memory while
+// Rebuilding a long conversation fills the heap with its transcript, and Bun keeps that memory while
 // the server idles until the next sync.
 const releaseMemory = Effect.sync(() => Bun.gc(true));
 
@@ -60,22 +59,6 @@ export const WorkerLive = Layer.effectDiscard(
       `${config.workerIntervalMillis} millis`,
       "worker pass failed",
     );
-  }),
-);
-
-// Conversations that stopped receiving records are sealed in the background.
-export const SealingLive = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const { sealAfterDays } = yield* ServerConfig;
-    if (sealAfterDays === 0) return;
-    const seal = Effect.gen(function* () {
-      const sealed = yield* sealIdle(sealAfterDays);
-      if (sealed.records > 0) yield* releaseMemory;
-      const dropped = yield* deleteUnreferencedSegments();
-      if (sealed.conversations > 0 || dropped > 0)
-        yield* Effect.logInfo("sealed idle conversations", { ...sealed, dropped });
-    });
-    yield* repeatInBackground(seal, "1 hour", "sealing failed");
   }),
 );
 

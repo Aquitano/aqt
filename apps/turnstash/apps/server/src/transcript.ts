@@ -12,7 +12,6 @@ import { Effect, Predicate, type Schema } from "effect";
 
 import { Db, inReadSnapshot } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
-import { messageContent, restoreParts } from "./message-parts.ts";
 
 const defaultItems = 10;
 // Long command output would otherwise fill every page.
@@ -37,7 +36,7 @@ const content = {
   seq: messages.seq,
   role: messages.role,
   createdAt: messages.createdAt,
-  ...messageContent,
+  parts: messages.parts,
 };
 
 export const messageRows = (where: SQL | undefined, order: ReadonlyArray<SQL>, limit: number) =>
@@ -71,7 +70,7 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
     (tool) => tool.messageKey,
   );
   return rows.map((row): ReadonlyArray<Passage> => {
-    const parts = restoreParts(row, new Map());
+    const { parts } = row;
     const order = parts.flatMap((part) => (part.type === "tool_call" ? [part.toolKey] : []));
     const calls = (tools.get(row.messageKey) ?? []).toSorted(
       (a, b) => order.indexOf(a.toolKey) - order.indexOf(b.toolKey),

@@ -112,11 +112,10 @@ const save = (conversationId: string, target: BookmarkTarget, note?: string) =>
   createBookmark({ conversationId, target, ...(note === undefined ? {} : { note }) });
 
 bookmarkTest(
-  "messages share repeated text and inputs with search and tool storage, and read back intact",
+  "messages leave the input of a call to its tool execution, and read back intact",
   function* (id) {
     const db = yield* Db;
     const stored = JSON.stringify(yield* db.select({ parts: messages.parts }).from(messages));
-    expect(stored).not.toContain("First question");
     expect(stored).not.toContain("echo ok");
     const page = yield* getMessages(id, undefined, 10);
     expect(page.items.map(({ parts }) => parts)).toEqual(

@@ -1,0 +1,247 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "3b3b511c-b81c-4820-8f59-7650ec5f4806",
+  "prevIds": [
+    "e04e9f0c-0c21-47f6-9db0-c405f63fca56"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "source_records"
+      ],
+      "writes": [
+        "s|fk|public.source_records.source_records_segment_ref_record_segments_id_fkey",
+        "n|fk|public.source_records.source_records_segment_ref_record_segments_id_fkey",
+        "e|fk|public.source_records.source_records_segment_ref_record_segments_id_fkey",
+        "n|con|public.source_records.source_records_segment_ref_record_segments_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.source_records",
+        "n|sch|public",
+        "e|col|public.source_records.segment_ref"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "record_segments"
+      ],
+      "writes": [
+        "s|tbl|public.record_segments",
+        "n|tbl|public.record_segments",
+        "e|tbl|public.record_segments",
+        "n|rel|public.record_segments",
+        "n|type|public.record_segments"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "source_records"
+      ],
+      "writes": [
+        "s|ck|public.source_records.source_records_payload_or_segment",
+        "n|ck|public.source_records.source_records_payload_or_segment",
+        "e|ck|public.source_records.source_records_payload_or_segment",
+        "n|con|public.source_records.source_records_payload_or_segment"
+      ],
+      "reads": [
+        "n|tbl|public.source_records",
+        "n|sch|public",
+        "e|col|public.source_records.payload",
+        "e|col|public.source_records.segment_ref"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "source_records",
+        "source_records_unsealed"
+      ],
+      "writes": [
+        "s|idx|public.source_records_unsealed",
+        "n|idx|public.source_records_unsealed",
+        "e|idx|public.source_records_unsealed",
+        "n|rel|public.source_records_unsealed"
+      ],
+      "reads": [
+        "e|tbl|public.source_records",
+        "n|sch|public",
+        "e|col|public.source_records.provider",
+        "e|col|public.source_records.conversation_key",
+        "e|col|public.source_records.ingested_at"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "source_records",
+        "source_records_segment"
+      ],
+      "writes": [
+        "s|idx|public.source_records_segment",
+        "n|idx|public.source_records_segment",
+        "e|idx|public.source_records_segment",
+        "n|rel|public.source_records_segment"
+      ],
+      "reads": [
+        "e|tbl|public.source_records",
+        "n|sch|public",
+        "e|col|public.source_records.segment_ref"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "conversations",
+        "cleaned_at"
+      ],
+      "writes": [
+        "s|col|public.conversations.cleaned_at",
+        "n|col|public.conversations.cleaned_at",
+        "e|col|public.conversations.cleaned_at"
+      ],
+      "reads": [
+        "n|tbl|public.conversations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "source_records",
+        "segment_ref"
+      ],
+      "writes": [
+        "s|col|public.source_records.segment_ref",
+        "n|col|public.source_records.segment_ref",
+        "e|col|public.source_records.segment_ref"
+      ],
+      "reads": [
+        "n|tbl|public.source_records",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "source_records",
+        "payload"
+      ],
+      "writes": [
+        "s|colprop|public.source_records.payload.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.source_records",
+        "n|sch|public",
+        "n|col|public.source_records.payload"
+      ],
+      "sqlHash": "34f51c42355bf279"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversations",
+        "name": "cleaned_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"record_segments\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"conversation_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"data\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"records\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"record_segments\",\"sealed_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"source_records\",\"segment_ref\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"record_segments_conversation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"source_records_unsealed\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"source_records_segment\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"source_records\",\"source_records_segment_ref_record_segments_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"record_segments\",\"record_segments_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"source_records\",\"source_records_payload_or_segment\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"source_records\",\"payload\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}

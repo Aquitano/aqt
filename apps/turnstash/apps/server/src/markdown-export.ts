@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
-import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
+import { executionsOf, restoreParts } from "./message-parts.ts";
 
 const escapeLabel = (value: string) =>
   value.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]<>#!|]/g, "\\$&");
@@ -80,7 +80,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
     ...new Set(anchors.flatMap((anchor) => (anchor.turnIndex === null ? [] : [anchor.turnIndex]))),
   ];
   const selected = yield* db
-    .select({ messageKey: messages.messageKey, role: messages.role, ...messageContent })
+    .select({ messageKey: messages.messageKey, role: messages.role, parts: messages.parts })
     .from(messages)
     .where(
       and(
@@ -102,7 +102,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
         .orderBy(asc(toolExecutions.startedAt), asc(toolExecutions.toolKey))
     : [];
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
-  const parsed = selected.map((row) => ({ ...row, parts: restoreParts(row, inputs) }));
+  const parsed = selected.map((row) => ({ ...row, parts: restoreParts(row.parts, inputs) }));
   const outputs = new Map(
     tools.flatMap((tool) => (tool.output === null ? [] : [[tool.toolKey, tool.output] as const])),
   );
