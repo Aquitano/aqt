@@ -38,11 +38,14 @@ const escapeXml = (value: string): string =>
 /** The words that start this CLI: the standalone executable, or Bun and the script. */
 export type ScheduleTarget = readonly [string, ...ReadonlyArray<string>];
 
+// Bun on Windows does not open /dev/null.
+const emptyFile = process.platform === "win32" ? "NUL" : "/dev/null";
+
 export const currentTarget = (): ScheduleTarget =>
   Bun.isStandaloneExecutable
     ? [process.execPath]
     : // As the script's first line has it, so no .env or bunfig.toml of the current folder is loaded.
-      [process.execPath, "--no-env-file", "--config=/dev/null", process.argv[1] ?? ""];
+      [process.execPath, "--no-env-file", `--config=${emptyFile}`, process.argv[1] ?? ""];
 
 const scheduleEnvironmentKeys = [
   "PATH",

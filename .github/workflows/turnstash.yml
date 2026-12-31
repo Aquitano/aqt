@@ -95,16 +95,16 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: bun -e 'import pkg from "./apps/turnstash/apps/agent/package.json"; if (process.env.RELEASE_TAG !== `turnstash/v${pkg.version}`) throw new Error("Release tag must match the agent package version")'
-      - name: Package and verify the standalone agent
+      - name: Build and verify the agent script
         run: |
           mkdir -p dist
-          bun pm --cwd apps/turnstash/apps/agent pack --filename "$PWD/dist/turnstash.tgz"
-          cp apps/turnstash/apps/agent/dist/turnstash.js dist/turnstash.js
-          package_test_dir=$(mktemp -d)
-          trap 'rm -rf "$package_test_dir"' EXIT
-          printf '{"private":true,"dependencies":{"@aqt/turnstash":"file:%s/dist/turnstash.tgz"}}\n' "$PWD" > "$package_test_dir/package.json"
-          bun install --cwd "$package_test_dir" --offline
-          TURNSTASH_CONFIG_DIR="$package_test_dir/config" TURNSTASH_STATE_DIR="$package_test_dir/state" "$package_test_dir/node_modules/.bin/turnstash" --help
+          bun run --cwd apps/turnstash/apps/agent build
+          install -m 755 apps/turnstash/apps/agent/dist/turnstash.js dist/turnstash.js
+          script_test_dir=$(mktemp -d)
+          trap 'rm -rf "$script_test_dir"' EXIT
+          cp dist/turnstash.js "$script_test_dir/turnstash"
+          cd "$script_test_dir"
+          TURNSTASH_CONFIG_DIR="$script_test_dir/config" TURNSTASH_STATE_DIR="$script_test_dir/state" ./turnstash --help
       - name: Build the executables that need no Bun
         run: |
           bun run --cwd apps/turnstash/apps/agent build:executables "$PWD/dist"
@@ -116,7 +116,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" --strip-components=1 -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/rcodesign" sign dist/turnstash-darwin-x64
           cd dist
-          sha256sum turnstash.js turnstash.tgz turnstash-* > SHA256SUMS
+          sha256sum turnstash.js turnstash-* > SHA256SUMS
       # Only a release needs them, and they are half a gigabyte.
       - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/turnstash/v')
@@ -124,7 +124,6 @@ jobs:
           name: turnstash-agent
           path: |
             dist/turnstash.js
-            dist/turnstash.tgz
             dist/turnstash-*
             dist/SHA256SUMS
           if-no-files-found: error
@@ -204,4 +203,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" dist/turnstash.js dist/turnstash.tgz dist/turnstash-* dist/SHA256SUMS --verify-tag --latest=false --title "turnstash ${RELEASE_TAG#turnstash/v}" --generate-notes
+        run: gh release create "$RELEASE_TAG" dist/turnstash.js dist/turnstash-* dist/SHA256SUMS --verify-tag --latest=false --title "turnstash ${RELEASE_TAG#turnstash/v}" --generate-notes
