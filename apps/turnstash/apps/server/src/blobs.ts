@@ -40,7 +40,7 @@ const pathOf = (directory: string, sha256: string) => join(directory, sha256.sli
 const writeFile = (path: string, data: Uint8Array) =>
   attempt(async () => {
     const folder = dirname(path);
-    const isNew = (await mkdir(folder, { recursive: true })) !== undefined;
+    await mkdir(folder, { recursive: true });
     const file = await open(`${path}.tmp`, "w", 0o600);
     try {
       await file.writeFile(data);
@@ -51,7 +51,7 @@ const writeFile = (path: string, data: Uint8Array) =>
     await rename(`${path}.tmp`, path);
     // The new name has to survive a power cut too. Windows cannot open a folder.
     if (process.platform === "win32") return;
-    for (const changed of isNew ? [folder, dirname(folder)] : [folder]) {
+    for (const changed of [folder, dirname(folder)]) {
       const parent = await open(changed, "r");
       await parent.sync().finally(() => parent.close());
     }
