@@ -10,6 +10,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",
     "reprocess": "bun src/reprocess-main.ts",
+    "eval:find": "bun evals/find/run.ts",
+    "eval:playtest": "bun evals/playtest/run.ts",
     "clean:preview": "bun src/clean-preview-main.ts",
     "shrink-images": "bun src/shrink-images-main.ts",
     "typecheck": "tsc --noEmit",
