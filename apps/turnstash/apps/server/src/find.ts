@@ -56,6 +56,8 @@ const fillers = new Set(
 export const wordsOf = (query: string): ReadonlyArray<string> => {
   const byKey = new Map(
     query
+      // A Mac writes the umlaut of a file name as two characters.
+      .normalize("NFC")
       // A backslash separates the folders of a Windows path.
       .split(/[\s\\]+/)
       .map((word) =>
