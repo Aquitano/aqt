@@ -75,7 +75,7 @@ const requestColumns = columnsExcept(modelRequests, [
 ]);
 const turnColumns = columnsExcept(conversationTurns, ["conversationId", "turnIndex"]);
 
-const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
+export const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   provider: ProviderId,
   conversationKey: string,
 ) {
@@ -136,6 +136,7 @@ const upsertConversationRow = Effect.fn("Normalize.upsertConversationRow")(funct
     requestCount: normalized.requests.length,
     parserVersion,
     normalizedAt: sql`now()`,
+    cleanedAt: null,
   };
   const [row] = yield* db
     .insert(conversations)
@@ -456,7 +457,7 @@ const replaceLimits = Effect.fn("Normalize.replaceLimits")(function* (
   }
 });
 
-const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
+export const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   provider: ProviderId,
   normalized: NormalizedConversation,
   parserVersion: number,

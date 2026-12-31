@@ -70,6 +70,20 @@ The collector trims repeated data before queueing each changed record. Codex kee
 
 Records and messages are stored as plain text, which Postgres compresses by itself.
 
+### Clean old sessions
+
+The server can cut what an agent no longer needs out of old sessions. This is off by default and only changes what the server stores, never a file on the machine that sent it. `CLEAN_AFTER_DAYS=14` turns it on for sessions that ended, and last received a record, at least 14 days ago. An hourly job then removes:
+
+- **Files and search results** that `Read`, `Grep`, `cat`, `rg`, `git diff` and the like returned, over 512 characters.
+- **Long output of other commands that worked**, over 4,096 characters. The first 256 and the last 2,048 stay.
+- **Internal provider records** that TurnStash never shows: Claude Code's API request logs and thinking signatures, and Codex's compaction and event records, which mostly repeat other records.
+
+A note with the size and the date takes the place of each cut. The session still lists, opens and prices as before: prompts, replies, reasoning, tool calls and their input, edits, failed calls, and output that names an error stay whole, so search finds the same sessions. What MCP servers, web tools and subagents returned stays too. The server parses each session before and after, and keeps it whole when anything but that output would differ.
+
+Reprocessing keeps the cuts, and so does syncing the session again, because the server still knows each record by its original hash. New messages in a cleaned session are kept in full until it is idle again. If the source rewrites a record, the new version is stored whole and cut later.
+
+There is no way back, and once you delete a session locally the server has the only copy. [See what would go](deploy/README.md#clean-old-sessions) before you turn it on.
+
 ## Plan limits
 
 The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times, plan tier and a hash of the account ids from it, and never reads an OAuth token. The server therefore holds no provider credentials. When readings name several accounts of a provider, the page shows each on its own. A Codex reading belongs to the account that created the session, because the transcript names no other. Neither requests nor plan prices name an account, so the cost and expired value of a window are unknown while a provider has several.

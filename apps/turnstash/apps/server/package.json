@@ -10,6 +10,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",
     "reprocess": "bun src/reprocess-main.ts",
+    "clean:preview": "bun src/clean-preview-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

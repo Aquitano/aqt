@@ -11,4 +11,5 @@ export const isSearchedOutput = (table: SQL) =>
   sql`(${table}.status = 'error' or (${table}.output ~* ${sql.raw(`'${errorText}'`)} and ${table}.output !~ ${sql.raw(`'${lookupText}'`)}))`;
 
 const [error, lookup] = [new RegExp(errorText, "i"), new RegExp(lookupText)];
-export const showsError = (output: string) => error.test(output) && !lookup.test(output);
+export const namesError = (output: string) => error.test(output);
+export const showsError = (output: string) => namesError(output) && !lookup.test(output);

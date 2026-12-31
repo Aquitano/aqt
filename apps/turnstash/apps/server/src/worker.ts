@@ -1,6 +1,7 @@
 import { Clock, Effect, Layer, Metric, Ref } from "effect";
 
 import { repeatInBackground } from "./background.ts";
+import { cleanIdle } from "./clean.ts";
 import { ServerConfig } from "./config.ts";
 import { hasDueConversations, normalizeDirty, queueStale } from "./normalize.ts";
 import { workerItems, workerPassMillis } from "./telemetry.ts";
@@ -24,7 +25,7 @@ const hasWork = Effect.gen(function* () {
   return (yield* hasDueConversations()) || (yield* hasCatalogWork());
 }).pipe(Effect.withTracerEnabled(false));
 
-// Rebuilding a long conversation fills the heap with its transcript, and Bun keeps that memory while
+// Rebuilding or cleaning a long conversation fills the heap with its transcript, and Bun keeps that memory while
 // the server idles until the next sync.
 const releaseMemory = Effect.sync(() => Bun.gc(true));
 
@@ -59,6 +60,21 @@ export const WorkerLive = Layer.effectDiscard(
       `${config.workerIntervalMillis} millis`,
       "worker pass failed",
     );
+  }),
+);
+
+// Off unless the deployment sets CLEAN_AFTER_DAYS, because what it removes is gone.
+export const CleaningLive = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { cleanAfterDays } = yield* ServerConfig;
+    if (cleanAfterDays === 0) return;
+    const clean = Effect.gen(function* () {
+      const cleaned = yield* cleanIdle(cleanAfterDays);
+      if (cleaned.sessions === 0) return;
+      yield* releaseMemory;
+      yield* Effect.logInfo("cleaned old sessions", cleaned);
+    });
+    yield* repeatInBackground(clean, "1 hour", "cleaning failed");
   }),
 );
 
