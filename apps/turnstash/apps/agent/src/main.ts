@@ -136,7 +136,7 @@ const describePush = (summary: PushSummary): Summary => {
 const describeLost = (lost: number) =>
   lost === 0
     ? null
-    : `${mark.warn} ${count(lost, "image")} cannot be sent: the session is gone or changed, or a proxy refuses the size`;
+    : `${mark.warn} ${count(lost, "image")} cannot be sent: the session is gone or changed, the server lacks its record, or a proxy refuses the size`;
 
 const describeImages = ({ sent, bytes, waiting, lost, error }: ImageSyncSummary): Summary => [
   sent === 0 ? "No new images" : `Sent ${count(sent, "image")} (${formatBytes(bytes)})`,

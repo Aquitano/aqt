@@ -160,10 +160,14 @@ export const ingestGroup = HttpApiGroup.make("ingest")
       success: IngestResult,
       error: BadRequest,
     }),
-    // Names the images of records already sent, and answers which of them the server lacks.
+    // Names the images of records already sent, and answers which of them the server lacks. It cannot take an
+    // unknown one, because it does not have the record, as after the restore of an older database.
     HttpApiEndpoint.post("linkImages", "/images", {
       payload: ImageBatch,
-      success: Schema.Struct({ missing: Schema.Array(ContentHash) }),
+      success: Schema.Struct({
+        missing: Schema.Array(ContentHash),
+        unknown: Schema.Array(ContentHash),
+      }),
       error: BadRequest,
     }),
     HttpApiEndpoint.put("pushImage", "/images/:sha256", {

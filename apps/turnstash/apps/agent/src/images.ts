@@ -116,12 +116,14 @@ const sendImages = Effect.fn("Images.send")(function* (
     const last = page.at(-1);
     if (last === undefined) return;
     after = last.id;
-    const { missing } = yield* client.ingest.linkImages({
+    const { missing, unknown } = yield* client.ingest.linkImages({
       payload: { machineId, records: page },
     });
     const wanted = new Set(missing);
+    const untaken = new Set(unknown);
     for (const { images } of page)
-      for (const { sha256 } of images) if (!wanted.has(sha256)) yield* handle(sha256);
+      for (const { sha256 } of images)
+        if (!wanted.has(sha256) && !untaken.has(sha256)) yield* handle(sha256);
     const open = page.filter(({ images }) => images.some(({ sha256 }) => wanted.has(sha256)));
     if (open.length > 0) sources ??= yield* sourcesOf(host);
 
@@ -173,7 +175,8 @@ const sendImages = Effect.fn("Images.send")(function* (
       (records) => (records[0] === undefined ? Effect.void : sendStream(records, records[0])),
       { concurrency: 4, discard: true },
     );
-    const left = (record: PendingRecord) => record.images.some(({ sha256 }) => wanted.has(sha256));
+    const left = (record: PendingRecord) =>
+      record.images.some(({ sha256 }) => wanted.has(sha256) || untaken.has(sha256));
     yield* state.settleImages(
       page.filter((record) => !left(record)).map(({ id }) => id),
       page.filter(left).map(({ id }) => id),
