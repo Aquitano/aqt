@@ -44,7 +44,7 @@ Does a model look when it should, stop in time, and answer correctly? It gets th
 bun run eval:playtest --out evals/runs/check --case never-happened --samples 1
 ```
 
-It needs [Pi](https://pi.dev), signed in to the providers of the models. `--model` takes any of Pi's models, separated by commas, and defaults to DeepSeek V4.1 Flash and GPT-6.2 Sol. A name without a thinking level gets `:medium`. A run with 3 samples takes about two minutes and costs about $0.05 for DeepSeek and $0.20 for Sol. Answers vary: with `--samples 8`, two runs of DeepSeek on the same code were 7 of 152 answers apart, so do not believe less than that. A case passes when more than half of its samples do.
+It needs [Pi](https://pi.dev), signed in to the providers of the models. `--model` takes any of Pi's models, separated by commas, and defaults to DeepSeek V4.1 Flash and GPT-6.2 Sol. A name without a thinking level gets `:medium`. A run with 3 samples takes about two minutes and costs about $0.05 for DeepSeek and $0.20 for Sol. Answers vary: with `--samples 8`, two runs of DeepSeek on the same code were 8 of 152 answers apart, so do not believe less than that. A case passes when more than half of its samples do.
 
 The model gets a fixed system prompt, the two tools and an empty folder: no shell, no files, and no instructions, skills, extensions or MCP servers of yours. [pi-extension.ts](playtest/pi-extension.ts) stops Pi before it sends a request that offers any other tool, and that ends the run. The server listens on this machine only and wants a token that each run makes up.
 
