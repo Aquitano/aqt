@@ -529,7 +529,8 @@ dbTest(
     );
     yield* ingest([]);
     yield* a.connect;
-    yield* a.write(sessions[0], line(sessions[0], "first", [imageBlock(bad)]));
+    const uses = ["one", "two", "three"].map((id) => line(sessions[0], id, [imageBlock(bad)]));
+    yield* a.write(sessions[0], ...uses);
     yield* a.run("sync");
     yield* a.write(sessions[1], line(sessions[1], "second", [imageBlock(good)]));
     expect(yield* a.run("sync")).toContain("Could not send images");
