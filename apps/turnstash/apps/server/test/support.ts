@@ -81,22 +81,21 @@ export const resetDatabase = Effect.gen(function* () {
   yield* ensureBundledCatalog();
 });
 
+/** Runs an effect against an empty, migrated database. */
+export const withEmptyDatabase = <A, E>(
+  effect: Effect.Effect<A, E, TestServices | Scope.Scope>,
+  overrides?: Overrides,
+) =>
+  Effect.runPromise(
+    Effect.andThen(resetDatabase, Effect.scoped(effect)).pipe(Effect.provide(TestLayer(overrides))),
+  );
+
 /** A test whose body runs as an Effect against an empty, migrated database. */
 export const dbTest = (
   name: string,
   body: () => Generator<Effect.Effect<unknown, unknown, TestServices | Scope.Scope>, void, never>,
   { overrides, timeout = 30_000 }: { overrides?: Overrides; timeout?: number } = {},
-) =>
-  test(
-    name,
-    () =>
-      Effect.runPromise(
-        Effect.andThen(resetDatabase, Effect.scoped(Effect.gen(body))).pipe(
-          Effect.provide(TestLayer(overrides)),
-        ),
-      ),
-    timeout,
-  );
+) => test(name, () => withEmptyDatabase(Effect.gen(body), overrides), timeout);
 
 export const machineA = MachineId.make("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 export const machineB = MachineId.make("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");

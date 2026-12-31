@@ -13,6 +13,7 @@ DerivedData/
 *.xcodeproj/
 xcuserdata/
 perf-results/
+apps/turnstash/apps/server/evals/runs/
 .claude/worktrees/
 coverage/
 .build/
