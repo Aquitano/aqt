@@ -661,9 +661,13 @@ dbTest(
       .where(eq(conversations.provider, "claude"));
     const shown = yield* a.run("read", session!.id);
     expect(shown).toContain(`[image ${sha256Hex(pasted).slice(0, 16)}]`);
+    expect(shown).toContain(`[image ${sha256Hex(mentioned).slice(0, 16)}]`);
     expect(shown).toContain("/p/render.png");
     expect(shown).toContain("[image, not stored]");
     expect(shown).not.toContain(sha256Hex(opened).slice(0, 16));
+    // As after a restore without the files.
+    yield* Effect.promise(() => rm(fileOf(sha256Hex(pasted))));
+    expect(yield* a.run("read", session!.id)).not.toContain(sha256Hex(pasted).slice(0, 16));
   },
   { timeout: 60_000 },
 );

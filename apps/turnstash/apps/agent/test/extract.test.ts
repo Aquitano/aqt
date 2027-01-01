@@ -66,6 +66,26 @@ test("a last line without a line break is read once it is whole, and once only",
     }
   }));
 
+test("a file read while it grows gives the records and checkpoint of the whole file", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "session.jsonl");
+    const bytes = Buffer.from('{"text":"é😀"}\r\n\r\nnot json\n{"b":"\\r\\n"}\r\n{"c":1}');
+    await Bun.write(path, bytes);
+    const whole = await readJsonl(path, { byteOffset: 0 });
+    expect(whole.records).toHaveLength(4);
+    for (let cut = 0; cut <= bytes.length; cut += 1) {
+      await Bun.write(path, bytes.subarray(0, cut));
+      const first = await readJsonl(path, { byteOffset: 0 });
+      await Bun.write(path, bytes);
+      const second = await readJsonl(path, first.checkpoint);
+      expect({ cut, records: [...first.records, ...second.records] }).toEqual({
+        cut,
+        records: [...whole.records],
+      });
+      expect(second.checkpoint).toEqual(whole.checkpoint);
+    }
+  }));
+
 test("file extraction bounds each read and skips a line too large to send once it is complete", () =>
   withDirectory(async (directory) => {
     const path = join(directory, "session.jsonl");
