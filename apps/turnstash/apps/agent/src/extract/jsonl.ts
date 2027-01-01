@@ -232,7 +232,8 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       bytes.length <= limits.maxBytes &&
       BigInt(start + bytes.length) === file.size
     ) {
-      const payload = decoder.decode(tail);
+      // The line feed of a CRLF can still be on its way.
+      const payload = decoder.decode(tail.at(-1) === 0x0d ? tail.subarray(0, -1) : tail);
       if (parseJsonObject(payload) !== undefined) {
         records.push({ streamId, recordKey: RecordKey.make(String(start + lineStart)), payload });
         lineStart = bytes.length;
