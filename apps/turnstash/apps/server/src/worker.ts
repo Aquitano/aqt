@@ -1,6 +1,7 @@
 import { Clock, Effect, Layer, Metric, Ref } from "effect";
 
 import { repeatInBackground } from "./background.ts";
+import { deleteUnlinkedBlobs, moveBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { hasDueConversations, normalizeDirty, queueStale } from "./normalize.ts";
 import { deleteUnreferencedSegments, sealIdle } from "./segments.ts";
@@ -77,6 +78,16 @@ export const SealingLive = Layer.effectDiscard(
     });
     yield* repeatInBackground(seal, "1 hour", "sealing failed");
   }),
+);
+
+export const FilesLive = Layer.effectDiscard(
+  repeatInBackground(
+    Effect.andThen(deleteUnlinkedBlobs().pipe(Effect.ignore({ log: true })), moveBlobs()).pipe(
+      Effect.tapErrorTag("FileError", (error) => Effect.logError("FILES_DIR failed", error)),
+    ),
+    "1 hour",
+    "moving or deleting files failed",
+  ),
 );
 
 const logUpstreamFailure = (error: { readonly message: string }) =>

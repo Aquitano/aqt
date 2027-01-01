@@ -1,10 +1,11 @@
 import { Predicate, Result, Schema } from "effect";
 
 import { sha256Hex } from "./hash.ts";
+import type { ImageReference } from "./images.ts";
 import { isJsonArray, isJsonObject, jsonStringAt, parseJson } from "./json.ts";
 import { ContentHash } from "./records.ts";
 
-// The agent sends the digest without the bytes. In storage a digest always names a linked file.
+// The agent sends the digest without the bytes, and uploads the file on its own.
 export const OmittedBlob = Schema.Struct({
   omitted: Schema.Literal("base64"),
   bytes: Schema.Natural,
@@ -22,16 +23,7 @@ const isBase64Text = (value: string): boolean =>
   (value.length % 4 === 0 || (!value.endsWith("=") && value.length % 4 !== 1));
 const mediaTypeKeys = ["mediaType", "mimeType", "media_type", "mime_type", "mime"];
 
-const decodedBytes = (base64: string): number =>
-  Math.floor((base64.replace(/=+$/, "").length * 3) / 4);
-
 type MarkerOf = (base64: string, mediaType: string | undefined) => OmittedBlob;
-
-const markerOf: MarkerOf = (base64, mediaType) => ({
-  omitted: "base64",
-  bytes: decodedBytes(base64),
-  ...(mediaType === undefined || mediaType === "" ? {} : { mediaType }),
-});
 
 // Claude image and document sources ({type: "base64", data}), Claude Read results ({base64}), MCP and Pi
 // images ({data, mimeType}) and data: URIs. Thinking signatures are base64 too and are kept, so a blob is
@@ -59,6 +51,7 @@ const encodedBody = String.raw`[\w+/%-]+(?:[ \t]*\r?\n[ \t]*[\w+/%-]+)*={0,2}`;
 const imagePrefix = /data:image\/[\w.+-]+(?:;[^;,\s]+)*;base64,(?:[ \t]*\r?\n[ \t]*)?/i;
 const base64Uri = new RegExp(imagePrefix.source + encodedBody, "gi");
 const imageUri = new RegExp(`^(${imagePrefix.source})(${encodedBody})$`, "i");
+const svgUri = /^data:image\/svg\+xml(?:;(?!base64)[^;,\s]*)*,([^]*)$/i;
 const imageData = /data:image\/[\w.+-]+(?:;[^,\s]*)?,(?:<svg\b[\s\S]*?<\/svg>|[^\s"'<>()[\]{}]+)/gi;
 const encodedImage = new RegExp(
   String.raw`(?<![\w+/-])(?:${imageSignature.source})${encodedBody}`,
@@ -139,6 +132,12 @@ const blobReference = (bytes: Uint8Array, mediaType: string | undefined) => ({
   ...(mediaType ? { mediaType } : {}),
 });
 
+const imageReference = (data: Uint8Array, mediaType: string | undefined, keep?: KeepImage) => {
+  const reference = blobReference(data, mediaType);
+  keep?.(reference.sha256, data);
+  return reference;
+};
+
 const imageTrailers = [
   [/^iVBORw0KGgo/, Uint8Array.of(0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82)],
   [/^R0lGOD[dl]h/, Uint8Array.of(0, 0x3b)],
@@ -195,14 +194,24 @@ const afterImage = (encoded: string): string | undefined => {
   return undefined;
 };
 
-const imageMarker = (uri: string) => {
+/** Receives the bytes of every image that a marker replaces. */
+export type KeepImage = (sha256: string, data: Uint8Array) => void;
+
+const imageMarker = (uri: string, keep?: KeepImage) => {
+  const svg = svgUri.exec(uri)?.[1];
+  if (svg !== undefined) {
+    const text = Result.getOrUndefined(Result.try(() => decodeURIComponent(svg)));
+    return text !== undefined && /^\s*<[^]*>\s*$/.test(text)
+      ? imageReference(Buffer.from(text), "image/svg+xml", keep)
+      : undefined;
+  }
   const match = imageUri.exec(uri);
   const encoded = match?.[2];
   if (!match || !encoded || afterImage(uri)) return undefined;
   const body = decodeBody(encoded);
   if (!body) return undefined;
   const mime = match[1]?.slice(5).split(";", 1)[0]?.toLowerCase();
-  return isBase64Text(body) ? blobReference(Buffer.from(body, "base64"), mime) : undefined;
+  return isBase64Text(body) ? imageReference(Buffer.from(body, "base64"), mime, keep) : undefined;
 };
 
 type ImageMode = "reference" | "placeholder";
@@ -211,12 +220,16 @@ const withoutImages = (
   value: Schema.Json,
   fields: MapFields,
   mode: ImageMode,
+  keep?: KeepImage,
   inImage = false,
 ): Schema.Json => {
   if (Predicate.isString(value))
-    return (mode === "reference" ? imageMarker(value) : undefined) ?? omitInlineImages(value, mode);
+    return (
+      (mode === "reference" ? imageMarker(value, keep) : undefined) ??
+      omitInlineImages(value, mode, keep)
+    );
   if (isJsonArray(value))
-    return fields(value, (_, item) => withoutImages(item, fields, mode, inImage));
+    return fields(value, (_, item) => withoutImages(item, fields, mode, keep, inImage));
   if (!isJsonObject(value)) return value;
   const type = jsonStringAt(value, "type", "kind");
   const mime =
@@ -234,12 +247,12 @@ const withoutImages = (
       (image && imageFields.has(key)) ||
       (key === "result" && type === "image_generation_call") ||
       (image && (key === "value" || key === "result") && (base64 || isJsonArray(item))) ||
-      ((key === "data" || key === "base64") &&
+      ((key === "data" || key === "base64" || key === "result") &&
         Predicate.isString(item) &&
         item.search(imageSignature) === 0);
     if ((payload || source) && (mime === undefined || image)) {
       if (isJsonArray(item) && item.every(byte))
-        return mode === "reference" ? blobReference(new Uint8Array(item), mime) : [];
+        return mode === "reference" ? imageReference(new Uint8Array(item), mime, keep) : [];
       if (
         Predicate.isString(item) &&
         (payload || image || item.endsWith("=") || item.length > 64)
@@ -247,11 +260,11 @@ const withoutImages = (
         const body = item.replace(/\s+/g, "");
         if (isBase64Text(body))
           return mode === "reference"
-            ? blobReference(Buffer.from(body, "base64"), mime)
+            ? imageReference(Buffer.from(body, "base64"), mime, keep)
             : "[image]";
       }
     }
-    return withoutImages(item, fields, mode, source || key === "images");
+    return withoutImages(item, fields, mode, keep, source || key === "images");
   });
 };
 
@@ -266,11 +279,15 @@ const imagePlaceholder = (match: string, offset: number, text: string) => {
 };
 
 /** Strip image bodies from transcript records, embedded tool JSON and plain text. */
-export const omitInlineImages = (text: string, mode: ImageMode = "reference"): string => {
+export const omitInlineImages = (
+  text: string,
+  mode: ImageMode = "reference",
+  keep?: KeepImage,
+): string => {
   if (!imageHint.test(text)) return text;
   const first = text.trimStart()[0];
   if (first === "{" || first === "[") {
-    const clean = rewriteJson(text, (value, fields) => withoutImages(value, fields, mode));
+    const clean = rewriteJson(text, (value, fields) => withoutImages(value, fields, mode, keep));
     if (clean !== undefined) return clean;
   }
   return text
@@ -284,7 +301,6 @@ const withoutBlobs = (
   fields: MapFields,
   marker: MarkerOf,
   minChars: number,
-  reference?: (value: OmittedBlob) => OmittedBlob,
 ): Schema.Json => {
   if (Predicate.isString(value)) {
     const match = value.length > minChars ? dataUri.exec(value) : null;
@@ -297,55 +313,75 @@ const withoutBlobs = (
       : marker(decoded.success, match[1]);
   }
   if (isJsonArray(value))
-    return fields(value, (_, item) => withoutBlobs(item, fields, marker, minChars, reference));
+    return fields(value, (_, item) => withoutBlobs(item, fields, marker, minChars));
   if (!isJsonObject(value)) return value;
-  if (reference && isOmittedBlob(value)) return reference(value);
   return fields(value, (key, item) =>
     isBlob(value, key, item, minChars)
       ? marker(item, undefined)
-      : withoutBlobs(item, fields, marker, minChars, reference),
+      : withoutBlobs(item, fields, marker, minChars),
   );
 };
 
-const replaceBlobs = (
-  payload: string,
-  marker: MarkerOf,
-  minChars: number,
-  reference?: (value: OmittedBlob) => OmittedBlob,
-): string => {
+const replaceBlobs = (payload: string, marker: MarkerOf, minChars: number): string => {
   if (payload.length <= minChars) return payload;
   return (
-    rewriteJson(payload, (value, fields) =>
-      withoutBlobs(value, fields, marker, minChars, reference),
-    ) ?? payload
+    rewriteJson(payload, (value, fields) => withoutBlobs(value, fields, marker, minChars)) ??
+    payload
   );
 };
 
-export const omitInlineBlobs = (payload: string): string =>
-  replaceBlobs(payload, markerOf, minBlobChars);
+export const omitInlineBlobs = (payload: string, keep?: KeepImage): string =>
+  replaceBlobs(
+    payload,
+    (base64, mediaType) => imageReference(Buffer.from(base64, "base64"), mediaType, keep),
+    minBlobChars,
+  );
+
+// Tool output can hold JSON as text, so a marker's quotes may be escaped any number of times.
+const markerText =
+  /(?<!\\)(\\*)"omitted\1":\1"base64\1",\1"bytes\1":(\d{1,12})(?:,\1"mediaType\1":\1"[^"\\]*\1")?(?:,\1"sha256\1":\1"([0-9a-f]{64})\1")?/g;
+
+/** The files that the markers in a record name, in the order of the markers. */
+export const referencesOf = (payload: string): ReadonlyArray<ImageReference> =>
+  [...payload.matchAll(markerText)].flatMap(([, , bytes, sha256]) =>
+    sha256 === undefined ? [] : [{ sha256, bytes: Number(bytes) }],
+  );
+
+/** Adds the digests to markers that were stored without one, given the references of the same record. */
+export const nameReferences = (
+  payload: string,
+  references: ReadonlyArray<ImageReference>,
+): string => {
+  let next = 0;
+  return payload.replace(markerText, (marker, quote: string, bytes: string, sha256?: string) => {
+    const index = references.findIndex((file, position) =>
+      sha256 === undefined
+        ? position >= next && file.bytes === Number(bytes)
+        : file.sha256 === sha256,
+    );
+    const file = references[index];
+    if (file === undefined) return marker;
+    next = Math.max(next, index + 1);
+    return sha256 === undefined
+      ? `${marker},${quote}"sha256${quote}":${quote}"${file.sha256}${quote}"`
+      : marker;
+  });
+};
 
 // The payload with each blob's marker naming its file by sha256, and the files it held, once each.
-export const extractInlineBlobs = (payload: string, linked?: ReadonlySet<string>) => {
+export const extractInlineBlobs = (payload: string) => {
   const blobs = new Map<string, Buffer>();
-  const sha256s = new Set<string>();
   const stripped = replaceBlobs(
     payload,
     (base64, mediaType) => {
       const data = Buffer.from(base64, "base64");
       const marker = blobReference(data, mediaType);
       blobs.set(marker.sha256, data);
-      sha256s.add(marker.sha256);
       return marker;
     },
     0,
-    (value) => {
-      const { sha256, ...omitted } = value;
-      if (sha256 === undefined) return value;
-      if (linked && !linked.has(sha256)) return omitted;
-      sha256s.add(sha256);
-      return value;
-    },
   );
+  const sha256s = new Set(referencesOf(stripped).map(({ sha256 }) => sha256));
   return { payload: stripped, blobs, sha256s };
 };
 

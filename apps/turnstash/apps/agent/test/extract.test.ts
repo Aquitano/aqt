@@ -9,6 +9,7 @@ import { Effect, Result } from "effect";
 import { extractWholeFile, type JsonlCheckpoint, openJsonl } from "../src/extract/jsonl.ts";
 import type { ExtractionLimits } from "../src/extract/limits.ts";
 import { extractSqliteTable } from "../src/extract/sqlite.ts";
+import { imagesOf } from "../src/payload.ts";
 import { run, withDirectory } from "./support.ts";
 
 const streamId = StreamId.make("session");
@@ -44,6 +45,25 @@ test("JSONL pages preserve byte offsets, partial lines and shrink resets", () =>
     await Bun.write(path, "{}\n");
     const reset = await readJsonl(path, third.checkpoint);
     expect(reset.records.map((record) => String(record.recordKey))).toEqual(["0"]);
+  }));
+
+test("a last line without a line break is read once it is whole, and once only", () =>
+  withDirectory(async (directory) => {
+    const path = join(directory, "session.jsonl");
+    const image = (data: unknown) => ({ type: "image", source: { type: "base64", data } });
+    for (const last of [{ last: true }, image("A".repeat(4000))]) {
+      const line = JSON.stringify(last);
+      await Bun.write(path, `{}\n${line.slice(0, -1)}`);
+      const cut = await readJsonl(path, { byteOffset: 0 }, { maxRecords: 1, maxBytes: 1000 });
+      expect(cut.records.map((record) => record.payload)).toEqual(["{}"]);
+      expect((await readJsonl(path, cut.checkpoint, { maxBytes: 1000 })).records).toEqual([]);
+      await Bun.write(path, `{}\n${line}`);
+      const whole = await readJsonl(path, cut.checkpoint, { maxBytes: 1000 });
+      expect(whole.records.map((record) => String(record.recordKey))).toEqual(["3"]);
+      await Bun.write(path, `{}\n${line}\r\n{"more":1}\n`);
+      const more = await readJsonl(path, whole.checkpoint, { maxBytes: 1000 });
+      expect(more.records.map((record) => record.payload)).toEqual(['{"more":1}']);
+    }
   }));
 
 test("file extraction bounds each read and skips a line too large to send once it is complete", () =>
@@ -259,6 +279,11 @@ test("fitting a large SQLite BLOB redacts decoded fields before compacting it", 
       token: "[REDACTED]",
       value: { text, api_key: "[REDACTED]", image_url: { omitted: "base64", bytes: 1800 } },
     });
+    const [compacted] = page.records;
+    expect(compacted?.payload).not.toContain("omitted");
+    expect(imagesOf(compacted!, cursorNormalizer)).toEqual([
+      { sha256: sha256Hex(Buffer.alloc(1800)), bytes: 1800 },
+    ]);
   }));
 
 test("SQLite extraction pages by the native key and sees updates on a fresh scan", () =>

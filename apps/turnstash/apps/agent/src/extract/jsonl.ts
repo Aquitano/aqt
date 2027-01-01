@@ -4,8 +4,10 @@ import { zstdDecompressSync } from "node:zlib";
 import {
   batchLimits,
   type JsonlSource,
+  type KeepImage,
   omitInlineBlobs,
   omitInlineImages,
+  parseJsonObject,
   RecordKey,
   type RawRecord,
   type StreamId,
@@ -87,7 +89,7 @@ const openZstd = Effect.fn("Extract.openZstd")(function* (absolutePath: string) 
 const endOfLine = Effect.fn("Extract.endOfLine")(function* (
   file: ByteSource,
   from: number,
-  hash: Hash,
+  hash?: Hash,
 ) {
   yield* file.seek(from);
   const chunk = new Uint8Array(64 * 1024);
@@ -96,7 +98,7 @@ const endOfLine = Effect.fn("Extract.endOfLine")(function* (
     const read = yield* file.read(chunk);
     if (read === 0) return null;
     const index = chunk.subarray(0, read).indexOf(newline);
-    hash.update(chunk.subarray(0, index >= 0 ? index + 1 : read));
+    hash?.update(chunk.subarray(0, index >= 0 ? index + 1 : read));
     if (index >= 0) return position + index + 1;
     position += read;
   }
@@ -124,11 +126,11 @@ const readBytes = Effect.fn("Extract.readBytes")(function* (
   return buffer.subarray(0, length);
 });
 
-const fitPayload = (text: string, maxBytes: number) =>
+const fitPayload = (text: string, maxBytes: number, keep?: KeepImage) =>
   Effect.try(() => {
-    const stripped = omitInlineImages(text);
+    const stripped = omitInlineImages(text, "reference", keep);
     if (Buffer.byteLength(stripped) <= maxBytes) return stripped;
-    const compact = omitInlineBlobs(stripped);
+    const compact = omitInlineBlobs(stripped, keep);
     return Buffer.byteLength(compact) <= maxBytes ? compact : undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -137,14 +139,33 @@ const fittedLine = Effect.fn("Extract.fittedLine")(function* (
   from: number,
   to: number,
   maxBytes: number,
+  keep?: KeepImage,
 ) {
   const length = to - from;
   if (length > maxRawBytes) return undefined;
   yield* file.seek(from);
   const line = yield* readBytes(file, length, length);
-  const contentEnd = line[length - 2] === 0x0d ? length - 2 : length - 1;
+  const lineEnd = line[length - 1] === newline ? length - 1 : length;
+  const contentEnd = line[lineEnd - 1] === 0x0d ? lineEnd - 1 : lineEnd;
   const text = new TextDecoder().decode(line.subarray(0, contentEnd));
-  return yield* fitPayload(text, maxBytes);
+  return length <= maxBytes ? text : yield* fitPayload(text, maxBytes, keep);
+});
+
+/** Reads single records again by their key, as a scan read them. */
+export const openJsonlRecords = Effect.fn("Extract.openJsonlRecords")(function* (
+  streamId: StreamId,
+  absolutePath: string,
+  compression?: JsonlSource["compression"],
+) {
+  const file = yield* compression === "zstd" ? openZstd(absolutePath) : openFile(absolutePath);
+  return Effect.fn("Extract.jsonlRecord")(function* (recordKey: RecordKey, keep: KeepImage) {
+    const from = Number(recordKey);
+    const to = (yield* endOfLine(file, from)) ?? Number(file.size);
+    const payload = yield* Effect.fromNullishOr(
+      yield* fittedLine(file, from, to, batchLimits.maxBytes, keep),
+    );
+    return { streamId, recordKey, payload } satisfies RawRecord;
+  });
 });
 
 // A reader keeps the rolling hash and file open across pages. Checking a saved prefix costs one
@@ -203,15 +224,31 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
       lineStart = i + 1;
       if (records.length === limits.maxRecords) break;
     }
+    // Not every tool ends its last line. One that is whole JSON is complete, and anything else is still written.
+    const tail = bytes.subarray(lineStart);
+    if (
+      tail.length > 0 &&
+      records.length < limits.maxRecords &&
+      bytes.length <= limits.maxBytes &&
+      BigInt(start + bytes.length) === file.size
+    ) {
+      const payload = decoder.decode(tail);
+      if (parseJsonObject(payload) !== undefined) {
+        records.push({ streamId, recordKey: RecordKey.make(String(start + lineStart)), payload });
+        lineStart = bytes.length;
+      }
+    }
     // A line that does not fit even without its inline blobs can never be sent. Skipping it once it is
     // complete keeps the lines after it flowing instead of failing on it every pass.
     if (lineStart === 0 && bytes.length > limits.maxBytes) {
       // An incomplete oversized line leaves both the checkpoint and its digest unchanged.
       const extended = hash.copy().update(bytes.subarray(0, limits.maxBytes));
-      const end = yield* endOfLine(file, start + limits.maxBytes, extended);
-      if (end === null) return page({});
+      const lineBreak = yield* endOfLine(file, start + limits.maxBytes, extended);
+      const end = lineBreak ?? Number(file.size);
       const recordKey = RecordKey.make(String(start));
       const payload = yield* fittedLine(file, start, end, limits.maxBytes);
+      if (lineBreak === null && (payload === undefined || parseJsonObject(payload) === undefined))
+        return page({});
       const bytesRead = end - start;
       start = end;
       hash = extended;
@@ -240,6 +277,7 @@ export const extractWholeFile = Effect.fn("Extract.wholeFile")(function* (
   streamId: StreamId,
   absolutePath: string,
   options: Partial<ExtractionLimits> = {},
+  keep?: KeepImage,
 ) {
   const limits = { ...batchLimits, ...options };
   const file = yield* openFile(absolutePath);
@@ -248,7 +286,8 @@ export const extractWholeFile = Effect.fn("Extract.wholeFile")(function* (
   const bytes = yield* readBytes(file, maxRawBytes + 1, Number(file.size));
   if (bytes.length > maxRawBytes) return yield* tooLarge();
   const text = new TextDecoder().decode(bytes);
-  const payload = bytes.length > limits.maxBytes ? yield* fitPayload(text, limits.maxBytes) : text;
+  const payload =
+    bytes.length > limits.maxBytes ? yield* fitPayload(text, limits.maxBytes, keep) : text;
   if (payload === undefined) return yield* tooLarge();
   return {
     streamId,

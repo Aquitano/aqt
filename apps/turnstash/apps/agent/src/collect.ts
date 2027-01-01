@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import {
   filePathOf,
   type HostEnv,
+  type ImageRecord,
   type ProviderId,
   type RawRecord,
   type RecordKey,
@@ -18,7 +19,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
-import { type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
+import { imagesOf, type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -110,6 +111,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       records.map((record) => record.recordKey),
     );
     const sourceHashes = new Map<RecordKey, string>();
+    const withImages: Array<ImageRecord> = [];
     const changed = records.flatMap((record): ReadonlyArray<WireRecord> => {
       const saved = known.get(record.recordKey);
       const prepared = "contentHash" in record;
@@ -122,12 +124,16 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const source = prepared ? record : redactSource(record);
       if (descriptor.kind === "sqlite" && !prepared)
         sourceHashes.set(record.recordKey, sourceHashOf(record.payload, source.contentHash));
-      if (saved?.contentHash === source.contentHash) return [];
       if (tombstoned.size > 0) {
         const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
       const ready = prepared ? source : prepareForSync(source, normalizer);
+      const { recordKey, contentHash } = ready;
+      const images = imagesOf(ready, normalizer);
+      if (images.length > 0)
+        withImages.push({ provider, streamId, recordKey, contentHash, images });
+      if (saved?.contentHash === contentHash) return [];
       return [{ ...ready, provider, observedAt }];
     });
     if (!dryRun) {
@@ -139,6 +145,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         observedAt,
         skipped,
         sourceHashes,
+        withImages,
       );
       if (onCommit && changed.length > 0) yield* onCommit(changed);
     }
@@ -234,8 +241,12 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   return { streams: discovered.success.length, records, errors };
 });
 
+/** Holds since when the server is offered every image of a provider's sessions, or nothing if one was unreadable. */
+export const imagesReadKey = (provider: ProviderId) => `images_read_${provider}`;
+
 export const collect = Effect.fn("Agent.collect")(function* (options: CollectOptions) {
   const { sources } = yield* Providers;
+  const state = yield* AgentState.Service;
   const selected = sources.filter(
     (source) => options.providers === undefined || options.providers.includes(source.id),
   );
@@ -244,12 +255,19 @@ export const collect = Effect.fn("Agent.collect")(function* (options: CollectOpt
   let records = 0;
   for (const source of selected) {
     const summary = { streams: 0, records: 0 };
+    const startedAt = yield* isoNow;
+    const failedBefore = errors.length;
     for (const root of source.roots(options.host)) {
       const scanned = yield* scanRoot(source, root, options);
       summary.streams += scanned.streams;
       summary.records += scanned.records;
       errors.push(...scanned.errors);
     }
+    if (!options.dryRun)
+      yield* state.setMeta(
+        imagesReadKey(source.id),
+        errors.length === failedBefore ? startedAt : "",
+      );
     byProvider[source.id] = summary;
     records += summary.records;
   }

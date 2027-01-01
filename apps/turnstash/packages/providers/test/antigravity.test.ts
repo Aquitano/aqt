@@ -26,7 +26,7 @@ const normalized = (rows: ReadonlyArray<SourceRecordRow>) =>
 test("an image-only step survives sync and normalization", () => {
   const uri = "data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+";
   const source = JSON.stringify({ ...transcript[0], content: uri });
-  const stored = extractInlineBlobs(omitInlineImages(source), new Set());
+  const stored = extractInlineBlobs(omitInlineImages(source));
   const conversation = normalized([row(transcriptStream, 0, stored.payload)]);
   expect(conversation.messages[0]).toMatchObject({ role: "user", text: "[image]" });
 });

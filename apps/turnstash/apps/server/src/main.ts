@@ -4,6 +4,7 @@ import { Effect, Layer, Option } from "effect";
 import { HttpMiddleware, HttpRouter, HttpStaticServer } from "effect/http";
 
 import { AuthLive } from "./auth.ts";
+import { checkFilesDir } from "./blobs.ts";
 import { ServerConfig, ServerConfigLive } from "./config.ts";
 import { DashboardRoutes } from "./dashboard-auth.ts";
 import { DbLive, PgLive, runMigrations } from "./db/client.ts";
@@ -14,7 +15,7 @@ import { ensureReaderRole } from "./query.ts";
 import { normalizersLayer } from "./registry.ts";
 import { GaugeSamplerLive, TelemetryLive } from "./telemetry.ts";
 import { ensureBundledCatalog } from "./valuation.ts";
-import { PricingRefreshLive, SealingLive, WorkerLive } from "./worker.ts";
+import { FilesLive, PricingRefreshLive, SealingLive, WorkerLive } from "./worker.ts";
 
 const StaticLive = Layer.unwrap(
   Effect.map(ServerConfig, (config) =>
@@ -34,7 +35,9 @@ const readerRole = ensureReaderRole().pipe(
 );
 
 const Bootstrap = Layer.effectDiscard(
-  Effect.andThen(runMigrations(), ensureBundledCatalog()).pipe(Effect.andThen(readerRole)),
+  Effect.andThen(checkFilesDir, runMigrations())
+    .pipe(Effect.andThen(ensureBundledCatalog()))
+    .pipe(Effect.andThen(readerRole)),
 );
 
 const AppLive = Layer.mergeAll(ApiLive, StaticLive, DashboardRoutes).pipe(Layer.provide(AuthLive));
@@ -57,6 +60,7 @@ const MainLive = Layer.mergeAll(
   ServerLive,
   WorkerLive,
   SealingLive,
+  FilesLive,
   PricingRefreshLive,
   GaugeSamplerLive,
 ).pipe(
