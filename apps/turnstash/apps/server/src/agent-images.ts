@@ -88,8 +88,9 @@ const callIdsOf = (payload: string): ReadonlyArray<string> => {
   );
 };
 
-// A call and its output are sent in one go, so their rows are close together.
-const nearby = 50;
+// How far before its output a call is looked for in its session. The ids of the rows do not tell, because batches
+// of several machines arrive at the same time and in any order.
+const nearby = 100;
 const attachmentPath = String.raw`\.t3[\\/]+[^"' ]{0,80}attachments[\\/]`;
 
 /** The records in which an agent opened a file that the user attached in T3 Code, which may only pass on its path. */
@@ -98,11 +99,18 @@ export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function
 ) {
   if (records.length === 0) return new Set<number>();
   const db = yield* Db;
-  const near = new Set(
-    records.flatMap(({ id }) =>
-      Array.from({ length: 2 * nearby + 1 }, (_, index) => id - nearby + index),
-    ),
-  );
+  const ids = sql`${sql.param(records.map(({ id }) => id))}::bigint[]`;
+  // The key of a record is where its line starts in the file, so a shorter one comes first.
+  const near = sql`
+    SELECT id FROM (
+      SELECT id, count(*) FILTER (WHERE id = ANY(${ids})) OVER (
+        PARTITION BY stream_ref ORDER BY length(record_key), record_key
+        ROWS BETWEEN CURRENT ROW AND ${sql.raw(String(nearby))} FOLLOWING
+      ) AS outputs
+      FROM ${sourceRecords}
+      WHERE stream_ref IN (SELECT stream_ref FROM ${sourceRecords} WHERE id = ANY(${ids}))
+    ) AS placed
+    WHERE outputs > 0`;
   const rows = yield* db
     .select({
       id: sourceRecords.id,
@@ -112,12 +120,15 @@ export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function
     .from(sourceRecords)
     .where(
       and(
-        sql`${sourceRecords.id} = ANY(${sql.param([...near])}::bigint[])`,
+        sql`${sourceRecords.id} IN (${near})`,
         sql`(${sourceRecords.payload} IS NULL OR ${sourceRecords.payload} ~ ${attachmentPath})`,
       ),
     );
   const path = new RegExp(attachmentPath);
-  const calls = [...(yield* payloadsOf(rows)).values()].filter((payload) => path.test(payload));
+  // Codex repeats many calls in one record when it compacts a session, so that one says nothing about a single call.
+  const calls = [...(yield* payloadsOf(rows)).values()].filter(
+    (payload) => path.test(payload) && parseJsonObject(payload)?.["type"] !== "compacted",
+  );
   if (calls.length === 0) return new Set<number>();
   return new Set(
     records.flatMap(({ id, payload }) =>

@@ -176,9 +176,19 @@ export const setRecordBlobs = Effect.fn("Blobs.setForRecords")(function* (
   const recordIds = records.map((record) => record.id);
   // A trimmed segment can hand over more records than one statement takes parameters, so their ids travel as
   // one array.
-  yield* db
-    .delete(recordBlobs)
-    .where(sql`${recordBlobs.recordId} = ANY(${sql.param(recordIds)}::bigint[])`);
+  const ofRecords = sql`${recordBlobs.recordId} = ANY(${sql.param(recordIds)}::bigint[])`;
+  const linked = yield* db
+    .select({ sha256: recordBlobs.sha256 })
+    .from(recordBlobs)
+    .where(ofRecords);
+  // Before the links go, or this and a cleanup that deletes them too wait for each other.
+  yield* lockBlobs([
+    ...new Set([
+      ...linked.map(({ sha256 }) => sha256),
+      ...records.flatMap(({ sha256s }) => [...sha256s]),
+    ]),
+  ]);
+  yield* db.delete(recordBlobs).where(ofRecords);
   yield* linkFiles(records);
 });
 

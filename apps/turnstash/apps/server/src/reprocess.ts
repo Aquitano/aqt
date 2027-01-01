@@ -7,6 +7,7 @@ import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import {
   dirtyConversations,
+  recordBlobs,
   recordSegments,
   sourceRecords,
   sourceStreams,
@@ -33,10 +34,22 @@ const pageIdsOf = (rows: ReadonlyArray<{ readonly id: number; readonly bytes: nu
   return ids;
 };
 
-// Ingest decided which files to ask for, and rewriting a record asks for no others.
-const withKnownFiles = <A extends { readonly sha256s: ReadonlySet<string> }>(
-  records: ReadonlyArray<A>,
-) => records.map((record) => ({ ...record, skipped: record.sha256s }));
+// Ingest decided which files to ask for, and rewriting a record asks for no others. A file that is linked and still
+// on its way keeps its link, or it would be deleted when it arrives.
+const withKnownFiles = Effect.fn("Archive.withKnownFiles")(function* <
+  A extends { readonly id: number; readonly sha256s: ReadonlySet<string> },
+>(records: ReadonlyArray<A>) {
+  const db = yield* Db;
+  const links = yield* db
+    .select()
+    .from(recordBlobs)
+    .where(sql`${recordBlobs.recordId} = ANY(${sql.param(records.map(({ id }) => id))}::bigint[])`);
+  const linked = Map.groupBy(links, ({ recordId }) => recordId);
+  return records.map((record) => ({
+    ...record,
+    skipped: record.sha256s.difference(new Set(linked.get(record.id)?.map(({ sha256 }) => sha256))),
+  }));
+});
 
 // Records stored in an older form are rewritten in pages, each in its own transaction. A page is read under the
 // locks of its conversations and rows, or it could write back what ingest, sealing or cleaning just replaced.
@@ -96,7 +109,7 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
         });
         for (const { id, payload } of changed)
           yield* tx.update(sourceRecords).set({ payload }).where(eq(sourceRecords.id, id));
-        yield* setRecordBlobs(withKnownFiles(changed));
+        yield* setRecordBlobs(yield* withKnownFiles(changed));
         return changed.length;
       }),
     );
@@ -143,7 +156,7 @@ const trimSegment = Effect.fn("Archive.trimSegment")(function* (
       records: rows.length,
     })
     .where(eq(recordSegments.id, segment.id));
-  yield* setRecordBlobs(withKnownFiles(changed));
+  yield* setRecordBlobs(yield* withKnownFiles(changed));
   return changed.length;
 }, inTransaction);
 
