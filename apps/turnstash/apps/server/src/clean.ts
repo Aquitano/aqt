@@ -81,11 +81,12 @@ const isInternal = (provider: ProviderId, record: JsonObject): boolean => {
   return /^(?:compacted|world_state)$/.test(type) || /^(?:compaction|additional_tools)$/.test(kind);
 };
 
-// Codex writes what a script's calls returned only here, so a successful one keeps its start and end. Failed
-// calls, edits and plans stay whole.
-const isFinishedCall = (provider: ProviderId, record: JsonObject): boolean => {
-  const payload = jsonObjectAt(record, "payload");
-  if (provider !== "codex" || jsonStringAt(payload, "type") !== "item_completed") return false;
+// Codex writes what a script's calls returned only in its events, so a successful one keeps its start and end.
+const isFinishedCall = (event: JsonObject): boolean => {
+  const payload = jsonObjectAt(event, "payload");
+  const kind = jsonStringAt(payload, "type");
+  if (kind === "exec_command_end") return payload?.["exit_code"] === 0;
+  if (kind !== "item_completed") return false;
   const item = jsonObjectAt(payload, "item");
   const type = jsonStringAt(item, "type");
   if (type === "CommandExecution") return item?.["exit_code"] === 0;
@@ -108,14 +109,17 @@ const recordId = (toolKey: string) => toolKey.replace(/^tool:/, "").replace(/@.*
 const callsToCut = ({ messages, toolExecutions }: NormalizedConversation) => {
   const kept = new Set<string>();
   const first = new Map<string, readonly [string, unknown]>();
-  for (const part of messages.flatMap(({ parts }) => parts)) {
-    if (part.type === "tool_result" && part.isError === true) kept.add(recordId(part.toolKey));
-    if (part.type !== "tool_call") continue;
-    const id = recordId(part.toolKey);
-    const call = [part.name, part.input] as const;
+  const compare = (toolKey: string, call: readonly [string, unknown]) => {
+    const id = recordId(toolKey);
     if (!isDeepStrictEqual(first.get(id) ?? call, call)) kept.add(id);
     first.set(id, call);
+  };
+  for (const part of messages.flatMap(({ parts }) => parts)) {
+    if (part.type === "tool_result" && part.isError === true) kept.add(recordId(part.toolKey));
+    if (part.type === "tool_call") compare(part.toolKey, [part.name, part.input]);
   }
+  // Some parsers keep only the last call of an id here, and no message part for it.
+  for (const { toolKey, name, input } of toolExecutions) compare(toolKey, [name, input]);
   const kinds = toolExecutions.map((tool) => [tool.toolKey, kindOf(tool)] as const);
   for (const [toolKey, kind] of kinds) if (kind === undefined) kept.add(recordId(toolKey));
   return new Map(
@@ -142,6 +146,9 @@ const cutStrings = (value: Json, kind: Kind, cut: Cut): Json =>
 const cutCalls = (value: Json, calls: ReadonlyMap<string, Kind>, cut: Cut): Json => {
   const id = callIds.flatMap((key) => jsonStringAt(value, key) ?? []).find((key) => calls.has(key));
   const kind = calls.get(id ?? "");
+  // A later call with the same id can have worked.
+  if (isJsonObject(value) && (value["isError"] === true || value["is_error"] === true))
+    return value;
   if (kind !== undefined) return cutStrings(value, kind, cut);
   return mapJson(value, (item, key) => {
     if (isInput(key)) return item;
@@ -158,7 +165,9 @@ const cutRecord = (
   cut: Cut,
 ): Json => {
   if (isInternal(provider, record)) return cutStrings(record, "internal", cut);
-  if (isFinishedCall(provider, record)) return cutStrings(record, "output", cut);
+  // Failed calls, edits and plans stay whole, even when they carry the id of a command that worked.
+  if (provider === "codex" && jsonStringAt(record, "type") === "event_msg")
+    return isFinishedCall(record) ? cutStrings(record, "output", cut) : record;
   // Claude Code repeats a result beside the message that holds it, without naming the call.
   const results = jsonArrayAt(jsonObjectAt(record, "message"), "content").flatMap(
     (block) => jsonStringAt(block, "tool_use_id") ?? [],

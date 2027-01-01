@@ -456,3 +456,85 @@ dbTest(
     expect(after.toSpliced(2, 1)).toEqual(before.toSpliced(2, 1));
   },
 );
+
+dbTest("a Codex command that failed later and an edit made by a command stay whole", function* () {
+  const shell = (line: number, id: string, command: string, output: string) => [
+    codexLine(line, "response_item", {
+      type: "function_call",
+      name: "shell_command",
+      call_id: id,
+      arguments: JSON.stringify({ command }),
+    }),
+    codexLine(line + 1, "response_item", { type: "function_call_output", call_id: id, output }),
+  ];
+  const event = (line: number, payload: Fields) => codexLine(line, "event_msg", payload);
+  yield* archive(
+    codexLine(0, "session_meta", { id: codexSession, timestamp: at(0), cwd: "/work" }),
+    ...shell(1, "late", "make lamp", "Process running with session ID 5"),
+    event(3, {
+      type: "item_completed",
+      item: {
+        type: "CommandExecution",
+        id: "late",
+        exit_code: 1,
+        aggregated_output: long("shade"),
+      },
+    }),
+    event(4, { type: "exec_command_end", call_id: "late", exit_code: 1, stdout: long("shade") }),
+    ...shell(5, "patch", "apply_patch lamp.diff", "Done"),
+    event(7, {
+      type: "item_completed",
+      item: { type: "FileChange", id: "patch", changes: { lamp: { unified_diff: long("edit") } } },
+    }),
+    // The model used an id again, and the parser keeps only its last call.
+    codexLine(8, "response_item", {
+      type: "function_call",
+      name: "spawn_agent",
+      call_id: "call_0",
+      arguments: "{}",
+    }),
+    codexLine(9, "response_item", {
+      type: "function_call_output",
+      call_id: "call_0",
+      output: long("report"),
+    }),
+    ...shell(10, "call_0", "cat lamp", long("lamp")),
+    ...shell(12, "build", "make cord", long("cord")),
+    event(14, { type: "exec_command_end", call_id: "build", exit_code: 0, stdout: long("cord") }),
+  );
+  const before = (yield* payloads).map(({ payload }) => payload);
+  expect(yield* cleanIdle(14)).toMatchObject({ sessions: 1, failed: 0 });
+  const after = (yield* payloads).map(({ payload }) => payload);
+  expect(after.slice(0, 13)).toEqual(before.slice(0, 13));
+  for (const line of [13, 14]) expect(after[line]!.length).toBeLessThan(3000);
+});
+
+dbTest("a Pi result that failed stays whole when its id is used again", function* () {
+  const line = (number: number, message: Fields) =>
+    wireRecord(
+      "pi",
+      `fixture/jsonl/agent/sessions/--work--/2026-10-17T10-00-00-000Z_${other}.jsonl`,
+      String(number),
+      JSON.stringify({ type: "message", id: `m${number}`, timestamp: at(number), message }),
+    );
+  const run = (number: number, text: string, isError: boolean) => [
+    line(number, {
+      role: "assistant",
+      model: "lamp-1",
+      content: [{ type: "toolCall", id: "call_0", name: "bash", arguments: { command: "make" } }],
+    }),
+    line(number + 1, {
+      role: "toolResult",
+      toolCallId: "call_0",
+      toolName: "bash",
+      isError,
+      content: [{ type: "text", text }],
+    }),
+  ];
+  yield* archive(...run(1, long("shade"), true), ...run(3, long("lamp"), false));
+  const before = (yield* payloads).map(({ payload }) => payload);
+  yield* cleanIdle(14);
+  const after = (yield* payloads).map(({ payload }) => payload);
+  expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+  expect(after[3]!.length).toBeLessThan(before[3]!.length);
+});
