@@ -225,7 +225,7 @@ To remove it, take a backup, set `CLEAN_AFTER_DAYS=14` in `deploy/.env` and run 
 
 ## Restore
 
-The following commands replace the entire database selected by `POSTGRES_DB`, which defaults to `turnstash`, and add the files of the backup to the `files-data` volume. Keep a backup of the current database before restoring. Stop agent schedules during recovery and use the Git revision recorded with the backup. Set `SERVER_IMAGE` to the image in the backup's `server.env` before starting the server, because a newer image migrates the restored database again; without a pin there, the restore starts whatever `latest` points to now. Restore the other saved credentials to `deploy/.env` only if needed; retain the password of the target Postgres instance.
+The following commands replace the entire database selected by `POSTGRES_DB`, which defaults to `turnstash`, and add the files of the backup to the `files-data` volume. Keep a backup of the current database before restoring. Stop agent schedules during recovery and use the Git revision recorded with the backup. Set `SERVER_IMAGE` to the image in the backup's `server.env` before starting the server, because a newer image migrates the restored database again; without a pin there, the restore starts whatever `latest` points to now. To get back output that was [cleaned](#clean-old-sessions), also set `CLEAN_AFTER_DAYS=0`, or the server removes it again as soon as it starts. Restore the other saved credentials to `deploy/.env` only if needed; retain the password of the target Postgres instance.
 
 Set `restore_dir` to the chosen backup folder, then run:
 
