@@ -156,3 +156,15 @@ test("subagent threads fold into the spawning turn, repeated prompts merge, and 
     tools: ["Agent", "apply_patch", "shell"],
   });
 });
+
+test("an image recorded after its prompt leaves the prompt's text", () => {
+  const { turns } = analyzeConversation({
+    ...conversation,
+    requests: [],
+    messages: [
+      says(0, "match this design"),
+      message(1, "user", [{ type: "image", mediaType: "image/png" }]),
+    ],
+  });
+  expect(turns.map((turn) => turn.userExcerpt)).toEqual(["match this design"]);
+});

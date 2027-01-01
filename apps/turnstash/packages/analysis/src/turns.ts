@@ -183,7 +183,8 @@ export const analyzeConversation = (conversation: NormalizedConversation): Conve
     if (isPrompt && !delegated) {
       const current = drafts.at(-1);
       if (current !== undefined && !current.answered) {
-        current.userMessage = message.text;
+        // An image that came with the prompt has no text of its own.
+        if (message.text !== "") current.userMessage = message.text;
         draft = current;
       } else {
         draft = openDraft(drafts, message, message.text);
