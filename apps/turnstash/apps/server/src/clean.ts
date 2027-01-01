@@ -63,7 +63,8 @@ const callsOtherTools = (script: string) =>
 
 // Codex returns what a command printed so far, and only a later call says whether it worked.
 const stillRuns = (output: string) =>
-  /\brunning with (?:session|cell) ID \S/.test(output.slice(0, 300));
+  /\brunning with (?:session|cell) ID \S/.test(output.slice(0, 300)) ||
+  /"session_id\\*":\s*\d/.test(output);
 
 // Failed calls stay whole, and so does output that names an error, because search finds sessions by it.
 const kindOf = ({ name, input, output, status }: NormalizedToolExecution): Kind | undefined => {
