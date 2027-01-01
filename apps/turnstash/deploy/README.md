@@ -132,7 +132,7 @@ To return to token authentication, clear `OIDC_ISSUER`, set a nonempty `ADMIN_TO
 
 The database contains transcripts, normalized records, machine credentials, pricing, and deletion tombstones. Images and documents are files on the `files-data` volume. Back up the database, that volume and `deploy/.env`, and protect all three as sensitive data. The server may be the only place that still has an image.
 
-Run a backup before each upgrade and on a regular schedule appropriate to the data you can afford to lose:
+Run a backup before each upgrade and on a regular schedule appropriate to the data you can afford to lose. Check the free disk space first: a 21 GB database became a 15 GB dump in 23 minutes. Before the upgrade to 0.14.0 there is no `files-data` volume yet, so leave out the two `tar` commands.
 
 ```sh
 (
@@ -147,7 +147,7 @@ Run a backup before each upgrade and on a regular schedule appropriate to the da
     > "$backup_dir/files.tar"
   cp deploy/.env "$backup_dir/server.env"
   git rev-parse HEAD > "$backup_dir/revision"
-  turnstash_compose exec -T db pg_restore --list < "$backup_dir/database.dump" > /dev/null
+  turnstash_compose exec -T db pg_restore --file=/dev/null < "$backup_dir/database.dump"
   tar -tf "$backup_dir/files.tar" > /dev/null
   printf 'Backup saved to %s\n' "$backup_dir"
 )
@@ -155,7 +155,7 @@ Run a backup before each upgrade and on a regular schedule appropriate to the da
 
 Keep this order. Files saved after the dump do no harm, and a dump that names files the archive lacks shows them as missing. A file never changes unless you shrink the images, so `rsync` of the volume is quicker than a full archive once it is large.
 
-Copy successful backups to encrypted storage outside the VPS. A dump listing checks that the archive can be read, but only a restore drill verifies recovery. Test the restore procedure on a separate host or isolated Compose project with a different port and volume.
+Copy successful backups to encrypted storage outside the VPS. The script reads the whole dump once, but only a restore drill verifies recovery. Test the restore procedure on a separate host or isolated Compose project with a different port and volume.
 
 ## Upgrade
 
@@ -167,7 +167,11 @@ turnstash_compose up -d --wait --wait-timeout 300
 turnstash_compose ps
 ```
 
+The server may rebuild old sessions in the background after an upgrade. Totals are incomplete until `curl http://127.0.0.1:4320/api/health` shows `dirtyConversations` as 0 and `repricing` as null. On an archive of 10,000 sessions this took 45 minutes.
+
 Check the dashboard and run an agent sync. Migrations can change the database irreversibly. Reverting only the server image is not a safe rollback after a migration. To roll back, set `SERVER_IMAGE` back to the previous image and restore the pre-upgrade dump. Starting a newer image on the restored dump would migrate it again.
+
+A new version of the `paradedb/paradedb` image is optional unless the release notes ask for it. The server updates the search extension to match when it starts.
 
 Stop older servers before the upgrade. They can change conversations and prices without updating the new usage summaries. If an older server wrote to the upgraded database, stop it and [reprocess the archive](#reprocess-the-archive). Wait for the worker to finish before relying on the totals.
 
@@ -175,7 +179,7 @@ Version 0.12.0 stores record hashes as bytes and no longer stores a cost breakdo
 
 The server answers only after the migration. With several GB in `source_records` that can take longer than the two minutes its health check allows, and `up --wait` then reports the container as unhealthy. Leave it running and follow `turnstash_compose logs -f server` until it prints `Listening on`.
 
-Version 0.14.0 keeps images and documents as files instead of in Postgres, and it takes images from agents again. A host with its own Compose file needs three additions to the `server` service before the upgrade, as in [docker-compose.yml](docker-compose.yml): the variable `FILES_DIR=/data/files`, the mount `files-data:/data/files`, and the volume `files-data`. The server does not start without `FILES_DIR` or when it cannot write there. After the start it moves the files that Postgres holds, checks each one, and logs `moved files out of Postgres`. You can stop it at any point, and it goes on at the next start. Plan free disk space for the files Postgres holds now (`\dt+ blobs_to_move` after the start) and for the images that the agents will send, several GB per machine. Then upgrade the agents: the first `turnstash sync` reads all local sessions again and uploads what the server lacks, and `turnstash status` shows how much is left. Older images cannot read the result.
+Version 0.14.0 keeps images and documents as files instead of in Postgres, and it takes images from agents again. A host with its own Compose file needs three additions to the `server` service before the upgrade, as in [docker-compose.yml](docker-compose.yml): the variable `FILES_DIR=/data/files`, the mount `files-data:/data/files`, and the volume `files-data`. To use `IMAGE_SIZE` or `CLEAN_AFTER_DAYS`, list them under `environment` too, because Compose does not pass on what stands only in `.env`. Add the volume to your regular backup before you start the new version. The server does not start without `FILES_DIR` or when it cannot write there. After the start it moves the files that Postgres holds, checks each one, and logs `moved files out of Postgres`. You can stop it at any point, and it goes on at the next start. Moving 8.3 GB took 6 minutes, and Postgres returned that space to the disk by itself. Plan free disk space for the files Postgres holds now (`\dt+ blobs_to_move` after the start) and for the images that the agents will send, several GB per machine. Then upgrade the agents: the first `turnstash sync` reads all local sessions again and uploads what the server lacks, and `turnstash status` shows how much is left. Older images cannot read the result.
 
 ## Make stored images smaller
 
@@ -186,6 +190,16 @@ turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server shrink
 ```
 
 It can run while the server is up. If it stops halfway, run it again.
+
+## Delete stored images of agents
+
+Turnstash 0.14.0, and versions before 0.11, stored every image in a session. To see how much of that only agents looked at:
+
+```sh
+turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server delete-agent-images
+```
+
+This changes nothing. Add `--keep-sample` to keep about one in ten, and `--delete` to delete the others for good, whatever `AGENT_IMAGES` is. Images you put in stay. Many may have no other copy, so back up first if you are not sure.
 
 ## Reprocess the archive
 

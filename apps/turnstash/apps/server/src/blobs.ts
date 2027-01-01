@@ -13,7 +13,7 @@ import { blobs, blobsToMove, recordBlobs } from "./db/schema.ts";
 
 const blobLockNamespace = 7_365_743;
 
-const lockBlobs = Effect.fn("Blobs.lock")(function* (sha256s: ReadonlyArray<string>) {
+export const lockBlobs = Effect.fn("Blobs.lock")(function* (sha256s: ReadonlyArray<string>) {
   if (sha256s.length === 0) return;
   const db = yield* Db;
   yield* db.execute(sql`
@@ -128,13 +128,31 @@ interface RecordFiles {
   readonly id: number;
   readonly blobs?: ReadonlyMap<string, Buffer>;
   readonly sha256s: ReadonlySet<string>;
+  /** Those that are linked only when the server holds the file already, so that no agent is asked for them. */
+  readonly skipped?: ReadonlySet<string>;
 }
 
-export const linkFiles = Effect.fn("Blobs.link")(function* (records: ReadonlyArray<RecordFiles>) {
+export const linkFiles = Effect.fn("Blobs.link")(function* (all: ReadonlyArray<RecordFiles>) {
   const db = yield* Db;
-  const linked = [...new Set(records.flatMap((record) => [...record.sha256s]))];
+  const named = [...new Set(all.flatMap((record) => [...record.sha256s]))];
+  if (named.length === 0) return;
+  yield* lockBlobs(named);
+  const known = all.some((record) => (record.skipped?.size ?? 0) > 0)
+    ? yield* db
+        .select({ sha256: blobs.sha256 })
+        .from(blobs)
+        .where(and(inArray(blobs.sha256, named), sql`NOT ${absent}`))
+    : [];
+  const held = new Set(known.map(({ sha256 }) => sha256));
+  const records = all.map(({ id, blobs: data, sha256s, skipped }) => ({
+    id,
+    blobs: data,
+    sha256s: [...sha256s].filter(
+      (sha256) => !skipped?.has(sha256) || held.has(sha256) || data?.has(sha256),
+    ),
+  }));
+  const linked = [...new Set(records.flatMap((record) => record.sha256s))];
   if (linked.length === 0) return;
-  yield* lockBlobs(linked);
   yield* db
     .insert(blobs)
     .values(linked.map((sha256) => ({ sha256 })))
@@ -142,16 +160,14 @@ export const linkFiles = Effect.fn("Blobs.link")(function* (records: ReadonlyArr
   yield* db
     .insert(recordBlobs)
     .values(
-      records.flatMap(({ id, sha256s }) =>
-        [...sha256s].map((sha256) => ({ recordId: id, sha256 })),
-      ),
+      records.flatMap(({ id, sha256s }) => sha256s.map((sha256) => ({ recordId: id, sha256 }))),
     )
     .onConflictDoNothing();
   const files = new Map(records.flatMap((record) => [...(record.blobs ?? [])]));
   for (const [sha256, data] of files) yield* storeFile(sha256, data);
 });
 
-/** Links each record to exactly the files it names, whether they have arrived or not. */
+/** Links each record to exactly the files it names and does not skip, whether they have arrived or not. */
 export const setRecordBlobs = Effect.fn("Blobs.setForRecords")(function* (
   records: ReadonlyArray<RecordFiles>,
 ) {

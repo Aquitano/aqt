@@ -14,6 +14,7 @@
     "eval:playtest": "bun evals/playtest/run.ts",
     "clean:preview": "bun src/clean-preview-main.ts",
     "shrink-images": "bun src/shrink-images-main.ts",
+    "delete-agent-images": "bun src/delete-agent-images-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

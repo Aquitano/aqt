@@ -52,6 +52,7 @@ services:
       CLEAN_AFTER_DAYS: ${CLEAN_AFTER_DAYS:-0}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
       IMAGE_SIZE: ${IMAGE_SIZE:-full}
+      AGENT_IMAGES: ${AGENT_IMAGES:-none}
       FILES_DIR: /data/files
       PORT: "4320"
     volumes:

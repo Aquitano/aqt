@@ -6,15 +6,17 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
 import { BadRequest, NotFound } from "@aqt/turnstash-api";
-import { omitInlineImages, sha256Hex } from "@aqt/turnstash-core";
+import { omitInlineImages, referencesOf, sha256Hex } from "@aqt/turnstash-core";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
+import { deleteAgentImages } from "../src/agent-images.ts";
 import { FileError, getBlob, moveBlobs, pushImage, shrinkImages } from "../src/blobs.ts";
 import { ServerConfig } from "../src/config.ts";
 import { deleteConversation } from "../src/conversations.ts";
 import { Db } from "../src/db/client.ts";
 import * as schema from "../src/db/schema.ts";
+import { linkImages } from "../src/ingest.ts";
 import { sealConversation } from "../src/segments.ts";
 import { workOnce } from "../src/worker.ts";
 import {
@@ -557,3 +559,171 @@ dbTest(
   },
   { timeout: 60_000 },
 );
+
+const claudeLine = (type: "user" | "assistant", uuid: string, content: ReadonlyArray<object>) =>
+  JSON.stringify({ ...JSON.parse(line(sessions[0], uuid, content)), type });
+const claudeCall = (id: string, file_path: string) =>
+  claudeLine("assistant", `call-${id}`, [
+    { type: "tool_use", id, name: "Read", input: { file_path } },
+  ]);
+const claudeResult = (id: string, data: Buffer) =>
+  claudeLine("user", `result-${id}`, [
+    { type: "tool_result", tool_use_id: id, content: [imageBlock(data)] },
+  ]);
+const codexLine = (type: string, payload: Readonly<Record<string, unknown>>) =>
+  JSON.stringify({ timestamp: "2026-12-20T10:00:00.000Z", type, payload });
+const inputImage = (data: Buffer) => ({
+  type: "input_image",
+  image_url: `data:image/png;base64,${data.toString("base64")}`,
+});
+const codexSession = (given: Buffer, seen: Buffer) => {
+  const said = { type: "message", role: "user", content: [inputImage(given)] };
+  const output = { type: "custom_tool_call_output", call_id: "c", output: [inputImage(seen)] };
+  return [
+    codexLine("session_meta", { id: sessions[1], cwd: "/p" }),
+    codexLine("response_item", said),
+    codexLine("response_item", {
+      type: "custom_tool_call",
+      call_id: "c",
+      name: "exec",
+      input: "view",
+    }),
+    codexLine("response_item", output),
+    codexLine("compacted", { message: "", replacement_history: [said, output] }),
+  ];
+};
+const rollout = `.codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-${sessions[1]}.jsonl`;
+const isStored = (data: Buffer) =>
+  getBlob(sha256Hex(data)).pipe(
+    Effect.as(true),
+    Effect.catchTag("NotFound", () => Effect.succeed(false)),
+  );
+
+dbTest(
+  "only images the user put in are uploaded, and the others leave a note",
+  function* () {
+    const db = yield* Db;
+    const { a, uploads } = yield* machines();
+    yield* ingest([]);
+    yield* a.connect;
+    const pasted = picture(20, 1);
+    const attached = picture(20, 2);
+    const opened = picture(20, 3);
+    const given = picture(20, 4);
+    const seen = picture(20, 5);
+    const mentioned = picture(20, 6);
+    const beside = picture(20, 7);
+    const alone = picture(20, 8);
+    yield* a.write(
+      sessions[0],
+      claudeLine("user", "prompt", [imageBlock(pasted), { type: "text", text: "see this" }]),
+      JSON.stringify({
+        type: "attachment",
+        uuid: "mention",
+        sessionId: sessions[0],
+        timestamp: "2026-12-20T10:00:00.000Z",
+        attachment: {
+          type: "file",
+          filename: "/p/shot.png",
+          content: {
+            type: "image",
+            file: { base64: mentioned.toString("base64"), type: "image/png" },
+          },
+        },
+      }),
+      claudeLine("user", "answer", [
+        { type: "tool_result", tool_use_id: "zero", content: "rejected" },
+        imageBlock(beside),
+      ]),
+      JSON.stringify({
+        ...JSON.parse(claudeLine("user", "alone", [])),
+        message: { role: "user", content: `data:image/png;base64,${alone.toString("base64")}` },
+      }),
+      claudeCall("one", "C:\\Users\\x\\.t3\\userdata\\attachments\\photo.png"),
+      claudeResult("one", attached),
+      claudeCall("two", "/p/render.png"),
+      claudeResult("two", opened),
+    );
+    yield* Effect.promise(() =>
+      Bun.write(join(a.home, rollout), `${codexSession(given, seen).join("\n")}\n`),
+    );
+    expect(yield* a.run("sync")).toContain("Sent 6 images");
+    expect(uploads).toHaveLength(6);
+    expect(yield* a.run("status")).toMatch(allSent);
+    for (const data of [pasted, attached, given, mentioned, beside, alone])
+      expect(yield* isStored(data)).toBe(true);
+    for (const data of [opened, seen]) expect(yield* isStored(data)).toBe(false);
+
+    yield* workOnce();
+    const [session] = yield* db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.provider, "claude"));
+    const shown = yield* a.run("read", session!.id);
+    expect(shown).toContain(`[image ${sha256Hex(pasted).slice(0, 16)}]`);
+    expect(shown).toContain("/p/render.png");
+    expect(shown).toContain("[image, not stored]");
+    expect(shown).not.toContain(sha256Hex(opened).slice(0, 16));
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "the images of agents that an earlier version stored stay until they are deleted on request",
+  function* () {
+    const db = yield* Db;
+    const remove = (preview: boolean, keepSample = false) =>
+      deleteAgentImages({ preview, keepSample });
+    const pasted = picture(20, 1);
+    const opened = Array.from({ length: 60 }, (_, index) => picture(20, index + 2));
+    const records = [
+      claudeLine("user", "prompt", [imageBlock(pasted)]),
+      ...opened.flatMap((data, index) => [
+        claudeCall(`t${index}`, "/p/render.png"),
+        claudeResult(`t${index}`, data),
+      ]),
+    ].map((text, index) =>
+      wireRecord("claude", `root/jsonl/${sessions[0]}.jsonl`, String(index), text),
+    );
+    yield* ingest(records);
+    yield* workOnce();
+    yield* db.update(sourceRecords).set({ ingestedAt: new Date(0) });
+    expect(yield* sealConversation("claude", sessions[0], 1)).toBe(records.length);
+    expect(yield* remove(true)).toMatchObject({ images: 60, kept: 1 });
+    expect(yield* isStored(opened[0]!)).toBe(true);
+
+    const sampled = yield* remove(false, true);
+    expect(sampled.kept).toBeGreaterThan(1);
+    expect(sampled.kept).toBeLessThan(20);
+    expect(yield* Effect.filter(opened, isStored)).toHaveLength(sampled.kept - 1);
+    expect(yield* remove(false)).toMatchObject({ kept: 1 });
+    expect(yield* isStored(pasted)).toBe(true);
+  },
+  { timeout: 60_000 },
+);
+
+dbTest("an upload that 0.14.0 left unfinished goes on with the user's images only", function* () {
+  const config = yield* ServerConfig;
+  const [pasted, opened] = [picture(20, 1), picture(20, 2)];
+  const records = [
+    claudeLine("user", "prompt", [imageBlock(pasted)]),
+    claudeResult("one", opened),
+  ].map((text, index) => {
+    const record = wireRecord("claude", `root/jsonl/${sessions[0]}.jsonl`, String(index), text);
+    return { ...record, payload: omitInlineImages(record.payload) };
+  });
+  yield* ingest(records).pipe(
+    Effect.provideService(ServerConfig, { ...config, agentImages: "all" }),
+  );
+  const offered = records.map(({ provider, streamId, recordKey, contentHash, payload }) => ({
+    provider,
+    streamId,
+    recordKey,
+    contentHash,
+    images: referencesOf(payload),
+  }));
+  expect(yield* linkImages(machineA, offered)).toEqual({
+    missing: [sha256Hex(pasted)],
+    unknown: [],
+  });
+});

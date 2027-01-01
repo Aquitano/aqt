@@ -31,6 +31,8 @@ export interface ServerConfigShape {
   readonly cleanAfterDays: number;
   readonly filesDir: string;
   readonly imageSize: "full" | "small";
+  /** Which of the images that only an agent looked at are kept. Those the user put in always are. */
+  readonly agentImages: "none" | "sample" | "all";
 }
 
 export class ServerConfig extends Context.Service<ServerConfig, ServerConfigShape>()(
@@ -85,6 +87,9 @@ export const ServerConfigLive = Layer.effect(
       filesDir: yield* Config.NonEmptyString("FILES_DIR"),
       imageSize: yield* Config.Literals(["full", "small"], "IMAGE_SIZE").pipe(
         Config.withDefault("full"),
+      ),
+      agentImages: yield* Config.Literals(["none", "sample", "all"], "AGENT_IMAGES").pipe(
+        Config.withDefault("none"),
       ),
     });
   }),

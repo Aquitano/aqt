@@ -11,6 +11,7 @@ import { ConversationKey, nameReferences } from "@aqt/turnstash-core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
+import { opensAttachment, skippedImages } from "./agent-images.ts";
 import { heldFiles, lackingFiles, linkFiles, setRecordBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { lockConversations } from "./conversation-locks.ts";
@@ -190,6 +191,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         {
           readonly row: typeof sourceRecords.$inferInsert;
           readonly stored: ReturnType<typeof storedRecordOf>;
+          readonly skipped: ReadonlySet<string>;
         }
       >();
       for (const { record, conversationKey } of records) {
@@ -227,7 +229,11 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         touch(record.provider, previousRow?.conversationKey ?? null);
         touch(record.provider, conversationKey);
         known.set(ref, row);
-        pending.set(ref, { row, stored });
+        pending.set(ref, {
+          row,
+          stored,
+          skipped: yield* skippedImages(record.provider, stored.payload),
+        });
       }
       if (pending.size > 0) {
         const written = yield* tx
@@ -257,7 +263,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         yield* setRecordBlobs(
           written.flatMap(({ id, streamRef, recordKey }) => {
             const entry = pending.get(recordRef(streamRef, recordKey));
-            return entry === undefined ? [] : [{ id, ...entry.stored }];
+            return entry === undefined ? [] : [{ id, ...entry.stored, skipped: entry.skipped }];
           }),
         );
       }
@@ -354,18 +360,30 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
       ),
     );
   const linked = Map.groupBy(links, (link) => link.recordId);
-  const unnamed = found.filter(({ id, sha256s }) => {
-    const known = new Set(linked.get(id)?.map((link) => link.sha256));
-    return !sha256s.isSubsetOf(known);
+  const isLinked = ({ id, sha256s }: (typeof found)[number]) =>
+    sha256s.isSubsetOf(new Set(linked.get(id)?.map((link) => link.sha256)));
+  const named = new Set(found.flatMap((row) => [...row.sha256s]));
+  const lacking = new Set(yield* lackingFiles([...named]));
+  const offered = found.filter((row) => !isLinked(row) || !row.sha256s.isDisjointFrom(lacking));
+  const payloads = yield* payloadsOf(offered);
+  const judged = yield* Effect.forEach(offered, (row) => {
+    const payload = nameReferences(payloads.get(row.id) ?? "", row.images);
+    return Effect.map(skippedImages(row.provider, payload), (skipped) => ({
+      ...row,
+      payload,
+      skipped,
+    }));
   });
-  const payloads = yield* payloadsOf(unnamed);
-  for (const { id, images } of unnamed) {
-    const payload = payloads.get(id) ?? "";
-    const named = nameReferences(payload, images);
-    if (named !== payload)
+  const attached = yield* opensAttachment(judged.filter(({ skipped }) => skipped.size > 0));
+  const kept = judged
+    .map((row) => (attached.has(row.id) ? { ...row, skipped: new Set<string>() } : row))
+    .filter(({ sha256s, skipped }) => !sha256s.isSubsetOf(skipped));
+  const unnamed = kept.filter((row) => !isLinked(row));
+  for (const { id, payload } of unnamed) {
+    if (payload !== payloads.get(id))
       yield* db
         .update(sourceRecords)
-        .set({ payload: named, segmentRef: null })
+        .set({ payload, segmentRef: null })
         .where(eq(sourceRecords.id, id));
   }
   yield* linkFiles(unnamed);
@@ -375,7 +393,6 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
   yield* markDirty([
     ...new Map(dirty.map((row) => [streamKey(row.provider, row.conversationKey), row])).values(),
   ]);
-  const named = new Set(found.flatMap((row) => [...row.sha256s]));
   const stored = new Set(found.map(refOf));
   const others = new Set(
     records
@@ -384,7 +401,9 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
       .filter((sha256) => !named.has(sha256)),
   );
   return {
-    missing: yield* lackingFiles([...named]),
+    missing: yield* lackingFiles([
+      ...new Set(kept.flatMap(({ sha256s, skipped }) => [...sha256s.difference(skipped)])),
+    ]),
     unknown: [...others.difference(yield* heldFiles([...others]))],
   };
 }, inTransaction);
