@@ -25,7 +25,8 @@ const claudeInput = (record: Schema.JsonObject): ReadonlyArray<Schema.Json> => {
   if (record["type"] === "attachment") return [record];
   const message = record["message"];
   if (record["type"] !== "user" || !isJsonObject(message)) return [];
-  return listOf(message["content"]).filter(
+  const content = message["content"] ?? null;
+  return (isJsonArray(content) ? content : [content]).filter(
     (block) => !(isJsonObject(block) && block["type"] === "tool_result"),
   );
 };
@@ -173,7 +174,8 @@ export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* ({
   const db = yield* Db;
   const agent = new Set<string>();
   const user = new Set<string>();
-  const judged = new Set<number>();
+  // A record that is replaced keeps its id and gets a new time.
+  const judged = new Map<number, number>();
   let after = 0;
   while (true) {
     const rows = yield* db
@@ -182,6 +184,7 @@ export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* ({
         provider: sourceRecords.provider,
         payload: sourceRecords.payload,
         segmentRef: sourceRecords.segmentRef,
+        ingestedAt: sourceRecords.ingestedAt,
       })
       .from(sourceRecords)
       .where(
@@ -196,16 +199,15 @@ export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* ({
     if (last === undefined) break;
     after = last.id;
     const payloads = yield* payloadsOf(rows);
+    for (const { id, ingestedAt } of rows) judged.set(id, ingestedAt.getTime());
     const images = rows.map(({ id, provider }) => {
       const payload = payloads.get(id) ?? "";
       return { id, payload, ofAgent: agentImagesOf(provider, payload) };
     });
     const attached = yield* opensAttachment(images.filter(({ ofAgent }) => ofAgent.size > 0));
-    for (const { id, payload, ofAgent } of images) {
-      judged.add(id);
+    for (const { id, payload, ofAgent } of images)
       for (const sha256 of digestsOf(payload))
         (ofAgent.has(sha256) && !attached.has(id) ? agent : user).add(sha256);
-    }
   }
   const stored = yield* db
     .select({ sha256: blobs.sha256, bytes: blobs.bytes, mediaType: blobs.mediaType })
@@ -226,10 +228,12 @@ export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* ({
             yield* lockBlobs([sha256]);
             const tx = yield* Db;
             const links = yield* tx
-              .select({ id: recordBlobs.recordId })
+              .select({ id: sourceRecords.id, ingestedAt: sourceRecords.ingestedAt })
               .from(recordBlobs)
+              .innerJoin(sourceRecords, eq(sourceRecords.id, recordBlobs.recordId))
               .where(eq(recordBlobs.sha256, sha256));
-            if (links.some(({ id }) => !judged.has(id))) return false;
+            if (links.some(({ id, ingestedAt }) => judged.get(id) !== ingestedAt.getTime()))
+              return false;
             yield* tx.delete(recordBlobs).where(eq(recordBlobs.sha256, sha256));
             return true;
           }),

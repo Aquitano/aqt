@@ -613,6 +613,7 @@ dbTest(
     const seen = picture(20, 5);
     const mentioned = picture(20, 6);
     const beside = picture(20, 7);
+    const alone = picture(20, 8);
     yield* a.write(
       sessions[0],
       claudeLine("user", "prompt", [imageBlock(pasted), { type: "text", text: "see this" }]),
@@ -634,6 +635,10 @@ dbTest(
         { type: "tool_result", tool_use_id: "zero", content: "rejected" },
         imageBlock(beside),
       ]),
+      JSON.stringify({
+        ...JSON.parse(claudeLine("user", "alone", [])),
+        message: { role: "user", content: `data:image/png;base64,${alone.toString("base64")}` },
+      }),
       claudeCall("one", "C:\\Users\\x\\.t3\\userdata\\attachments\\photo.png"),
       claudeResult("one", attached),
       claudeCall("two", "/p/render.png"),
@@ -642,10 +647,10 @@ dbTest(
     yield* Effect.promise(() =>
       Bun.write(join(a.home, rollout), `${codexSession(given, seen).join("\n")}\n`),
     );
-    expect(yield* a.run("sync")).toContain("Sent 5 images");
-    expect(uploads).toHaveLength(5);
+    expect(yield* a.run("sync")).toContain("Sent 6 images");
+    expect(uploads).toHaveLength(6);
     expect(yield* a.run("status")).toMatch(allSent);
-    for (const data of [pasted, attached, given, mentioned, beside])
+    for (const data of [pasted, attached, given, mentioned, beside, alone])
       expect(yield* isStored(data)).toBe(true);
     for (const data of [opened, seen]) expect(yield* isStored(data)).toBe(false);
 
