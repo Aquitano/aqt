@@ -405,6 +405,13 @@ const normalize = (
       const attachment = asObject(record["attachment"]);
       if (attachment === undefined) continue;
       const kind = asString(attachment["type"]) ?? "unknown";
+      // An image that the user named with @ in a prompt.
+      const content = asObject(attachment["content"]);
+      const image = content?.["type"] === "image" ? asObject(content["file"]) : undefined;
+      if (kind === "file" && image !== undefined) {
+        role = "user";
+        parts.push(imageOf(image["base64"], asString(image["type"])));
+      }
       const chars = JSON.stringify(attachment).length;
       parts.push({
         type: "opaque",

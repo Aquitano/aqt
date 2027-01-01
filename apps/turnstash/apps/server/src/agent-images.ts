@@ -5,13 +5,13 @@ import {
   type ProviderId,
   referencesOf,
 } from "@aqt/turnstash-core";
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { Effect, Predicate, type Schema } from "effect";
 
-import { deleteUnlinkedBlobs, lockBlobs } from "./blobs.ts";
+import { deleteUnlinkedBlobs, heldFiles, lockBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { Db, inTransaction } from "./db/client.ts";
-import { blobs, blobsToMove, recordBlobs, sourceRecords, type StoredPart } from "./db/schema.ts";
+import { blobs, recordBlobs, sourceRecords, type StoredPart } from "./db/schema.ts";
 import { payloadsOf } from "./segments.ts";
 
 // Goes by the digest, so every machine, retry and cleanup picks the same tenth.
@@ -149,15 +149,9 @@ export const withHeldImages = Effect.fn("AgentImages.held")(function* <
     parts.flatMap((part) => (part.type === "image" && part.sha256 ? [part.sha256] : [])),
   );
   if (named.length === 0) return rows;
-  const db = yield* Db;
-  const held = new Set(
-    (yield* db
-      .select({ sha256: blobs.sha256 })
-      .from(blobs)
-      .leftJoin(blobsToMove, eq(blobsToMove.sha256, blobs.sha256))
-      .where(
-        sql`${inArray(blobs.sha256, named)} AND (${blobs.bytes} IS NOT NULL OR ${blobsToMove.sha256} IS NOT NULL)`,
-      )).map(({ sha256 }) => sha256),
+  // A folder that cannot be read must not hide the text of a session.
+  const held = yield* heldFiles(named).pipe(
+    Effect.catchTag("FileError", () => Effect.succeed(new Set(named))),
   );
   return rows.map((row): Row => {
     const parts = row.parts.map((part) => {
