@@ -92,7 +92,7 @@ Alerts appear throughout the dashboard. Desktop notifications are a separate opt
 
 ## Agent
 
-The [`turnstash` module of aqt-rig](https://github.com/Aquitano/aqt-rig/blob/main/docs/modules/turnstash.md) installs the agent and keeps it up to date. To do it by hand, install [GitHub CLI](https://cli.github.com/) on each machine that collects transcripts. Run the agent as the same OS user who runs your coding tools. Authenticate with an account that can access the repository, then download the newest executable, check it and install it. On macOS and Linux:
+Install [GitHub CLI](https://cli.github.com/) on each machine that collects transcripts. Run the agent as the same OS user who runs your coding tools. Authenticate with an account that can access the repository, then download the newest executable, check it and install it. On macOS and Linux:
 
 ```sh
 gh auth login
@@ -122,7 +122,7 @@ Copy-Item $file "$HOME\.local\bin\turnstash.exe"
 & "$HOME\.local\bin\turnstash.exe" --help
 ```
 
-Keep `~/.local/bin` on your `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. Windows cannot replace a program that runs, so when the copy fails, rename the old `turnstash.exe` first. If you installed an earlier release with Bun, first run `~/.local/bin/turnstash schedule install`, because the old schedule starts the old files. Then run `bun remove -g @aqt/turnstash`, or your shell may keep starting that one.
+Keep `~/.local/bin` on your `PATH`. To upgrade, run the same commands again; the schedule keeps using the installed path. **Coming from 0.13.0 or older, also run `~/.local/bin/turnstash schedule install` right after installing**, with your own `--every` if it is not 15 minutes. The old schedule starts the agent with Bun, which cannot run the executable, so nothing would sync. Windows cannot replace a program that runs, so when the copy fails, rename the old `turnstash.exe` first. If you installed that release with Bun, run `bun remove -g @aqt/turnstash` after that, or your shell may keep starting it.
 
 Each release also has `turnstash.js` for [Bun](https://bun.sh/docs/installation) 1.4.2 or newer. Installed as `turnstash` on macOS or Linux, its first line passes Bun the right options. Anywhere else, start it with `bun --no-env-file --config=/dev/null <path>/turnstash.js`, on Windows with `--config=NUL`. Without these options Bun loads the `.env` and `bunfig.toml` of the current folder, so a repository could redirect a sync or run its own code. After replacing the script with the executable, run `turnstash schedule install` again.
 
