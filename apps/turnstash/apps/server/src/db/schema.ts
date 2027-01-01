@@ -192,6 +192,8 @@ export const conversations = pgTable(
     requestCount: integer("request_count").notNull().default(0),
     parserVersion: integer("parser_version").notNull(),
     normalizedAt: timestamptz("normalized_at").notNull().defaultNow(),
+    // When clean.ts last went over the stored records. Normalizing clears it, because it may have read new ones.
+    cleanedAt: timestamptz("cleaned_at"),
   },
   (table) => [
     uniqueIndex("conversations_identity").on(table.provider, table.conversationKey),

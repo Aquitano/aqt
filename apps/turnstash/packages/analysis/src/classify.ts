@@ -103,6 +103,7 @@ const planTools = new Set(["enterplanmode", "exitplanmode"]);
 
 const kind = (tool: string) => tool.toLowerCase();
 const isEditTool = (tool: string): boolean => editTools.has(kind(tool));
+export const isReadTool = (tool: string): boolean => readTools.has(kind(tool));
 export const isShellTool = (tool: string): boolean => shellTools.has(kind(tool));
 export const isSkillTool = (tool: string): boolean => kind(tool) === "skill";
 export const isMcpTool = (tool: string): boolean => tool.startsWith("mcp__");
