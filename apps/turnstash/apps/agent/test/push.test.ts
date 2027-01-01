@@ -200,6 +200,7 @@ test("a second sync leaves a running one alone, and a killed one does not block 
   withDirectory(async (directory) => {
     const server = makeServer();
     let running: ReturnType<typeof startCli> | undefined;
+    let attempt: ReturnType<typeof runCli> | undefined;
     let second: Awaited<ReturnType<typeof runCli>> | undefined;
     const listener = Bun.serve({
       hostname: "127.0.0.1",
@@ -207,7 +208,9 @@ test("a second sync leaves a running one alone, and a killed one does not block 
       async fetch(request) {
         if (second !== undefined || !request.url.endsWith("/batches"))
           return server.handler(request);
-        second = await runCli(directory, syncArgs);
+        // Two batches arrive at once, and only one more sync is started for them.
+        attempt ??= runCli(directory, syncArgs);
+        second = await attempt;
         running?.kill("SIGKILL");
         return new Response(null, { status: 503 });
       },
