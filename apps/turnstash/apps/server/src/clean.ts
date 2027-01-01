@@ -50,8 +50,6 @@ const cutText = (text: string, kind: Kind, today: string): string => {
   if (text.length <= (kind === "output" ? minOutput : minRead)) return text;
   // An image that no record names any more is deleted from the server.
   if (mentionsFile(text)) return text;
-  // A provider's own copy can hold an error that the output the parser read was too short to show.
-  if (kind !== "internal" && namesError(text)) return text;
   const kept = kind === "output" ? keptStart + keptEnd : 0;
   const note = `[TurnStash removed ${((text.length - kept) / 1000).toFixed(1)} KB here on ${today} to save space]`;
   return kind === "output"
@@ -142,6 +140,11 @@ const cutStrings = (value: Json, kind: Kind, cut: Cut): Json =>
     ? cut(value, kind)
     : mapJson(value, (item, key) => (isInput(key) ? item : cutStrings(item, kind, cut)));
 
+// One part of a result can name the error that the log beside it explains, and a provider's own copy can show an
+// error that the output the parser read was too short for.
+const cutResult = (value: Json, kind: Kind, cut: Cut): Json =>
+  namesError(JSON.stringify(value)) ? value : cutStrings(value, kind, cut);
+
 /** Cuts the strings in each object that names one of these calls, except for what the call was given. */
 const cutCalls = (value: Json, calls: ReadonlyMap<string, Kind>, cut: Cut): Json => {
   const id = callIds.flatMap((key) => jsonStringAt(value, key) ?? []).find((key) => calls.has(key));
@@ -149,7 +152,7 @@ const cutCalls = (value: Json, calls: ReadonlyMap<string, Kind>, cut: Cut): Json
   // A later call with the same id can have worked.
   if (isJsonObject(value) && (value["isError"] === true || value["is_error"] === true))
     return value;
-  if (kind !== undefined) return cutStrings(value, kind, cut);
+  if (kind !== undefined) return cutResult(value, kind, cut);
   return mapJson(value, (item, key) => {
     if (isInput(key)) return item;
     // Only the provider can check the signature under a thinking block.
@@ -167,7 +170,7 @@ const cutRecord = (
   if (isInternal(provider, record)) return cutStrings(record, "internal", cut);
   // Failed calls, edits and plans stay whole, even when they carry the id of a command that worked.
   if (provider === "codex" && jsonStringAt(record, "type") === "event_msg")
-    return isFinishedCall(record) ? cutStrings(record, "output", cut) : record;
+    return isFinishedCall(record) ? cutResult(record, "output", cut) : record;
   // Claude Code repeats a result beside the message that holds it, without naming the call.
   const results = jsonArrayAt(jsonObjectAt(record, "message"), "content").flatMap(
     (block) => jsonStringAt(block, "tool_use_id") ?? [],
@@ -176,7 +179,7 @@ const cutRecord = (
   const copied = kinds.length > 0 && !kinds.includes(undefined);
   return mapJson(record, (item, key) =>
     key === "toolUseResult" && copied
-      ? cutStrings(item, kinds.includes("output") ? "output" : "reads", cut)
+      ? cutResult(item, kinds.includes("output") ? "output" : "reads", cut)
       : isInput(key)
         ? item
         : cutCalls(item, calls, cut),

@@ -388,7 +388,7 @@ dbTest(
 );
 
 dbTest("a provider's own copy keeps an error that the message was too short to show", function* () {
-  const copy = { stdout: `${long("lamp")}\nlamp.ts: error TS2741: missing\n${long("cord")}` };
+  const copy = { stdout: long("lamp"), stderr: "lamp.ts: error TS2741: missing" };
   yield* archive(
     call(1, "stub", "Bash", { command: "make lamp" }),
     result(2, "stub", "Output too large. Preview:\nfirst lamp", {}, copy),
@@ -397,7 +397,7 @@ dbTest("a provider's own copy keeps an error that the message was too short to s
   );
   yield* cleanIdle(14);
   const raw = (yield* payloads).map(({ payload }) => payload);
-  expect(raw[1]).toContain(JSON.stringify(copy.stdout));
+  expect(raw[1]).toContain(JSON.stringify(copy));
   expect(raw[3]).not.toContain("cord cord cord ".repeat(300));
   expect(raw[3]).toContain("last cord");
 });
