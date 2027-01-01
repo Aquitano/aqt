@@ -384,15 +384,24 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
     ),
     settleImages: operation(
       "settleImages",
-      (arrived: ReadonlyArray<number>, lost: ReadonlyArray<number>) =>
+      (
+        records: ReadonlyArray<{
+          readonly id: number;
+          /** The images that did not arrive. */
+          readonly left: PendingRecord["images"];
+          readonly lost: boolean;
+        }>,
+      ) => {
+        const forget = db.query("DELETE FROM pending_images WHERE id = ?");
+        const keep = db.query(
+          "UPDATE pending_images SET images = ?, lost = lost OR ? WHERE id = ?",
+        );
         db.transaction(() => {
-          db.query("DELETE FROM pending_images WHERE id IN (SELECT value FROM json_each(?))").run(
-            JSON.stringify(arrived),
-          );
-          db.query(
-            "UPDATE pending_images SET lost = 1 WHERE id IN (SELECT value FROM json_each(?))",
-          ).run(JSON.stringify(lost));
-        })(),
+          for (const { id, left, lost } of records)
+            if (left.length === 0) forget.run(id);
+            else keep.run(JSON.stringify(left), lost ? 1 : 0, id);
+        })();
+      },
     ),
     imageCounts: operation("imageCounts", () => {
       const countOf = (lost: number) =>

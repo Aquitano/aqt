@@ -193,13 +193,14 @@ const sendImages = Effect.fn("Images.send")(function* (
       (records) => (records[0] === undefined ? Effect.void : sendStream(records, records[0])),
       { concurrency: 4, discard: true },
     );
-    const left = (record: PendingRecord) =>
-      record.images.some(({ sha256 }) => wanted.has(sha256) || untaken.has(sha256));
     yield* state.settleImages(
-      page.filter((record) => !left(record)).map(({ id }) => id),
-      page
-        .filter((record) => left(record) && !record.images.some(({ sha256 }) => later.has(sha256)))
-        .map(({ id }) => id),
+      page.map(({ id, images }) => {
+        // A server without the record has linked none of its images, not even those it holds.
+        const left = images.some(({ sha256 }) => untaken.has(sha256))
+          ? images
+          : images.filter(({ sha256 }) => wanted.has(sha256));
+        return { id, left, lost: !left.some(({ sha256 }) => later.has(sha256)) };
+      }),
     );
   }
   const [failure] = failures;
