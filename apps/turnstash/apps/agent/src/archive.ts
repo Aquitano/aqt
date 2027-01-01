@@ -22,7 +22,17 @@ import {
   Uuid,
 } from "@aqt/turnstash-api";
 import { hostEnvFromProcess, omitInlineImages } from "@aqt/turnstash-core";
-import { Config, DateTime, Effect, Option, Predicate, Record, Schema } from "effect";
+import {
+  Config,
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Predicate,
+  Record,
+  Redacted,
+  Schema,
+} from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { HttpClientError } from "effect/http";
 
@@ -46,10 +56,9 @@ export class ArchiveError extends Schema.TaggedError<ArchiveError>()("ArchiveErr
   message: Schema.String,
 }) {}
 
-const { configFile } = agentPaths(hostEnvFromProcess());
+const { configFile, readTokenFile } = agentPaths(hostEnvFromProcess());
 
-const tokenHint =
-  "Create an API token with the read scope in Settings > Tokens, then set TURNSTASH_READ_TOKEN or pass --token.";
+const tokenHint = `Create an API token with the read scope in Settings > Tokens, then save it in ${readTokenFile}, set TURNSTASH_READ_TOKEN or pass --token.`;
 
 // The read API answers every refused bearer token with the same reason, so the hint covers each cause.
 const refused = `The server refused this token. Do not retry. Reading needs an API token with the read scope; the machine token used by sync cannot read the archive. ${tokenHint}`;
@@ -87,7 +96,9 @@ export const connection = {
   token: Flag.Redacted("token").pipe(
     Flag.withFallbackConfig(Config.Redacted("TURNSTASH_READ_TOKEN")),
     Flag.optional,
-    Flag.withDescription("API token with the read scope (default: TURNSTASH_READ_TOKEN)"),
+    Flag.withDescription(
+      "API token with the read scope (default: TURNSTASH_READ_TOKEN, then the file read-token beside the config)",
+    ),
   ),
   json: Flag.Boolean("json").pipe(
     Flag.withDefault(false),
@@ -141,6 +152,25 @@ const sessionId = Argument.String("id").pipe(
   Argument.withDescription("Session id from turnstash sessions list"),
 );
 
+/** A repository's `.env` or a pasted command can name another server, which must not get the saved token. */
+const savedReadToken = Effect.fn("Archive.savedReadToken")(function* (server: URL) {
+  const fs = yield* FileSystem.FileSystem;
+  const saved = (yield* fs.exists(readTokenFile))
+    ? (yield* fs.readFileString(readTokenFile)).trim()
+    : "";
+  if (saved === "") return yield* new ArchiveError({ message: `No read token. ${tokenHint}` });
+  const connected = yield* readConfig(configFile).pipe(
+    Effect.map(({ serverUrl }) => URL.parse(serverUrl)?.href),
+    Effect.catchTag("NotEnrolled", () => Effect.succeed(undefined)),
+  );
+  if (server.href !== connected) {
+    return yield* new ArchiveError({
+      message: `The saved read token only goes to the server this machine is connected to, not to ${server.origin}. Pass a token for that server with --token or TURNSTASH_READ_TOKEN.`,
+    });
+  }
+  return Redacted.make(saved);
+});
+
 export const clientFor = Effect.fn("Archive.client")(function* (
   flags: Pick<Connection, "server" | "token">,
   options?: Parameters<typeof apiClientFor>[2],
@@ -167,7 +197,7 @@ export const clientFor = Effect.fn("Archive.client")(function* (
   }
   const token = yield* Option.match(flags.token, {
     onSome: Effect.succeed,
-    onNone: () => Effect.fail(new ArchiveError({ message: `No read token. ${tokenHint}` })),
+    onNone: () => savedReadToken(url),
   });
   return { client: yield* apiClientFor(serverUrl, token, options), origin: url.origin };
 });

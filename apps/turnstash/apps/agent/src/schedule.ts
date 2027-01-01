@@ -19,7 +19,7 @@ const run = Effect.fn("Schedule.run")(function* (
   args: ReadonlyArray<string>,
   options: { readonly allowFailure?: boolean } = {},
 ) {
-  const { stderr, exitCode } = yield* runCommand(command, args);
+  const { stdout, stderr, exitCode } = yield* runCommand(command, args);
   if (exitCode !== 0 && options.allowFailure !== true) {
     const commandLine = [command, ...args].join(" ");
     const detail = stderr.trim();
@@ -29,20 +29,23 @@ const run = Effect.fn("Schedule.run")(function* (
       message: `${commandLine} exited ${exitCode}${detail === "" ? "" : `: ${detail}`}`,
     });
   }
+  return { exitCode, stdout };
 });
 
 const escapeXml = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-export interface ScheduleTarget {
-  readonly executable: string;
-  readonly script: string;
-}
+/** The words that start this CLI: the standalone executable, or Bun and the script. */
+export type ScheduleTarget = readonly [string, ...ReadonlyArray<string>];
 
-export const currentTarget = (): ScheduleTarget => ({
-  executable: process.execPath,
-  script: process.argv[1] ?? "",
-});
+// Bun on Windows does not open /dev/null.
+const emptyFile = process.platform === "win32" ? "NUL" : "/dev/null";
+
+export const currentTarget = (): ScheduleTarget =>
+  Bun.isStandaloneExecutable
+    ? [process.execPath]
+    : // As the script's first line has it, so no .env or bunfig.toml of the current folder is loaded.
+      [process.execPath, "--no-env-file", `--config=${emptyFile}`, process.argv[1] ?? ""];
 
 const scheduleEnvironmentKeys = [
   "PATH",
@@ -73,33 +76,61 @@ const scheduleEnvironmentKeys = [
   "TURNSTASH_T3_STATE_DB",
 ] as const;
 
-const scheduleRunnerPath = (host: HostEnv) => `${agentPaths(host).configFile}.schedule.js`;
+const ScheduledSync = Schema.fromJsonString(
+  Schema.Struct({
+    command: Schema.NonEmptyArray(Schema.String),
+    everyMinutes: Schema.Int,
+    environment: Schema.Record(Schema.String, Schema.String),
+  }),
+);
 
-export const writeScheduleRunner = Effect.fn("Schedule.writeRunner")(function* (
+const decodeScheduledSync = Schema.decodeUnknownEffect(ScheduledSync);
+
+const scheduledSyncPath = (host: HostEnv) => `${agentPaths(host).configFile}.schedule.json`;
+
+/** Releases up to 0.13.0 had the scheduler run this script, so it goes once the new schedule is in place. */
+export const removeOldRunner = Effect.fn("Schedule.removeOldRunner")(function* (host: HostEnv) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.remove(`${agentPaths(host).configFile}.schedule.js`, { force: true });
+});
+
+/** Saves what a scheduled sync runs, and returns the command for the scheduler. */
+export const writeScheduledSync = Effect.fn("Schedule.writeScheduledSync")(function* (
   host: HostEnv,
   target: ScheduleTarget,
+  everyMinutes: number,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const environment = Object.fromEntries(
-    scheduleEnvironmentKeys.flatMap((key) =>
-      host.env[key] === undefined ? [] : [[key, host.env[key]]],
-    ),
+  const environment: Record<string, string> = { HOME: host.home };
+  for (const key of scheduleEnvironmentKeys) {
+    const value = host.env[key];
+    if (value !== undefined) environment[key] = value;
+  }
+  const file = scheduledSyncPath(host);
+  yield* ensureParentDirectory(file);
+  yield* fs.writeFileString(
+    file,
+    JSON.stringify({ command: [...target, "sync"], everyMinutes, environment }, null, 2),
+    { mode: 0o600 },
   );
-  const script = scheduleRunnerPath(host);
-  const source = `const result = Bun.spawnSync(${JSON.stringify([target.executable, target.script, "sync"])}, {
-  env: { ...process.env, ...${JSON.stringify({ ...environment, HOME: host.home })} },
-  stdin: "ignore", stdout: "inherit", stderr: "inherit",
-})
-process.exit(result.exitCode)
-`;
-  yield* ensureParentDirectory(script);
-  yield* fs.writeFileString(script, source, { mode: 0o600 });
-  yield* fs.chmod(script, 0o600);
-  return { executable: target.executable, script };
+  yield* fs.chmod(file, 0o600);
+  return [...target, "schedule", "run", file] as const;
+});
+
+/** Runs the saved sync and returns its exit code. */
+export const runScheduledSync = Effect.fn("Schedule.run")(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const { command, environment } = yield* decodeScheduledSync(yield* fs.readFileString(file));
+  return Bun.spawnSync([...command], {
+    env: { ...process.env, ...environment },
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  }).exitCode;
 });
 
 const plist = (
-  target: ScheduleTarget,
+  command: ReadonlyArray<string>,
   everySeconds: number,
 ) => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -108,8 +139,7 @@ const plist = (
   <key>Label</key><string>${launchdLabel}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${escapeXml(target.executable)}</string>
-    <string>${escapeXml(target.script)}</string>
+${command.map((word) => `    <string>${escapeXml(word)}</string>`).join("\n")}
   </array>
   <key>StartInterval</key><integer>${everySeconds}</integer>
   <key>RunAtLoad</key><true/>
@@ -122,12 +152,12 @@ const plist = (
 const systemdArgument = (value: string) =>
   `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", "$$")}"`;
 
-const systemdService = (target: ScheduleTarget) => `[Unit]
+const systemdService = (command: ReadonlyArray<string>) => `[Unit]
 Description=aqt-turnstash sync
 
 [Service]
 Type=oneshot
-ExecStart=${systemdArgument(target.executable)} ${systemdArgument(target.script)}
+ExecStart=${command.map(systemdArgument).join(" ")}
 `;
 
 const systemdTimer = (everyMinutes: number) => `[Unit]
@@ -142,6 +172,33 @@ Persistent=true
 WantedBy=timers.target
 `;
 
+// schtasks takes the battery settings only from XML. conhost gives the sync a console without a window.
+const windowsTaskXml = (host: HostEnv, command: ReadonlyArray<string>, everyMinutes: number) =>
+  `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition><Interval>PT${everyMinutes}M</Interval></Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><LogonType>InteractiveToken</LogonType></Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${escapeXml(`${host.env["SystemRoot"] ?? "C:\\Windows"}\\System32\\conhost.exe`)}</Command>
+      <Arguments>--headless ${escapeXml(command.map((word) => `"${word}"`).join(" "))}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`;
+
 const launchdPlistPath = (host: HostEnv) =>
   `${host.home}/Library/LaunchAgents/${launchdLabel}.plist`;
 const systemdDir = (host: HostEnv) => `${configHome(host)}/systemd/user`;
@@ -154,12 +211,12 @@ export const installSchedule = Effect.fn("Schedule.install")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const runner = yield* writeScheduleRunner(host, target);
+  const command = yield* writeScheduledSync(host, target, everyMinutes);
   switch (host.os) {
     case "darwin": {
       const file = launchdPlistPath(host);
       yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      yield* fs.writeFileString(file, plist(runner, everyMinutes * 60));
+      yield* fs.writeFileString(file, plist(command, everyMinutes * 60));
       yield* run("launchctl", ["bootout", launchdDomain(), file], { allowFailure: true });
       yield* run("launchctl", ["bootstrap", launchdDomain(), file]);
       return file;
@@ -167,39 +224,66 @@ export const installSchedule = Effect.fn("Schedule.install")(function* (
     case "linux": {
       const directory = systemdDir(host);
       yield* fs.makeDirectory(directory, { recursive: true });
-      yield* fs.writeFileString(`${directory}/${systemdUnit}.service`, systemdService(runner));
+      yield* fs.writeFileString(`${directory}/${systemdUnit}.service`, systemdService(command));
       yield* fs.writeFileString(`${directory}/${systemdUnit}.timer`, systemdTimer(everyMinutes));
       yield* run("systemctl", ["--user", "daemon-reload"]);
       yield* run("systemctl", ["--user", "enable", "--now", `${systemdUnit}.timer`]);
       return `${directory}/${systemdUnit}.timer`;
     }
     case "win32": {
-      const command = `"${runner.executable}" "${runner.script}"`;
-      yield* run("schtasks", [
-        "/Create",
-        "/F",
-        "/SC",
-        "MINUTE",
-        "/MO",
-        String(everyMinutes),
-        "/TN",
-        windowsTask,
-        "/TR",
-        command,
-      ]);
+      const file = `${scheduledSyncPath(host)}.xml`;
+      const xml = windowsTaskXml(host, command, everyMinutes);
+      yield* fs.writeFile(file, Buffer.from(`\uFEFF${xml}`, "utf16le"));
+      yield* run("schtasks", ["/Create", "/F", "/TN", windowsTask, "/XML", file]).pipe(
+        Effect.ensuring(fs.remove(file, { force: true }).pipe(Effect.ignore)),
+      );
       return windowsTask;
+    }
+  }
+});
+
+const ask = (program: string, args: ReadonlyArray<string>) =>
+  run(program, args, { allowFailure: true });
+
+/** Whether the scheduler starts a sync with this very CLI, and at this interval when one is given. */
+export const isScheduled = Effect.fn("Schedule.isScheduled")(function* (
+  host: HostEnv,
+  target: ScheduleTarget,
+  wantedMinutes?: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = scheduledSyncPath(host);
+  if (!(yield* fs.exists(file))) return false;
+  const { command, everyMinutes } = yield* decodeScheduledSync(yield* fs.readFileString(file));
+  if (wantedMinutes !== undefined && everyMinutes !== wantedMinutes) return false;
+  if (command.join("\0") !== [...target, "sync"].join("\0")) return false;
+  switch (host.os) {
+    case "darwin":
+      return (
+        (yield* ask("launchctl", ["print", `${launchdDomain()}/${launchdLabel}`])).exitCode === 0
+      );
+    case "linux": {
+      const timer = `${systemdUnit}.timer`;
+      const enabled = yield* ask("systemctl", ["--user", "is-enabled", timer]);
+      const active = yield* ask("systemctl", ["--user", "is-active", timer]);
+      return enabled.exitCode === 0 && active.exitCode === 0;
+    }
+    case "win32": {
+      const task = yield* ask("schtasks", ["/Query", "/TN", windowsTask, "/XML"]);
+      return task.exitCode === 0 && !task.stdout.includes("<Enabled>false</Enabled>");
     }
   }
 });
 
 export const uninstallSchedule = Effect.fn("Schedule.uninstall")(function* (host: HostEnv) {
   const fs = yield* FileSystem.FileSystem;
+  yield* removeOldRunner(host);
   switch (host.os) {
     case "darwin": {
       const file = launchdPlistPath(host);
       yield* run("launchctl", ["bootout", launchdDomain(), file], { allowFailure: true });
       yield* fs.remove(file, { force: true });
-      yield* fs.remove(scheduleRunnerPath(host), { force: true });
+      yield* fs.remove(scheduledSyncPath(host), { force: true });
       return;
     }
     case "linux": {
@@ -210,12 +294,12 @@ export const uninstallSchedule = Effect.fn("Schedule.uninstall")(function* (host
       yield* fs.remove(`${directory}/${systemdUnit}.timer`, { force: true });
       yield* fs.remove(`${directory}/${systemdUnit}.service`, { force: true });
       yield* run("systemctl", ["--user", "daemon-reload"], { allowFailure: true });
-      yield* fs.remove(scheduleRunnerPath(host), { force: true });
+      yield* fs.remove(scheduledSyncPath(host), { force: true });
       return;
     }
     case "win32": {
       yield* run("schtasks", ["/Delete", "/F", "/TN", windowsTask], { allowFailure: true });
-      yield* fs.remove(scheduleRunnerPath(host), { force: true });
+      yield* fs.remove(scheduledSyncPath(host), { force: true });
       return;
     }
   }

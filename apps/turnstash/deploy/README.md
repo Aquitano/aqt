@@ -18,7 +18,7 @@ Run the remaining server commands from this directory. The VPS needs Docker but 
 
 Published server images are available after a successful push workflow. Set `SERVER_IMAGE=ghcr.io/aquitano/aqt-turnstash-server@sha256:<digest>` in `deploy/.env` to pin the image you verified. Private GHCR images require a separate `docker login ghcr.io` with a classic personal access token that has `read:packages` and access to the package. GitHub CLI login does not log Docker in. See [GitHub's container registry authentication guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). The published image targets Linux AMD64; use the source build on ARM64.
 
-The GitHub workflow runs tests, installs the packaged agent in isolation, and checks the running containers before publishing `ghcr.io/aquitano/aqt-turnstash-server`. A pushed `turnstash/v` tag must match `apps/agent/package.json`, such as `turnstash/v0.9.0`. After those checks pass, it creates a GitHub release with `turnstash.js`, `turnstash.tgz`, and `SHA256SUMS`. It does not publish to an npm registry. Build the agent from the checkout if no release exists.
+The GitHub workflow runs tests, starts the built agent in isolation, and checks the running containers before publishing `ghcr.io/aquitano/aqt-turnstash-server`. A pushed `turnstash/v` tag must match `apps/agent/package.json`, such as `turnstash/v0.9.0`. After those checks pass, it creates a GitHub release with `turnstash.js`, an executable for each platform, and `SHA256SUMS`. It does not publish to an npm registry. Build the agent from the checkout if no release exists.
 
 ## Configure credentials
 
