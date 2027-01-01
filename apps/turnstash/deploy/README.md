@@ -213,6 +213,16 @@ turnstash_compose up -d --wait --wait-timeout 300
 turnstash_compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "VACUUM (ANALYZE)"'
 ```
 
+## Clean old sessions
+
+The server can remove [output that nobody needs any more](../README.md#clean-old-sessions) from old sessions. First see how much each kind takes. This reads every session idle for 14 days and changes nothing:
+
+```sh
+turnstash_compose exec server bun run --cwd apps/turnstash/apps/server clean:preview 14
+```
+
+To remove it, take a backup, set `CLEAN_AFTER_DAYS=14` in `deploy/.env` and run `turnstash_compose up -d --wait`. The first run starts at once and logs `cleaned old sessions` when it is done. Postgres then reuses the space for new records. To return it to the disk, stop the server and run `VACUUM FULL source_records, record_segments, messages, tool_executions` as in [Reprocess the archive](#reprocess-the-archive). Removing the setting stops the cleaning but brings nothing back.
+
 ## Restore
 
 The following commands replace the entire database selected by `POSTGRES_DB`, which defaults to `turnstash`, and add the files of the backup to the `files-data` volume. Keep a backup of the current database before restoring. Stop agent schedules during recovery and use the Git revision recorded with the backup. Set `SERVER_IMAGE` to the image in the backup's `server.env` before starting the server, because a newer image migrates the restored database again; without a pin there, the restore starts whatever `latest` points to now. Restore the other saved credentials to `deploy/.env` only if needed; retain the password of the target Postgres instance.
@@ -242,4 +252,4 @@ Set `restore_dir` to the chosen backup folder, then run:
 
 The restore creates the database from `template0` because ParadeDB adds objects to the default template. Restoring into the default template would conflict with those objects. See [PostgreSQL's restore guidance](https://www.postgresql.org/docs/17/backup-dump.html#BACKUP-DUMP-RESTORE).
 
-If restore fails, keep the server stopped until recovery succeeds. Verify health, archived conversations, and a test agent sync before resuming agent schedules. Restoring an older backup loses records and machine registrations created after that backup. Agents have already marked those records and images as sent and do not offer them again. The same goes for files that are missing from `files-data`. On each machine, delete `agent.db`, `agent.db-wal` and `agent.db-shm` in `~/.local/state/aqt-turnstash` (or `TURNSTASH_STATE_DIR`) and run `turnstash sync`. It reads all local sessions again and uploads the images the server lacks. Records the server has are recognised and not counted twice. A machine that was enrolled after the backup is unknown to the restored server: move its `config.json` away as well and enroll it again.
+If restore fails, keep the server stopped until recovery succeeds. Verify health, archived conversations, and a test agent sync before resuming agent schedules. Restoring an older backup loses records and machine registrations created after that backup. Agents have already marked those records and images as sent and do not offer them again. The same goes for files that are missing from `files-data`. On each machine, move `agent.db`, `agent.db-wal` and `agent.db-shm` out of `~/.local/state/aqt-turnstash`, on Windows `%LOCALAPPDATA%\aqt-turnstash` (or `TURNSTASH_STATE_DIR`), and run `turnstash sync`. It reads all local sessions again and uploads the images the server lacks. Records the server has are recognised and not counted twice. The restored server does not know a machine that was enrolled after the backup: before anything else, move its `config.json` out of `~/.config/aqt-turnstash`, on Windows `%APPDATA%\aqt-turnstash`, as well, then enroll it again and run `turnstash sync`.

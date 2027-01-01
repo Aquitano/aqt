@@ -341,6 +341,9 @@ export const omitInlineBlobs = (payload: string, keep?: KeepImage): string =>
 const markerText =
   /(?<!\\)(\\*)"omitted\1":\1"base64\1",\1"bytes\1":(\d{1,12})(?:,\1"mediaType\1":\1"[^"\\]*\1")?(?:,\1"sha256\1":\1"([0-9a-f]{64})\1")?/g;
 
+/** Whether text holds a marker, also one that was stored without a digest and gets it later. */
+export const mentionsFile = (text: string): boolean => text.search(markerText) !== -1;
+
 /** The files that the markers in a record name, in the order of the markers. */
 export const referencesOf = (payload: string): ReadonlyArray<ImageReference> =>
   [...payload.matchAll(markerText)].flatMap(([, , bytes, sha256]) =>

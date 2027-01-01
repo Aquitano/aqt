@@ -12,7 +12,6 @@ import {
   type NormalizedToolExecution,
   type ProviderId,
   RecordKey,
-  type SourceRecordRow,
   StreamId,
   textOfParts,
 } from "@aqt/turnstash-core";
@@ -77,12 +76,12 @@ const requestColumns = columnsExcept(modelRequests, [
 ]);
 const turnColumns = columnsExcept(conversationTurns, ["conversationId", "turnIndex"]);
 
-const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
+export const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
   provider: ProviderId,
   conversationKey: string,
 ) {
   const db = yield* Db;
-  return yield* db
+  const rows = yield* db
     .select({
       id: sourceRecords.id,
       streamId: sourceStreams.streamId,
@@ -97,6 +96,14 @@ const loadRecords = Effect.fn("Normalize.loadRecords")(function* (
     .where(
       and(eq(sourceRecords.provider, provider), eq(sourceRecords.conversationKey, conversationKey)),
     );
+  const payloads = yield* payloadsOf(rows);
+  return rows.map((row) => ({
+    ...row,
+    streamId: StreamId.make(row.streamId),
+    recordKey: RecordKey.make(row.recordKey),
+    payload: payloads.get(row.id) ?? "",
+    observedAt: row.observedAt.toISOString(),
+  }));
 });
 
 const upsertConversationRow = Effect.fn("Normalize.upsertConversationRow")(function* (
@@ -133,6 +140,7 @@ const upsertConversationRow = Effect.fn("Normalize.upsertConversationRow")(funct
     requestCount: normalized.requests.length,
     parserVersion,
     normalizedAt: sql`now()`,
+    cleanedAt: null,
   };
   const [row] = yield* db
     .insert(conversations)
@@ -453,6 +461,16 @@ const replaceLimits = Effect.fn("Normalize.replaceLimits")(function* (
   }
 });
 
+/** Writes what a session says and what its tools printed, which is all that cleaning changes. */
+export const replaceTranscript = Effect.fn("Normalize.replaceTranscript")(function* (
+  conversationId: string,
+  normalized: NormalizedConversation,
+  analysis = analyzeConversation(normalized),
+) {
+  yield* replaceMessages(conversationId, normalized, analysis);
+  yield* replaceToolExecutions(conversationId, normalized);
+});
+
 const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
   provider: ProviderId,
   normalized: NormalizedConversation,
@@ -468,8 +486,7 @@ const upsertConversation = Effect.fn("Normalize.upsertConversation")(function* (
       .onConflictDoNothing();
   }
   const analysis = analyzeConversation(normalized);
-  yield* replaceMessages(conversationId, normalized, analysis);
-  yield* replaceToolExecutions(conversationId, normalized);
+  yield* replaceTranscript(conversationId, normalized, analysis);
   yield* replaceRequests(conversationId, provider, normalized, analysis);
   yield* replaceTurns(conversationId, normalized, analysis);
   yield* replaceLimits(conversationId, provider, normalized);
@@ -492,14 +509,7 @@ export const normalizeConversation = Effect.fn("Normalize.conversation")(functio
     .where(and(eq(tombstones.provider, provider), eq(tombstones.conversationKey, conversationKey)));
   if (deleted.length > 0) return null;
   const records = yield* loadRecords(provider, conversationKey);
-  const payloads = yield* payloadsOf(records);
-  const rows = records.map((row): SourceRecordRow => ({
-    streamId: StreamId.make(row.streamId),
-    recordKey: RecordKey.make(row.recordKey),
-    payload: payloads.get(row.id) ?? "",
-    observedAt: row.observedAt.toISOString(),
-  }));
-  const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, rows);
+  const normalized = records.length === 0 ? null : normalizer.normalize(conversationKey, records);
   if (normalized === null) {
     yield* db
       .delete(conversations)

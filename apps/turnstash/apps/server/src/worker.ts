@@ -2,6 +2,7 @@ import { Clock, Effect, Layer, Metric, Ref } from "effect";
 
 import { repeatInBackground } from "./background.ts";
 import { deleteUnlinkedBlobs, moveBlobs } from "./blobs.ts";
+import { cleanIdle } from "./clean.ts";
 import { ServerConfig } from "./config.ts";
 import { hasDueConversations, normalizeDirty, queueStale } from "./normalize.ts";
 import { deleteUnreferencedSegments, sealIdle } from "./segments.ts";
@@ -77,6 +78,21 @@ export const SealingLive = Layer.effectDiscard(
         yield* Effect.logInfo("sealed idle conversations", { ...sealed, dropped });
     });
     yield* repeatInBackground(seal, "1 hour", "sealing failed");
+  }),
+);
+
+// Off unless the deployment sets CLEAN_AFTER_DAYS, because what it removes is gone.
+export const CleaningLive = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { cleanAfterDays } = yield* ServerConfig;
+    if (cleanAfterDays === 0) return;
+    const clean = Effect.gen(function* () {
+      const cleaned = yield* cleanIdle(cleanAfterDays);
+      if (cleaned.sessions === 0) return;
+      yield* releaseMemory;
+      yield* Effect.logInfo("cleaned old sessions", cleaned);
+    });
+    yield* repeatInBackground(clean, "1 hour", "cleaning failed");
   }),
 );
 

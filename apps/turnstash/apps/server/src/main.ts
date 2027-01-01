@@ -15,7 +15,7 @@ import { ensureReaderRole } from "./query.ts";
 import { normalizersLayer } from "./registry.ts";
 import { GaugeSamplerLive, TelemetryLive } from "./telemetry.ts";
 import { ensureBundledCatalog } from "./valuation.ts";
-import { FilesLive, PricingRefreshLive, SealingLive, WorkerLive } from "./worker.ts";
+import { CleaningLive, FilesLive, PricingRefreshLive, SealingLive, WorkerLive } from "./worker.ts";
 
 const StaticLive = Layer.unwrap(
   Effect.map(ServerConfig, (config) =>
@@ -60,6 +60,7 @@ const MainLive = Layer.mergeAll(
   ServerLive,
   WorkerLive,
   SealingLive,
+  CleaningLive,
   FilesLive,
   PricingRefreshLive,
   GaugeSamplerLive,

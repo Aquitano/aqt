@@ -28,6 +28,7 @@ export interface ServerConfigShape {
   readonly statementTimeoutMillis: number;
   readonly pricingRefreshHours: number;
   readonly sealAfterDays: number;
+  readonly cleanAfterDays: number;
   readonly filesDir: string;
   readonly imageSize: "full" | "small";
 }
@@ -77,6 +78,9 @@ export const ServerConfigLive = Layer.effect(
       ),
       sealAfterDays: yield* Config.schema(NonNegativeInt, "SEAL_AFTER_DAYS").pipe(
         Config.withDefault(7),
+      ),
+      cleanAfterDays: yield* Config.schema(NonNegativeInt, "CLEAN_AFTER_DAYS").pipe(
+        Config.withDefault(0),
       ),
       filesDir: yield* Config.NonEmptyString("FILES_DIR"),
       imageSize: yield* Config.Literals(["full", "small"], "IMAGE_SIZE").pipe(

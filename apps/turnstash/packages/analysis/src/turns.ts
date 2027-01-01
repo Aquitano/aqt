@@ -45,7 +45,7 @@ export interface ConversationAnalysis {
 
 const patchFile = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/m;
 
-const commandField = (input: Schema.Json): string | undefined => {
+export const shellCommandOf = (input: Schema.Json): string | undefined => {
   if (!isJsonObject(input)) return undefined;
   const value = input["command"] ?? input["cmd"];
   if (Predicate.isString(value)) return value === "" ? undefined : value;
@@ -59,7 +59,7 @@ const stepOf = (part: Extract<MessagePart, { type: "tool_call" }>): ToolStep => 
   file: Predicate.isString(part.input)
     ? patchFile.exec(part.input)?.[1]?.trim()
     : jsonStringAt(part.input, "file_path", "path", "filePath", "notebook_path", "target_file"),
-  command: commandField(part.input),
+  command: shellCommandOf(part.input),
   skill: isSkillTool(part.name) ? jsonStringAt(part.input, "skill", "name") : undefined,
 });
 

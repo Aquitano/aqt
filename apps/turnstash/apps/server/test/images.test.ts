@@ -382,7 +382,7 @@ dbTest(
     expect(yield* a.run("status")).toContain("3 images waiting to be sent");
     server = "breaks";
     yield* a.run("sync");
-    expect(yield* a.run("status")).toContain("2 images not on the server");
+    expect(yield* a.run("status")).toContain("1 image not on the server");
     server = "works";
     yield* a.run("sync");
     expect(yield* a.run("status")).toMatch(allSent);

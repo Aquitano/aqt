@@ -50,6 +50,7 @@ The deployment Compose file publishes the server on `127.0.0.1:4320`. Put a TLS 
 | `NORMALIZE_SETTLE_MS`                                                 | Quiet time after a conversation's last ingested records before it is normalized, default 10000                                                       |
 | `DB_STATEMENT_TIMEOUT_MS`                                             | Maximum duration of each database statement, default 30000. Must be positive. Applies to API requests and worker queries; migrations run without it. |
 | `SEAL_AFTER_DAYS`                                                     | Days without new records before a conversation's raw records are sealed into compressed segments, default 7. `0` disables sealing.                   |
+| `CLEAN_AFTER_DAYS`                                                    | Days after which old tool output is removed from a session on the server, see below. Default 0, which keeps everything.                              |
 | `PRICING_REFRESH_HOURS`                                               | Hours between scheduled LiteLLM pricing refreshes, default 24. The first runs at startup. `0` disables them.                                         |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`                                         | OTLP/HTTP collector URL, such as `http://otel-collector:4318`. Unset disables telemetry export.                                                      |
 | `OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER`, `OTEL_METRICS_EXPORTER` | Set each to `otlp` to export that signal. Standard `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_RESOURCE_ATTRIBUTES` also apply.                           |
@@ -77,6 +78,20 @@ A Claude Code attachment over 2 KB, such as a prompt snapshot or skill listing, 
 **Upgrade the server before the CLI.** When a message part matches the entire search text, the server reuses that text. For longer passages within the search text, it stores the start and length of each passage. Short passages, unmatched text and passages behind a larger stretch of other text, such as tool output, keep their own copy. Shared tool inputs and outputs stay on the tool execution. The server reconstructs the parts for transcript reads, bookmarks, search context and Markdown exports. Existing rows remain readable and get the smaller format on normalization. Older servers cannot read the smaller format. Back up the database before upgrading if you need to roll back. [Reprocessing](deploy/README.md#reprocess-the-archive) also applies the storage changes to older conversations and removes OpenCode file store records whose row the same machine's OpenCode database sent.
 
 Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are sealed: an hourly job packs them into zstd-compressed rows of `record_segments`, which takes about a sixth of the space, and sets `source_records.payload` to NULL. The `source_records` row stays, so a resent record is still recognised, and a record replaced later is stored inline again. Normalizing and reprocessing read both forms. SQL over `source_records.payload` therefore only sees conversations that are still receiving records. Reprocessing keeps an OpenCode file store record whose database row is already sealed. Sealing an existing archive frees the space inside `source_records`; `VACUUM FULL` returns it to the disk. An older server image cannot read sealed records, so set `SEAL_AFTER_DAYS=0` on the first start of this version if you may need to roll back.
+
+### Clean old sessions
+
+The server can cut what an agent no longer needs out of old sessions. This is off by default and only changes what the server stores, never a file on the machine that sent it. `CLEAN_AFTER_DAYS=14` turns it on for sessions that ended, and last received a record, at least 14 days ago. An hourly job then removes:
+
+- **Files and search results** that `Read`, `Grep`, `cat`, `rg`, `git diff` and the like returned, over 512 characters.
+- **Long output of other commands that worked**, over 4,096 characters. The first 256 and the last 2,048 stay. The same goes for what MCP tools returned inside a Codex script, which TurnStash stores but never shows.
+- **Internal provider records** that TurnStash never shows: Claude Code's API request logs and thinking signatures, and Codex's compaction records, which mostly repeat other records.
+
+A note with the size and the date takes the place of each cut. The session still lists, opens and prices as before: prompts, replies, reasoning, tool calls and their input, edits, failed calls, and output that names an error or an image stay whole, so search finds the same sessions. Other results of MCP servers, web tools and subagents stay too. Sessions of Gemini, Antigravity and VS Code Copilot, and those in OpenCode's old file storage, are not cut. The server parses each session before and after, and keeps it whole when anything but that output would differ.
+
+Cleaning works with sealing: a sealed session is packed again without what was cut, and one that is not sealed yet is sealed later as usual. Reprocessing keeps the cuts, and so does syncing the session again, because the server still knows each record by its original hash. New messages in a cleaned session are kept in full until it is idle again. If the source rewrites a record, the new version is stored whole and cut later.
+
+There is no way back, and once you delete a session locally the server has the only copy. [See what would go](deploy/README.md#clean-old-sessions) before you turn it on.
 
 ## Plan limits
 

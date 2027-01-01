@@ -13,6 +13,7 @@ import { asc, isNotNull, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Metric, type Schema } from "effect";
 
 import { deleteUnlinkedBlobs, getBlob, setRecordBlobs } from "../src/blobs.ts";
+import { lockConversations } from "../src/conversation-locks.ts";
 import { deleteConversation } from "../src/conversations.ts";
 import { Db, inTransaction } from "../src/db/client.ts";
 import {
@@ -368,6 +369,23 @@ dbTest(
     expect(segment?.records).toBe(records.length - 1);
   },
 );
+
+dbTest("reprocessing keeps what cleaning cuts from a record at the same time", function* () {
+  yield* ingest(codexRecords()).pipe(Effect.provideService(Normalizers, yield* untrimmedCodex));
+  const cut = yield* Deferred.make<void>();
+  const cleaning = yield* inTransaction(
+    Effect.gen(function* () {
+      yield* lockConversations([{ provider: "codex", conversationKey: codexKey }]);
+      yield* (yield* Db).update(sourceRecords).set({ payload: '{"cut":true}' });
+      yield* Deferred.succeed(cut, undefined);
+      yield* Effect.sleep("300 millis");
+    }),
+  ).pipe(Effect.forkScoped);
+  yield* Deferred.await(cut);
+  yield* reprocessArchive();
+  yield* Fiber.join(cleaning);
+  expect(new Set((yield* stored).map((row) => row.payload))).toEqual(new Set(['{"cut":true}']));
+});
 
 dbTest(
   "reprocessing trims sealed records, and deleting the conversation removes its segments",

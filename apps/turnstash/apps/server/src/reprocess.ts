@@ -1,5 +1,5 @@
 import { type Normalizer, type ProviderId, providerIds, StreamId } from "@aqt/turnstash-core";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { setRecordBlobs } from "./blobs.ts";
@@ -33,8 +33,8 @@ const pageIdsOf = (rows: ReadonlyArray<{ readonly id: number; readonly bytes: nu
   return ids;
 };
 
-// Records stored in an older form are rewritten in pages, each in its own transaction. A record replaced
-// after it was read keeps the new version, because the update matches the hash that was read.
+// Records stored in an older form are rewritten in pages, each in its own transaction. A page is read under the
+// locks of its conversations and rows, or it could write back what ingest, sealing or cleaning just replaced.
 const trimRecords = Effect.fn("Archive.trimRecords")(function* (
   provider: ProviderId,
   normalizer: Normalizer,
@@ -44,7 +44,11 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
   let after = 0;
   while (true) {
     const sizes = yield* db
-      .select({ id: sourceRecords.id, bytes: sql<number>`octet_length(${sourceRecords.payload})` })
+      .select({
+        id: sourceRecords.id,
+        conversationKey: sourceRecords.conversationKey,
+        bytes: sql<number>`octet_length(${sourceRecords.payload})`,
+      })
       .from(sourceRecords)
       .where(
         and(
@@ -59,44 +63,38 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
     const last = ids.at(-1);
     if (last === undefined) return trimmed;
     after = last;
-    const page = yield* db
-      .select({
-        id: sourceRecords.id,
-        contentHash: sourceRecords.contentHash,
-        payload: sql<string>`${sourceRecords.payload}`,
-        streamId: sourceStreams.streamId,
-      })
-      .from(sourceRecords)
-      .innerJoin(sourceStreams, eq(sourceStreams.id, sourceRecords.streamRef))
-      .where(and(inArray(sourceRecords.id, ids), isNotNull(sourceRecords.payload)));
-    const changed = page.flatMap(({ id, contentHash, payload, streamId }) => {
-      const kept = storedRecordOf(normalizer, StreamId.make(streamId), payload);
-      const keptPayload = scrubText(kept.payload);
-      return keptPayload === payload
-        ? []
-        : [{ id, contentHash, payload: keptPayload, blobs: kept.blobs, sha256s: kept.sha256s }];
-    });
-    yield* inTransaction(
+    trimmed += yield* inTransaction(
       Effect.gen(function* () {
         const tx = yield* Db;
-        const rewritten = yield* Effect.filter(changed, (row) =>
-          tx
-            .update(sourceRecords)
-            .set({ payload: row.payload })
-            .where(
-              and(
-                eq(sourceRecords.id, row.id),
-                eq(sourceRecords.contentHash, row.contentHash),
-                isNull(sourceRecords.segmentRef),
-              ),
-            )
-            .returning({ id: sourceRecords.id })
-            .pipe(Effect.map((updated) => updated.length > 0)),
+        yield* lockConversations(
+          sizes
+            .slice(0, ids.length)
+            .flatMap(({ conversationKey }) =>
+              conversationKey === null ? [] : [{ provider, conversationKey }],
+            ),
         );
-        yield* setRecordBlobs(rewritten);
+        const page = yield* tx
+          .select({
+            id: sourceRecords.id,
+            payload: sql<string>`${sourceRecords.payload}`,
+            streamId: sourceStreams.streamId,
+          })
+          .from(sourceRecords)
+          .innerJoin(sourceStreams, eq(sourceStreams.id, sourceRecords.streamRef))
+          .where(and(inArray(sourceRecords.id, ids), isNotNull(sourceRecords.payload)))
+          .orderBy(asc(sourceRecords.id))
+          .for("update", { of: sourceRecords });
+        const changed = page.flatMap(({ id, payload, streamId }) => {
+          const kept = storedRecordOf(normalizer, StreamId.make(streamId), payload);
+          const keptPayload = scrubText(kept.payload);
+          return keptPayload === payload ? [] : [{ ...kept, id, payload: keptPayload }];
+        });
+        for (const { id, payload } of changed)
+          yield* tx.update(sourceRecords).set({ payload }).where(eq(sourceRecords.id, id));
+        yield* setRecordBlobs(changed);
+        return changed.length;
       }),
     );
-    trimmed += changed.length;
   }
 });
 
