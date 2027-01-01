@@ -331,13 +331,14 @@ dbTest("a Codex script is cut only when it calls nothing but the shell", functio
     commandEnd(5, 0),
     commandEnd(6, 1),
   );
-  expect(yield* cleanIdle(14)).toMatchObject({ output: { items: 1 }, internal: { items: 1 } });
+  expect(yield* cleanIdle(14)).toMatchObject({ output: { items: 1 }, internal: { items: 0 } });
   const after = yield* outputs;
   expect(after["shell"]).toStartWith("Script completed\nWall time 1s\nfirst made");
   expect(after["shell"]!.length).toBeLessThan(2500);
   expect(after["agent"]).toContain(long("report"));
   const raw = (yield* payloads).map(({ payload }) => payload);
-  expect(raw[5]).not.toContain("event event");
+  expect(raw[5]).toContain("last event");
+  expect(raw[5]!.length).toBeLessThan(2700);
   expect(raw[6]).toContain("event event");
 });
 
@@ -383,5 +384,75 @@ dbTest(
         },
       },
     },
+  },
+);
+
+dbTest("a provider's own copy keeps an error that the message was too short to show", function* () {
+  const copy = { stdout: `${long("lamp")}\nlamp.ts: error TS2741: missing\n${long("cord")}` };
+  yield* archive(
+    call(1, "stub", "Bash", { command: "make lamp" }),
+    result(2, "stub", "Output too large. Preview:\nfirst lamp", {}, copy),
+    call(3, "build", "Bash", { command: "make cord" }),
+    result(4, "build", "Output too large. Preview:\nfirst cord", {}, { stdout: long("cord") }),
+  );
+  yield* cleanIdle(14);
+  const raw = (yield* payloads).map(({ payload }) => payload);
+  expect(raw[1]).toContain(JSON.stringify(copy.stdout));
+  expect(raw[3]).not.toContain("cord cord cord ".repeat(300));
+  expect(raw[3]).toContain("last cord");
+});
+
+dbTest("an id that a failed or a different call used too is not cut", function* () {
+  yield* archive(
+    call(1, "twice", "Bash", { command: "make lamp" }),
+    result(2, "twice", long("shade"), { is_error: true }),
+    call(3, "twice", "Bash", { command: "make lamp" }),
+    result(4, "twice", long("lamp")),
+    call(5, "other", "Bash", { command: "ls" }),
+    result(6, "other", long("list")),
+    call(7, "other", "Bash", { command: "make cord" }),
+    result(8, "other", long("cord")),
+  );
+  const stored = yield* payloads;
+  expect((yield* cleanIdle(14)).sessions).toBe(0);
+  expect(yield* payloads).toEqual(stored);
+});
+
+dbTest(
+  "of Codex's finished items only successful calls are cut, to their start and end",
+  function* () {
+    const id = "30000000-0000-4000-8000-000000000000";
+    const line = (number: number, type: string, payload: Fields) =>
+      wireRecord(
+        "codex",
+        `fixture/sessions/2026/10/17/rollout-2026-10-17T10-00-00-${id}.jsonl`,
+        String(number),
+        JSON.stringify({ timestamp: at(number), type, payload }),
+      );
+    const item = (number: number, fields: Fields) =>
+      line(number, "event_msg", { type: "item_completed", item: fields });
+    const mcp = { type: "McpToolCall", server: "lamps", tool: "list", arguments: { q: long("q") } };
+    const text = (word: string) => ({ content: [{ type: "text", text: long(word) }] });
+    yield* archive(
+      line(0, "session_meta", { id, cwd: "/work", timestamp: at(0) }),
+      line(1, "response_item", {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Light the lamp" }],
+      }),
+      item(2, { ...mcp, id: "a", status: "completed", result: text("lamp") }),
+      item(3, { ...mcp, id: "b", status: "failed", error: { message: long("shade") } }),
+      item(4, { ...mcp, id: "c", status: "completed", result: { ...text("cord"), isError: true } }),
+      item(5, { type: "FileChange", id: "d", status: "completed", changes: { a: long("edit") } }),
+      item(6, { type: "Plan", id: "e", text: long("plan") }),
+    );
+    const before = (yield* payloads).map(({ payload }) => payload);
+    yield* cleanIdle(14);
+    const after = (yield* payloads).map(({ payload }) => payload);
+    expect(after[2]!.length).toBeLessThan(before[2]!.length - 7000);
+    expect(after[2]).toContain("first lamp");
+    expect(after[2]).toContain("last lamp");
+    expect(after[2]).toContain(JSON.stringify(mcp.arguments));
+    expect(after.toSpliced(2, 1)).toEqual(before.toSpliced(2, 1));
   },
 );

@@ -84,10 +84,10 @@ Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are se
 The server can cut what an agent no longer needs out of old sessions. This is off by default and only changes what the server stores, never a file on the machine that sent it. `CLEAN_AFTER_DAYS=14` turns it on for sessions that ended, and last received a record, at least 14 days ago. An hourly job then removes:
 
 - **Files and search results** that `Read`, `Grep`, `cat`, `rg`, `git diff` and the like returned, over 512 characters.
-- **Long output of other commands that worked**, over 4,096 characters. The first 256 and the last 2,048 stay.
-- **Internal provider records** that TurnStash never shows: Claude Code's API request logs and thinking signatures, and Codex's compaction and event records, which mostly repeat other records.
+- **Long output of other commands that worked**, over 4,096 characters. The first 256 and the last 2,048 stay. The same goes for what MCP tools returned inside a Codex script, which TurnStash stores but never shows.
+- **Internal provider records** that TurnStash never shows: Claude Code's API request logs and thinking signatures, and Codex's compaction records, which mostly repeat other records.
 
-A note with the size and the date takes the place of each cut. The session still lists, opens and prices as before: prompts, replies, reasoning, tool calls and their input, edits, failed calls, and output that names an error or an image stay whole, so search finds the same sessions. What MCP servers, web tools and subagents returned stays too. The server parses each session before and after, and keeps it whole when anything but that output would differ.
+A note with the size and the date takes the place of each cut. The session still lists, opens and prices as before: prompts, replies, reasoning, tool calls and their input, edits, failed calls, and output that names an error or an image stay whole, so search finds the same sessions. Other results of MCP servers, web tools and subagents stay too. Gemini and Antigravity sessions are not cut, because their records do not say which call an output belongs to. The server parses each session before and after, and keeps it whole when anything but that output would differ.
 
 Cleaning works with sealing: a sealed session is packed again without what was cut, and one that is not sealed yet is sealed later as usual. Reprocessing keeps the cuts, and so does syncing the session again, because the server still knows each record by its original hash. New messages in a cleaned session are kept in full until it is idle again. If the source rewrites a record, the new version is stored whole and cut later.
 

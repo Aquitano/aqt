@@ -36,7 +36,7 @@ type JsonObject = Schema.JsonObject;
 
 export const cleanedKinds = {
   reads: "Files and search results an agent read",
-  output: "Long output of other commands, all but its start and end",
+  output: "Long output of other calls, all but its start and end",
   internal: "Internal provider records that TurnStash never shows",
 } as const;
 type Kind = keyof typeof cleanedKinds;
@@ -50,6 +50,8 @@ const cutText = (text: string, kind: Kind, today: string): string => {
   if (text.length <= (kind === "output" ? minOutput : minRead)) return text;
   // An image that no record names any more is deleted from the server.
   if (mentionsFile(text)) return text;
+  // A provider's own copy can hold an error that the output the parser read was too short to show.
+  if (kind !== "internal" && namesError(text)) return text;
   const kept = kind === "output" ? keptStart + keptEnd : 0;
   const note = `[TurnStash removed ${((text.length - kept) / 1000).toFixed(1)} KB here on ${today} to save space]`;
   return kind === "output"
@@ -75,17 +77,53 @@ const isInternal = (provider: ProviderId, record: JsonObject): boolean => {
   const type = jsonStringAt(record, "type") ?? "";
   if (provider === "claude") return type.startsWith("api-request");
   if (provider !== "codex") return false;
+  const kind = jsonStringAt(jsonObjectAt(record, "payload"), "type") ?? "";
+  return /^(?:compacted|world_state)$/.test(type) || /^(?:compaction|additional_tools)$/.test(kind);
+};
+
+// Codex writes what a script's calls returned only here, so a successful one keeps its start and end. Failed
+// calls, edits and plans stay whole.
+const isFinishedCall = (provider: ProviderId, record: JsonObject): boolean => {
   const payload = jsonObjectAt(record, "payload");
-  const kind = jsonStringAt(payload, "type") ?? "";
-  const exitCode = jsonObjectAt(payload, "item")?.["exit_code"] ?? 0;
+  if (provider !== "codex" || jsonStringAt(payload, "type") !== "item_completed") return false;
+  const item = jsonObjectAt(payload, "item");
+  const type = jsonStringAt(item, "type");
+  if (type === "CommandExecution") return item?.["exit_code"] === 0;
   return (
-    /^(?:compacted|world_state)$/.test(type) ||
-    (/^(?:compaction|additional_tools|item_completed)$/.test(kind) && exitCode === 0)
+    type === "McpToolCall" &&
+    jsonStringAt(item, "status") === "completed" &&
+    (item?.["error"] ?? null) === null &&
+    jsonObjectAt(item, "result")?.["isError"] !== true
   );
 };
 
 const callIds = ["tool_use_id", "call_id", "callID", "callId", "toolCallId", "tool_call_id", "id"];
-const isInput = (key: string) => /^(?:input|arguments|args|rawArgs|params|command|cmd)$/.test(key);
+const isInput = (key: string) =>
+  /^(?:input|arguments|args|argv|rawArgs|params|command|cmd|parsed_cmd)$/.test(key);
+
+// The id in the records: the parser marks Copilot's ids, and the ids that OpenCode's models use again.
+const recordId = (toolKey: string) => toolKey.replace(/^tool:/, "").replace(/@.*$/s, "");
+
+/** The calls whose output can be cut. An id that also names a different or a failed call is left out. */
+const callsToCut = ({ messages, toolExecutions }: NormalizedConversation) => {
+  const kept = new Set<string>();
+  const first = new Map<string, readonly [string, unknown]>();
+  for (const part of messages.flatMap(({ parts }) => parts)) {
+    if (part.type === "tool_result" && part.isError === true) kept.add(recordId(part.toolKey));
+    if (part.type !== "tool_call") continue;
+    const id = recordId(part.toolKey);
+    const call = [part.name, part.input] as const;
+    if (!isDeepStrictEqual(first.get(id) ?? call, call)) kept.add(id);
+    first.set(id, call);
+  }
+  const kinds = toolExecutions.map((tool) => [tool.toolKey, kindOf(tool)] as const);
+  for (const [toolKey, kind] of kinds) if (kind === undefined) kept.add(recordId(toolKey));
+  return new Map(
+    kinds.flatMap(([toolKey, kind]) =>
+      kind === undefined || kept.has(recordId(toolKey)) ? [] : [[toolKey, kind] as const],
+    ),
+  );
+};
 
 type Cut = (text: string, kind: Kind) => string;
 
@@ -120,14 +158,16 @@ const cutRecord = (
   cut: Cut,
 ): Json => {
   if (isInternal(provider, record)) return cutStrings(record, "internal", cut);
+  if (isFinishedCall(provider, record)) return cutStrings(record, "output", cut);
   // Claude Code repeats a result beside the message that holds it, without naming the call.
   const results = jsonArrayAt(jsonObjectAt(record, "message"), "content").flatMap(
     (block) => jsonStringAt(block, "tool_use_id") ?? [],
   );
-  const copied = results.length > 0 && results.every((id) => calls.has(id));
+  const kinds = results.map((id) => calls.get(id));
+  const copied = kinds.length > 0 && !kinds.includes(undefined);
   return mapJson(record, (item, key) =>
     key === "toolUseResult" && copied
-      ? cutStrings(item, "reads", cut)
+      ? cutStrings(item, kinds.includes("output") ? "output" : "reads", cut)
       : isInput(key)
         ? item
         : cutCalls(item, calls, cut),
@@ -204,12 +244,8 @@ const cleanSession = Effect.fn("Clean.session")(function* (
   if (before === null) return tally;
   // Lets requests through between the steps that hold the thread.
   yield* Effect.yieldNow;
-  const calls = new Map(
-    before.toolExecutions.flatMap((tool) => {
-      const kind = kindOf(tool);
-      return kind === undefined ? [] : [[tool.toolKey, kind] as const];
-    }),
-  );
+  const calls = callsToCut(before);
+  const ids = new Map([...calls].map(([toolKey, kind]) => [recordId(toolKey), kind]));
   const today = new Date().toISOString().slice(0, 10);
   let cuts = 0;
   const cut: Cut = (text, kind) => {
@@ -227,7 +263,7 @@ const cleanSession = Effect.fn("Clean.session")(function* (
     // Nothing in a record this short is long enough to cut.
     const parsed = record.payload.length > minRead ? parseJsonObject(record.payload) : undefined;
     const seen = cuts;
-    const next = parsed === undefined ? null : cutRecord(provider, parsed, calls, cut);
+    const next = parsed === undefined ? null : cutRecord(provider, parsed, ids, cut);
     if (cuts === seen) {
       cleaned.push(record);
       continue;
