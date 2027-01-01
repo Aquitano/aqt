@@ -557,7 +557,14 @@ dbTest(
         call_id: "early",
         output: running,
       }),
-      call(3, "shot", "Read", { file_path: "/work/lamp.pdf" }),
+      // A script can print the same as JSON.
+    ...script(
+      5,
+      "printed",
+      "text(await tools.exec_command({ cmd: 'make shade' }))",
+      JSON.stringify({ wall_time_seconds: 1, session_id: 5, output: long("shade") }),
+    ),
+    call(3, "shot", "Read", { file_path: "/work/lamp.pdf" }),
       claudeLine(4, {
         type: "user",
         message: {
