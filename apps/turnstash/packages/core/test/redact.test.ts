@@ -52,6 +52,7 @@ describe("redact", () => {
       ["password: hunter2", "password=[REDACTED]"],
       ["PASSWORD: HUNTERTWO", "PASSWORD=[REDACTED]"],
       ["X-Api-Key: abc123def456ghi789", "X-Api-Key=[REDACTED]"],
+      ["secretkey=abc123def456ghi789", "secretkey=[REDACTED]"],
       ["API_TOKEN=a8f3k2l9x (from the dashboard)", "API_TOKEN=[REDACTED] (from the dashboard)"],
       ["PASSWORD=k8#Lp]2{xQ}9vR", "PASSWORD=[REDACTED]"],
       ["password=)))", "password=[REDACTED]"],
