@@ -24,7 +24,7 @@ const blank = String.raw`[^\S\r\n]`;
 // `https://x-access-token:secret@host`, is left to urlPasswordPattern so the host and path survive. Both
 // scans around it are bounded because unbounded ones rescan the line at every position.
 const assignmentPattern = new RegExp(
-  String.raw`(?!(?<=:\/\/[\w.~%+-]{0,64})(?:${credentialName}):[^\s/]{0,256}@)\b(${credentialName})(["']?)${blank}*([=:])${blank}*(${quotedValue}|[^\s"'\\,;]+)`,
+  String.raw`\b(?!(?<=:\/\/[\w.~%+-]{0,64})(?:${credentialName}):[^\s/]{0,256}@)(${credentialName})(["']?)${blank}*([=:])${blank}*(${quotedValue}|[^\s"'\\,;]+)`,
   "gi",
 );
 
@@ -95,30 +95,41 @@ const urlPasswordPattern = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:)([^\s/]+)@/gi;
 const trigger =
   /KEY|TOKEN|SECRET|PASS|:\/\/[^\s:@/]*:[^\s@/]+@|cb_|sk-|sk_|pk_|gh[opusr]_|github_pat_|xox[abprs]-|AKIA|AIza|glpat-|npm_|pypi-|SG\.|\.ey|PRIVATE KEY|Bearer|Basic/i;
 
-const patterns: ReadonlyArray<RegExp> = [
-  urlPasswordPattern,
-  assignmentPattern,
-  multilineAssignmentPattern,
-  flagPattern,
-  /\bcb_[a-f0-9]{64}\b/g,
-  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-proj-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:or-v1|svcacct)-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-[A-Za-z0-9]{20,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{22,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{36}\b/g,
-  /\bpypi-[A-Za-z0-9_-]{40,}/g,
-  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g,
-  /\bsk_(?:live|test)_[A-Za-z0-9]{20,}/g,
-  /\bpk_(?:live|test)_[A-Za-z0-9]{20,}/g,
-  /\bey[A-Za-z0-9_-]{10,}\.ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{20,}/gi,
+// What a name must end with, and be followed by, for assignmentPattern to match.
+const assignment = new RegExp(
+  String.raw`(?:password|passwd|secret|token|[_-](?:key|pass)|(?:api|access|secret|private)key)["']?${blank}*[=:]`,
+  "i",
+);
+
+// Each pattern with something every match of it contains. Looking for that first is much cheaper than running the
+// pattern over a long text, which is where most of a scan went. It must never rule out a text the pattern matches.
+const patterns: ReadonlyArray<readonly [needed: string | RegExp, pattern: RegExp]> = [
+  [/:\/\/[^\s:@/]*:[^\s/]+@/, urlPasswordPattern],
+  [assignment, assignmentPattern],
+  [/:[^\S\r\n]*\r?\n/, multilineAssignmentPattern],
+  ["--", flagPattern],
+  ["cb_", /\bcb_[a-f0-9]{64}\b/g],
+  ["sk-ant-", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
+  ["sk-proj-", /\bsk-proj-[A-Za-z0-9_-]{20,}/g],
+  ["sk-", /\bsk-(?:or-v1|svcacct)-[A-Za-z0-9_-]{20,}/g],
+  ["sk-", /\bsk-[A-Za-z0-9]{20,}/g],
+  [/gh[opusr]_/, /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}/g],
+  ["github_pat_", /\bgithub_pat_[A-Za-z0-9_]{22,}/g],
+  ["xox", /\bxox[abprs]-[A-Za-z0-9-]{10,}/g],
+  ["AKIA", /\bAKIA[0-9A-Z]{16}\b/g],
+  ["AIza", /\bAIza[0-9A-Za-z_-]{35}\b/g],
+  ["glpat-", /\bglpat-[A-Za-z0-9_-]{20,}/g],
+  ["npm_", /\bnpm_[A-Za-z0-9]{36}\b/g],
+  ["pypi-", /\bpypi-[A-Za-z0-9_-]{40,}/g],
+  ["SG.", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g],
+  ["sk_", /\bsk_(?:live|test)_[A-Za-z0-9]{20,}/g],
+  ["pk_", /\bpk_(?:live|test)_[A-Za-z0-9]{20,}/g],
+  [".ey", /\bey[A-Za-z0-9_-]{10,}\.ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+  [
+    "PRIVATE KEY-----",
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  ],
+  [/Bearer|Basic/i, /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{20,}/gi],
 ];
 
 export interface Redacted {
@@ -130,7 +141,8 @@ const redactText = (input: string): Redacted => {
   if (!trigger.test(input)) return { text: input, count: 0 };
   let count = 0;
   let text = input;
-  for (const pattern of patterns) {
+  for (const [needed, pattern] of patterns) {
+    if (Predicate.isString(needed) ? !text.includes(needed) : !needed.test(text)) continue;
     text = text.replace(pattern, (match, ...groups: ReadonlyArray<unknown>) => {
       if (pattern === urlPasswordPattern) {
         const password = String(groups[1]);

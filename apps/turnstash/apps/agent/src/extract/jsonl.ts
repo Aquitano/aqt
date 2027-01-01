@@ -212,8 +212,8 @@ export const openJsonl = Effect.fn("Extract.openJsonl")(function* (
     const decoder = new TextDecoder();
     const records: Array<RawRecord> = [];
     let lineStart = 0;
-    for (let i = 0; i < Math.min(bytes.length, limits.maxBytes); i += 1) {
-      if (bytes[i] !== newline) continue;
+    const searched = bytes.subarray(0, limits.maxBytes);
+    for (let i = searched.indexOf(newline); i !== -1; i = searched.indexOf(newline, i + 1)) {
       const lineEnd = bytes[i - 1] === 0x0d ? i - 1 : i;
       if (lineEnd > lineStart) {
         const payload = decoder.decode(bytes.subarray(lineStart, lineEnd));
