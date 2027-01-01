@@ -101,8 +101,8 @@ export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function
   const db = yield* Db;
   const ids = sql`${sql.param(records.map(({ id }) => id))}::bigint[]`;
   // The key of a record is where its line starts in the file, so a shorter one comes first.
-  const near = sql`
-    SELECT id FROM (
+  const near = yield* db.execute<{ id: number }>(
+    sql`SELECT id::float8 AS id FROM (
       SELECT id, count(*) FILTER (WHERE id = ANY(${ids})) OVER (
         PARTITION BY stream_ref ORDER BY length(record_key), record_key
         ROWS BETWEEN CURRENT ROW AND ${sql.raw(String(nearby))} FOLLOWING
@@ -110,7 +110,9 @@ export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function
       FROM ${sourceRecords}
       WHERE stream_ref IN (SELECT stream_ref FROM ${sourceRecords} WHERE id = ANY(${ids}))
     ) AS placed
-    WHERE outputs > 0`;
+    WHERE outputs > 0`,
+    "objects",
+  );
   const rows = yield* db
     .select({
       id: sourceRecords.id,
@@ -120,7 +122,8 @@ export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function
     .from(sourceRecords)
     .where(
       and(
-        sql`${sourceRecords.id} IN (${near})`,
+        // As a list, so that Postgres fetches these rows by id. Given the query it reads every payload instead.
+        sql`${sourceRecords.id} = ANY(${sql.param(near.map(({ id }) => id))}::bigint[])`,
         sql`(${sourceRecords.payload} IS NULL OR ${sourceRecords.payload} ~ ${attachmentPath})`,
       ),
     );
