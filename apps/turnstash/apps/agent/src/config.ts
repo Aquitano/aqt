@@ -12,6 +12,7 @@ export type AgentConfig = typeof AgentConfig.Type;
 
 export interface AgentPaths {
   readonly configFile: string;
+  readonly readTokenFile: string;
   readonly stateDb: string;
 }
 
@@ -22,6 +23,7 @@ export const agentPaths = (host: HostEnv): AgentPaths => {
   const stateDir = host.env["TURNSTASH_STATE_DIR"] ?? `${stateHome(host)}${separator}aqt-turnstash`;
   return {
     configFile: `${configDir}${separator}config.json`,
+    readTokenFile: `${configDir}${separator}read-token`,
     stateDb: `${stateDir}${separator}agent.db`,
   };
 };

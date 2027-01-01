@@ -119,7 +119,8 @@ const EnrollDialog = () => {
               <TriangleAlertIcon />
               <AlertTitle>This token is shown once</AlertTitle>
               <AlertDescription>
-                Run the command below on the machine now; the archive only keeps its hash.
+                Run <code>turnstash connect</code> on the machine now and paste the command below
+                when it asks. The archive only keeps the token&apos;s hash.
               </AlertDescription>
             </Alert>
             <CopyField

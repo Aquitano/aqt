@@ -94,9 +94,11 @@ export const runCli = async (
   directory: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>> = {},
+  input = "",
 ) => {
   const child = Bun.spawn([process.execPath, cliPath, ...args], {
     env: cliEnv(directory, env),
+    stdin: new Blob([input]),
     stdout: "pipe",
     stderr: "pipe",
   });
