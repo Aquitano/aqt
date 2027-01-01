@@ -4,12 +4,15 @@ import {
   ContentHash,
   EnrollRequest,
   EnrollResponse,
+  ImageBatch,
+  ImageKey,
   IngestBatch,
   IngestResult,
   IsoDate,
   LimitBatch,
   LimitBatchResult,
   MachineId,
+  maxImageBytes,
   RepositoryTask,
   T3Batch,
   T3BatchResult,
@@ -157,6 +160,22 @@ export const ingestGroup = HttpApiGroup.make("ingest")
       success: IngestResult,
       error: BadRequest,
     }),
+    // Names the images of records already sent, and answers which of them the server lacks. It cannot take an
+    // unknown one, because it does not have the record, as after the restore of an older database.
+    HttpApiEndpoint.post("linkImages", "/images", {
+      payload: ImageBatch,
+      success: Schema.Struct({
+        missing: Schema.Array(ContentHash),
+        unknown: Schema.Array(ContentHash),
+      }),
+      error: BadRequest,
+    }),
+    HttpApiEndpoint.put("pushImage", "/images/:sha256", {
+      params: { sha256: ContentHash },
+      payload: HttpApiSchema.StreamUint8Array({ maxBytes: maxImageBytes }),
+      success: HttpApiSchema.NoContent,
+      error: BadRequest,
+    }),
     HttpApiEndpoint.get("tombstones", "/tombstones", {
       query: { since: Schema.optionalKey(Iso) },
       success: Schema.Array(Tombstone),
@@ -239,8 +258,8 @@ const readGroup = HttpApiGroup.make("read")
       success: Schema.Struct({ output: Schema.NullOr(Schema.String) }),
       error: NotFound,
     }),
-    HttpApiEndpoint.get("getBlob", "/blobs/:sha256", {
-      params: { sha256: ContentHash },
+    HttpApiEndpoint.get("getBlob", "/blobs/:key", {
+      params: { key: ImageKey },
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       error: NotFound,
     }),

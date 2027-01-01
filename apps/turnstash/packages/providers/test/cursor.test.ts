@@ -259,3 +259,23 @@ test("trimming keeps JSON values as values and picks the same one of two tied ve
   expect(normalized(trimmed)).toEqual(normalized(records));
   expect(trimmed.some((record) => record.payload.includes('"value":{'))).toBe(true);
 });
+
+test("an image names its stored file", () => {
+  const sha256 = "a".repeat(64);
+  const image = { mimeType: "image/png", data: { omitted: "base64", bytes: 1500, sha256 } };
+  const records = only(userA).map((record) => ({
+    ...record,
+    payload: rowPayload(bubbleKey(userA), {
+      type: 1,
+      bubbleId: userA,
+      text: "look",
+      images: [image],
+    }),
+  }));
+  expect(normalized(records)?.messages[0]?.parts).toContainEqual({
+    type: "image",
+    mediaType: "image/png",
+    bytes: 1500,
+    sha256,
+  });
+});

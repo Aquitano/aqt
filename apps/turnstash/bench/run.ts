@@ -152,6 +152,7 @@ const startServer = async (databaseUrl: string) => {
       NODE_ENV: "production",
       DATABASE_URL: databaseUrl,
       ADMIN_TOKEN: adminToken,
+      FILES_DIR: join(runDir, "files"),
       PORT: new URL(serverUrl).port,
       // The refresh fetches LiteLLM; the bundled catalog already prices the fixtures' models.
       PRICING_REFRESH_HOURS: "0",

@@ -2,12 +2,14 @@ import {
   encodedJsonBytes,
   isJsonArray,
   isJsonObject,
+  type KeepImage,
   type Normalizer,
   omitInlineImages,
   parseJsonObject,
   type ProviderId,
   type RawRecord,
   redact,
+  referencesOf,
   sha256Hex,
   type WireRecord,
   withJsonField,
@@ -40,16 +42,20 @@ const compactColumn = (source: string, clean: string, column: string) => {
 };
 
 /** SQLite BLOBs only expose their JSON to redaction once the provider decodes them. */
-export const prepareForSync = (record: PreparedRecord, normalizer?: Normalizer): PreparedRecord => {
+export const prepareForSync = (
+  record: PreparedRecord,
+  normalizer?: Normalizer,
+  keep?: KeepImage,
+): PreparedRecord => {
   const { payload, streamId } = record;
   const trimmed = normalizer?.trim?.(streamId, payload) ?? payload;
   const column = normalizer && blobColumns[normalizer.id];
   if (!column) {
-    const clean = omitInlineImages(trimmed);
+    const clean = omitInlineImages(trimmed, "reference", keep);
     return clean === payload ? record : { ...record, payload: clean };
   }
   const { text, count } = redact(trimmed);
-  const clean = omitInlineImages(text);
+  const clean = omitInlineImages(text, "reference", keep);
   if (clean === payload) return record;
   return {
     ...record,
@@ -57,6 +63,12 @@ export const prepareForSync = (record: PreparedRecord, normalizer?: Normalizer):
     redactions: record.redactions + count,
   };
 };
+
+/** The images a prepared record names, also when its SQLite column was encoded again to save space. */
+export const imagesOf = ({ streamId, payload }: RawRecord, normalizer: Normalizer) =>
+  referencesOf(
+    blobColumns[normalizer.id] ? (normalizer.trim?.(streamId, payload) ?? payload) : payload,
+  );
 
 /** Older agents can leave both claimed and unclaimed records with inline images. */
 export const outboxRecord = (record: WireRecord): WireRecord => {
