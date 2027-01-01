@@ -576,7 +576,7 @@ const claudeResult = (id: string, data: Buffer) =>
   claudeLine("user", `result-${id}`, [
     { type: "tool_result", tool_use_id: id, content: [imageBlock(data)] },
   ]);
-const codexLine = (type: string, payload: object) =>
+const codexLine = (type: string, payload: Readonly<Record<string, unknown>>) =>
   JSON.stringify({ timestamp: "2026-12-20T10:00:00.000Z", type, payload });
 const inputImage = (data: Buffer) => ({
   type: "input_image",
@@ -612,9 +612,11 @@ dbTest(
     const { a, uploads } = yield* machines();
     yield* ingest([]);
     yield* a.connect;
-    const [pasted, attached, opened, given, seen] = [1, 2, 3, 4, 5].map((seed) =>
-      picture(20, seed),
-    ) as [Buffer, Buffer, Buffer, Buffer, Buffer];
+    const pasted = picture(20, 1);
+    const attached = picture(20, 2);
+    const opened = picture(20, 3);
+    const given = picture(20, 4);
+    const seen = picture(20, 5);
     yield* a.write(
       sessions[0],
       claudeLine("user", "prompt", [imageBlock(pasted), { type: "text", text: "see this" }]),

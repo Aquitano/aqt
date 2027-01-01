@@ -166,7 +166,7 @@ Replace the example URL with your server's HTTPS URL and choose a different name
 turnstash schedule install --every 15m
 ```
 
-On a Linux machine that must sync after logout, enable its user services with `sudo loginctl enable-linger "$USER"`. Keep the installed agent at its current path, or reinstall the schedule after moving it.
+After an install or upgrade, open a new shell, because an open one can keep starting the old copy. The schedule needs systemd on Linux. In WSL, set `systemd=true` under `[boot]` in `/etc/wsl.conf` and restart WSL, or let a Windows scheduled task run `wsl -e ~/.local/bin/turnstash sync`. Install the schedule in a login of the user it is for: after `su` or `sudo -u`, set `XDG_RUNTIME_DIR=/run/user/$(id -u)` first. On a Linux machine that must sync after logout, enable its user services with `sudo loginctl enable-linger "$USER"`. Keep the installed agent at its current path, or reinstall the schedule after moving it.
 
 If you create a machine in Settings, use `turnstash connect` instead of `enroll`. This saves that machine's credentials without creating another machine. A script can pass `--server`, `--machine-id` and `--token` itself.
 
@@ -174,7 +174,7 @@ An existing agent connection cannot be replaced with a different machine or serv
 
 To distribute the agent as a package, run `bun pm --cwd apps/agent pack`. Packing builds the bundle automatically. After a version has been published to the configured registry, install it with `bun add -g --registry https://npm.aquitano.me @aqt/turnstash`. The turnstash workflow does not publish the agent package.
 
-`enroll` writes `~/.config/aqt-turnstash/config.json` (mode 0600) with the machine token. `sync` scans every provider root, extracts new records, redacts them, queues them in `~/.local/state/aqt-turnstash/agent.db` and pushes batches of at most 500 records or 8 MB with idempotent batch ids. `schedule install` writes a launchd agent, a systemd user timer or a Task Scheduler job. `doctor` lists the discovered roots and checks the server, `status` shows the outbox.
+`enroll` writes `~/.config/aqt-turnstash/config.json` (mode 0600) with the machine token. `sync` scans every provider root, extracts new records, redacts them, queues them in `~/.local/state/aqt-turnstash/agent.db` (on Windows both are under `%APPDATA%` and `%LOCALAPPDATA%`) and pushes batches of at most 500 records or 8 MB with idempotent batch ids. `schedule install` writes a launchd agent, a systemd user timer or a Task Scheduler job. `doctor` lists the discovered roots and checks the server, `status` shows the outbox.
 
 By default, `sync` finishes scanning before it uploads. To reduce peak disk use on a large first sync, run `turnstash sync --push-during-scan`. After each SQLite commit, the agent uploads the queue if it has added at least 1,000 records or 8 MiB of payloads since the last upload. This can send more partial batches. A single commit or an existing backlog can exceed either threshold.
 
