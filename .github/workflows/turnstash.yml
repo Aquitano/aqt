@@ -105,27 +105,52 @@ jobs:
           cp dist/turnstash.js "$script_test_dir/turnstash"
           cd "$script_test_dir"
           TURNSTASH_CONFIG_DIR="$script_test_dir/config" TURNSTASH_STATE_DIR="$script_test_dir/state" ./turnstash --help
-      - name: Build the executables that need no Bun
-        run: |
-          bun run --cwd apps/turnstash/apps/agent build:executables "$PWD/dist"
-          env -i HOME="$RUNNER_TEMP" dist/turnstash-linux-x64 --version
-          # Bun signs what it compiles for Apple silicon, but leaves its own broken signature in the Intel build.
-          # macOS can kill such a program.
-          curl -fsSL https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rcodesign.tar.gz"
-          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" --strip-components=1 -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/rcodesign" sign dist/turnstash-darwin-x64
-          cd dist
-          sha256sum turnstash.js turnstash-* > SHA256SUMS
-      # Only a release needs them, and they are half a gigabyte.
       - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/turnstash/v')
         with:
-          name: turnstash-agent
-          path: |
-            dist/turnstash.js
-            dist/turnstash-*
-            dist/SHA256SUMS
+          name: agent-script
+          path: dist/turnstash.js
+          if-no-files-found: error
+
+  # Bun compiles ahead of time only for the platform it runs on.
+  executable:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-24.04", "ubuntu-24.04-arm"]'
+          || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-2025", "windows-11-arm"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun
+      - run: bun install --frozen-lockfile
+      - name: Build the executable that needs no Bun
+        run: bun run --cwd apps/turnstash/apps/agent build:executable "$PWD/dist"
+      # macOS can kill a program whose signature does not match.
+      - name: Sign for macOS
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - dist/turnstash-*
+          codesign --verify --strict dist/turnstash-*
+      - name: Test the executable
+        working-directory: apps/turnstash/apps/agent
+        run: |
+          export TURNSTASH_EXECUTABLE="$(ls "$GITHUB_WORKSPACE"/dist/turnstash-*)"
+          "$TURNSTASH_EXECUTABLE" --version
+          bun test --timeout 60000
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/turnstash/v')
+        with:
+          name: agent-${{ matrix.runner }}
+          path: dist/turnstash-*
           if-no-files-found: error
 
   container:
@@ -152,7 +177,7 @@ jobs:
         run: docker compose -p turnstash-ci -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml down --volumes
 
   publish:
-    needs: [check, test, container]
+    needs: [check, test, executable, container]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -195,8 +220,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: turnstash-agent
+          pattern: agent-*
+          merge-multiple: true
           path: dist
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum turnstash.js turnstash-* > SHA256SUMS
       # Never marked latest: Notch's update feed is the latest release's appcast.
       - name: Publish the agent release
         env:

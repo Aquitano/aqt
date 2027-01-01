@@ -15,7 +15,7 @@
   },
   "scripts": {
     "build": "bun build src/main.ts --target bun --outfile dist/turnstash.js",
-    "build:executables": "bun scripts/build-executables.ts",
+    "build:executable": "bun scripts/build-executable.ts",
     "prepack": "bun run build",
     "dev": "bun src/main.ts",
     "typecheck": "tsc --noEmit",
