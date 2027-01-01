@@ -339,9 +339,9 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
   const requests =
     target.view === "compact"
       ? []
-      : yield* requestsWithValuation(db).where(
-          and(eq(modelRequests.conversationId, id), inArray(modelRequests.messageKey, keys)),
-        );
+      : yield* requestsWithValuation(db)
+          .where(and(eq(modelRequests.conversationId, id), inArray(modelRequests.messageKey, keys)))
+          .orderBy(asc(modelRequests.requestedAt), sql`${modelRequests.requestKey} COLLATE "C"`);
   const deferred =
     target.view === "transcript"
       ? sql<boolean>`octet_length(${toolExecutions.output}) > 4096`

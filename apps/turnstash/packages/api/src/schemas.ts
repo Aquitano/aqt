@@ -261,6 +261,36 @@ export const ConversationPage = Schema.Struct({
 });
 export type ConversationPage = typeof ConversationPage.Type;
 
+const timelineCursor = Schema.String.check(
+  Schema.isPattern(/^(request|tool):[a-f0-9-]{36}$/),
+  Schema.makeFilter((value) => Schema.is(Uuid)(value.split(":")[1])),
+);
+const timelineVersion = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/));
+export const TimelineQuery = Schema.Struct({
+  cursor: Schema.optionalKey(timelineCursor),
+  expectedVersion: Schema.optionalKey(timelineVersion),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+}).check(Schema.makeFilter(({ cursor, expectedVersion }) => !!cursor === !!expectedVersion));
+export type TimelineQuery = typeof TimelineQuery.Type;
+
+export const TimelinePage = Schema.Struct({
+  version: timelineVersion,
+  nextCursor: Schema.NullOr(timelineCursor),
+  totalEvents: Schema.Natural,
+  items: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["request", "tool"]),
+      timestamp: Schema.NullOr(Iso),
+      modelId: Schema.NullOr(Schema.String),
+      previousModelId: Schema.NullOr(Schema.String),
+      toolName: Schema.NullOr(Schema.String),
+      toolStatus: Schema.NullOr(ToolStatus),
+      costUsd: Schema.NullOr(Money),
+      cumulativeCostUsd: Money,
+    }),
+  ),
+});
+
 const RequestUnpricedReason = Schema.Literals([...UnpricedReason.literals, "pending"]);
 
 export const RequestSummary = Schema.Struct({
