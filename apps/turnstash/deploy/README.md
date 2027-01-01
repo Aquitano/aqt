@@ -199,7 +199,7 @@ Turnstash 0.14.0, and versions before 0.11, stored every image in a session. To 
 turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server delete-agent-images
 ```
 
-This changes nothing. Add `--delete` to delete them for good. Images you put in stay, and with `AGENT_IMAGES=sample` so does about one in ten of the others. Many may have no other copy, so back up first if you are not sure.
+This changes nothing. Add `--keep-sample` to keep about one in ten, and `--delete` to delete the others for good, whatever `AGENT_IMAGES` is. Images you put in stay. Many may have no other copy, so back up first if you are not sure.
 
 ## Reprocess the archive
 

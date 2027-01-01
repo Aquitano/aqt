@@ -1,92 +1,132 @@
 import {
   isJsonArray,
   isJsonObject,
-  type Normalizer,
   parseJsonObject,
   type ProviderId,
   referencesOf,
-  type SourceRecordRow,
 } from "@aqt/turnstash-core";
-import { eq, inArray, sql } from "drizzle-orm";
-import { Effect, Predicate, Result } from "effect";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { Effect, Predicate, type Schema } from "effect";
 
+import { deleteUnlinkedBlobs, lockBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
-import { Db } from "./db/client.ts";
-import { blobs, blobsToMove, recordBlobs, type StoredPart } from "./db/schema.ts";
-
-/** The providers whose records show by themselves who put an image in. The others keep every image. */
-const judged: ReadonlyArray<ProviderId> = ["claude", "codex"];
+import { Db, inTransaction } from "./db/client.ts";
+import { blobs, blobsToMove, recordBlobs, sourceRecords, type StoredPart } from "./db/schema.ts";
+import { payloadsOf } from "./segments.ts";
 
 // Goes by the digest, so every machine, retry and cleanup picks the same tenth.
 const isSampled = (sha256: string) => Number.parseInt(sha256.slice(0, 4), 16) % 10 === 0;
 
-/**
- * The images in a record that the user did not put in and that AGENT_IMAGES leaves out. Codex repeats earlier
- * messages in other records, and the copy of a user's image there counts as the agent's.
- */
+const listOf = (value: Schema.Json | undefined): ReadonlyArray<Schema.Json> =>
+  value !== undefined && isJsonArray(value) ? value : [];
+
+/** What the user wrote or attached in a Claude Code record. A tool result is the agent's, and a block beside it is not. */
+const claudeInput = (record: Schema.JsonObject): ReadonlyArray<Schema.Json> => {
+  if (record["type"] === "attachment") return [record];
+  const message = record["message"];
+  if (record["type"] !== "user" || !isJsonObject(message)) return [];
+  return listOf(message["content"]).filter(
+    (block) => !(isJsonObject(block) && block["type"] === "tool_result"),
+  );
+};
+
+/** The same for Codex, which repeats earlier messages when it compacts a session. */
+const codexInput = ({ payload }: Schema.JsonObject): ReadonlyArray<Schema.Json> => {
+  if (payload === undefined || !isJsonObject(payload)) return [];
+  const item = payload["item"];
+  return [payload, item, ...listOf(payload["replacement_history"])].flatMap((entry) =>
+    entry !== undefined &&
+    isJsonObject(entry) &&
+    (entry["role"] === "user" ||
+      entry["type"] === "user_message" ||
+      entry["type"] === "UserMessage")
+      ? [entry]
+      : [],
+  );
+};
+
+/** The providers whose records show by themselves who put an image in. The others keep every image. */
+const inputOf: Partial<Record<ProviderId, typeof claudeInput>> = {
+  claude: claudeInput,
+  codex: codexInput,
+};
+
+const digestsOf = (text: string) => new Set(referencesOf(text).map(({ sha256 }) => sha256));
+
+/** The images in a record that the user did not put in. */
+const agentImagesOf = (provider: ProviderId, payload: string): ReadonlySet<string> => {
+  const named = digestsOf(payload);
+  const input = inputOf[provider];
+  if (named.size === 0 || input === undefined) return new Set();
+  const record = parseJsonObject(payload);
+  return record === undefined
+    ? new Set()
+    : named.difference(digestsOf(JSON.stringify(input(record))));
+};
+
+/** The images in a record that AGENT_IMAGES leaves out. */
 export const skippedImages = Effect.fn("AgentImages.skipped")(function* (
-  normalizer: Normalizer,
-  conversationKey: string | null,
-  record: SourceRecordRow,
+  provider: ProviderId,
+  payload: string,
 ) {
   const { agentImages } = yield* ServerConfig;
-  const named = referencesOf(record.payload).map(({ sha256 }) => sha256);
-  if (agentImages === "all" || named.length === 0 || !judged.includes(normalizer.id))
-    return new Set<string>();
-  // A record that cannot be read must not stop a sync, and its images are kept.
-  const read = Result.try(() => normalizer.normalize(conversationKey ?? "", [record]));
-  if (Result.isFailure(read)) return new Set<string>();
-  const messages = read.success?.messages ?? [];
-  const said = JSON.stringify(
-    messages.flatMap(({ role, parts }) => (role === "user" ? [parts] : [])),
-  );
-  return new Set(
-    named.filter(
-      (sha256) => !said.includes(sha256) && !(agentImages === "sample" && isSampled(sha256)),
-    ),
-  );
+  if (agentImages === "all") return new Set<string>();
+  const images = [...agentImagesOf(provider, payload)];
+  return new Set(agentImages === "sample" ? images.filter((sha256) => !isSampled(sha256)) : images);
 });
 
-const callIdsOf = (provider: ProviderId, payload: string): ReadonlyArray<string> => {
+const callIdsOf = (payload: string): ReadonlyArray<string> => {
   const record = parseJsonObject(payload);
-  const body = record?.[provider === "codex" ? "payload" : "message"];
-  if (!isJsonObject(body)) return [];
-  const ids =
-    provider === "codex"
-      ? [body["call_id"]]
-      : (isJsonArray(body["content"]) ? body["content"] : []).map((block) =>
-          isJsonObject(block) ? block["tool_use_id"] : undefined,
-        );
-  return ids.filter(Predicate.isString);
+  const message = record?.["message"];
+  const results =
+    message !== undefined && isJsonObject(message)
+      ? listOf(message["content"])
+      : [record?.["payload"] ?? null];
+  return results.flatMap((block) =>
+    isJsonObject(block) ? [block["call_id"], block["tool_use_id"]].filter(Predicate.isString) : [],
+  );
 };
 
 // A call and its output are sent in one go, so their rows are close together.
-const rowsBack = 50;
+const nearby = 50;
+const attachmentPath = String.raw`\.t3[\\/]+[^"' ]{0,80}attachments[\\/]`;
 
-/** Records in which the agent opened a file that the user attached in T3 Code, which can pass only its path on. */
+/** The records in which an agent opened a file that the user attached in T3 Code, which may only pass on its path. */
 export const opensAttachment = Effect.fn("AgentImages.opensAttachment")(function* (
-  records: ReadonlyArray<{
-    readonly id: number;
-    readonly provider: ProviderId;
-    readonly payload: string;
-  }>,
+  records: ReadonlyArray<{ readonly id: number; readonly payload: string }>,
 ) {
-  const calls = records.flatMap(({ id, provider, payload }) =>
-    callIdsOf(provider, payload).map((call) => ({ id, call })),
-  );
-  if (calls.length === 0) return new Set<number>();
+  if (records.length === 0) return new Set<number>();
   const db = yield* Db;
-  const rows = yield* db.execute<{ id: number }>(
-    sql`SELECT DISTINCT output.id::float8 AS id
-      FROM unnest(${sql.param(calls.map(({ id }) => id))}::bigint[], ${sql.param(calls.map(({ call }) => call))}::text[]) AS wanted (id, call)
-      JOIN source_records output ON output.id = wanted.id
-      JOIN source_records opened ON opened.stream_ref = output.stream_ref
-        AND opened.id BETWEEN wanted.id - ${rowsBack} AND wanted.id - 1
-        AND strpos(opened.payload, wanted.call) > 0
-        AND opened.payload ~ '\\.t3[\\\\/]+[^"'' ]{0,80}attachments[\\\\/]'`,
-    "objects",
+  const near = new Set(
+    records.flatMap(({ id }) =>
+      Array.from({ length: 2 * nearby + 1 }, (_, index) => id - nearby + index),
+    ),
   );
-  return new Set(rows.map(({ id }) => id));
+  const rows = yield* db
+    .select({
+      id: sourceRecords.id,
+      payload: sourceRecords.payload,
+      segmentRef: sourceRecords.segmentRef,
+    })
+    .from(sourceRecords)
+    .where(
+      and(
+        sql`${sourceRecords.id} = ANY(${sql.param([...near])}::bigint[])`,
+        sql`(${sourceRecords.payload} IS NULL OR ${sourceRecords.payload} ~ ${attachmentPath})`,
+      ),
+    );
+  const path = new RegExp(attachmentPath);
+  const calls = [...(yield* payloadsOf(rows)).values()].filter((payload) => path.test(payload));
+  if (calls.length === 0) return new Set<number>();
+  return new Set(
+    records.flatMap(({ id, payload }) =>
+      callIdsOf(payload).some((call) =>
+        calls.some((opened) => opened.includes(JSON.stringify(call))),
+      )
+        ? [id]
+        : [],
+    ),
+  );
 });
 
 /** The parts without the digest of each image that the server does not hold, so nothing offers to open it. */
@@ -117,60 +157,86 @@ export const withHeldImages = Effect.fn("AgentImages.held")(function* <
   });
 });
 
+const pageRows = 500;
+
 /**
- * Deletes the stored images that AGENT_IMAGES would leave out today. Images of a session that is not built yet
- * stay, because nothing says yet who put them in.
+ * Deletes the stored images that only agents looked at, or tells how many there are. Images whose records do not
+ * say who put them in stay, and so does one that arrives in a new record meanwhile.
  */
-export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* (preview: boolean) {
+export const deleteAgentImages = Effect.fn("AgentImages.delete")(function* ({
+  preview,
+  keepSample,
+}: {
+  readonly preview: boolean;
+  readonly keepSample: boolean;
+}) {
   const db = yield* Db;
-  const { agentImages } = yield* ServerConfig;
-  if (agentImages === "all") return { images: 0, bytes: 0, kept: 0, keptBytes: 0 };
-  // Looks at every message once, which takes longer than a request may.
-  yield* db.execute(sql`SET LOCAL statement_timeout = 0`);
-  yield* db.execute(sql`CREATE TEMP TABLE agent_images ON COMMIT DROP AS
-    WITH users AS (
-      SELECT DISTINCT digest #>> '{}' AS sha256
-      FROM messages, jsonb_path_query(parts, '$.**.sha256') AS digest
-      WHERE role = 'user'
-    ), attached AS (
-      SELECT DISTINCT image ->> 'sha256' AS sha256
-      FROM messages m, jsonb_array_elements(m.parts) AS image, jsonb_array_elements(m.parts) AS result
-      JOIN tool_executions t ON t.tool_key = result ->> 'toolKey'
-      WHERE m.role = 'tool' AND m.parts @> '[{"type":"image"}]' AND image ->> 'type' = 'image'
-        AND result ->> 'type' = 'tool_result' AND t.conversation_id = m.conversation_id
-        AND t.input::text ~ '\\.t3[\\\\/]+[^"'' ]{0,80}attachments[\\\\/]'
-    )
-    SELECT b.sha256, b.bytes FROM blobs b
-    WHERE b.bytes IS NOT NULL AND b.media_type LIKE 'image/%'
-      AND NOT EXISTS (SELECT 1 FROM users WHERE users.sha256 = b.sha256)
-      AND NOT EXISTS (SELECT 1 FROM attached WHERE attached.sha256 = b.sha256)
-      AND NOT EXISTS (
-        SELECT 1 FROM record_blobs rb
-        JOIN source_records s ON s.id = rb.record_id
-        LEFT JOIN conversations c ON c.provider = s.provider AND c.conversation_key = s.conversation_key
-        LEFT JOIN dirty_conversations d ON d.provider = s.provider AND d.conversation_key = s.conversation_key
-        WHERE rb.sha256 = b.sha256
-          AND (s.provider <> ALL (${sql.param([...judged])}::text[]) OR c.id IS NULL OR d.provider IS NOT NULL))`);
-  if (agentImages === "sample")
-    yield* db.execute(
-      sql`DELETE FROM agent_images WHERE ('x' || left(sha256, 4))::bit(16)::int % 10 = 0`,
-    );
-  const [found] = yield* db.execute<{
-    images: number;
-    bytes: number;
-    kept: number;
-    keptBytes: number;
-  }>(
-    sql`SELECT count(*) FILTER (WHERE a.sha256 IS NOT NULL)::float8 AS images,
-        coalesce(sum(b.bytes) FILTER (WHERE a.sha256 IS NOT NULL), 0)::float8 AS bytes,
-        count(*) FILTER (WHERE a.sha256 IS NULL)::float8 AS kept,
-        coalesce(sum(b.bytes) FILTER (WHERE a.sha256 IS NULL), 0)::float8 AS "keptBytes"
-      FROM blobs b LEFT JOIN agent_images a USING (sha256) WHERE b.bytes IS NOT NULL`,
-    "objects",
-  );
-  if (!preview)
-    yield* db
-      .delete(recordBlobs)
-      .where(sql`${recordBlobs.sha256} IN (SELECT sha256 FROM agent_images)`);
-  return found ?? { images: 0, bytes: 0, kept: 0, keptBytes: 0 };
+  const agent = new Set<string>();
+  const user = new Set<string>();
+  const judged = new Set<number>();
+  let after = 0;
+  while (true) {
+    const rows = yield* db
+      .select({
+        id: sourceRecords.id,
+        provider: sourceRecords.provider,
+        payload: sourceRecords.payload,
+        segmentRef: sourceRecords.segmentRef,
+      })
+      .from(sourceRecords)
+      .where(
+        and(
+          gt(sourceRecords.id, after),
+          sql`EXISTS (SELECT 1 FROM ${recordBlobs} WHERE ${recordBlobs.recordId} = ${sourceRecords.id})`,
+        ),
+      )
+      .orderBy(asc(sourceRecords.id))
+      .limit(pageRows);
+    const last = rows.at(-1);
+    if (last === undefined) break;
+    after = last.id;
+    const payloads = yield* payloadsOf(rows);
+    const images = rows.map(({ id, provider }) => {
+      const payload = payloads.get(id) ?? "";
+      return { id, payload, ofAgent: agentImagesOf(provider, payload) };
+    });
+    const attached = yield* opensAttachment(images.filter(({ ofAgent }) => ofAgent.size > 0));
+    for (const { id, payload, ofAgent } of images) {
+      judged.add(id);
+      for (const sha256 of digestsOf(payload))
+        (ofAgent.has(sha256) && !attached.has(id) ? agent : user).add(sha256);
+    }
+  }
+  const stored = yield* db
+    .select({ sha256: blobs.sha256, bytes: blobs.bytes, mediaType: blobs.mediaType })
+    .from(blobs);
+  const total = { images: 0, bytes: 0, kept: 0, keptBytes: 0 };
+  for (const { sha256, bytes, mediaType } of stored) {
+    if (bytes === null) continue;
+    const goes =
+      agent.has(sha256) &&
+      !user.has(sha256) &&
+      mediaType?.startsWith("image/") === true &&
+      !(keepSample && isSampled(sha256));
+    const deleted =
+      goes &&
+      (preview ||
+        (yield* inTransaction(
+          Effect.gen(function* () {
+            yield* lockBlobs([sha256]);
+            const tx = yield* Db;
+            const links = yield* tx
+              .select({ id: recordBlobs.recordId })
+              .from(recordBlobs)
+              .where(eq(recordBlobs.sha256, sha256));
+            if (links.some(({ id }) => !judged.has(id))) return false;
+            yield* tx.delete(recordBlobs).where(eq(recordBlobs.sha256, sha256));
+            return true;
+          }),
+        )));
+    total[deleted ? "images" : "kept"] += 1;
+    total[deleted ? "bytes" : "keptBytes"] += bytes;
+  }
+  if (!preview) yield* deleteUnlinkedBlobs();
+  return total;
 });

@@ -13,7 +13,7 @@ import { blobs, blobsToMove, recordBlobs } from "./db/schema.ts";
 
 const blobLockNamespace = 7_365_743;
 
-const lockBlobs = Effect.fn("Blobs.lock")(function* (sha256s: ReadonlyArray<string>) {
+export const lockBlobs = Effect.fn("Blobs.lock")(function* (sha256s: ReadonlyArray<string>) {
   if (sha256s.length === 0) return;
   const db = yield* Db;
   yield* db.execute(sql`
@@ -128,7 +128,7 @@ interface RecordFiles {
   readonly id: number;
   readonly blobs?: ReadonlyMap<string, Buffer>;
   readonly sha256s: ReadonlySet<string>;
-  /** Those that are linked only when the server knows the file already, so that no agent is asked for them. */
+  /** Those that are linked only when the server holds the file already, so that no agent is asked for them. */
   readonly skipped?: ReadonlySet<string>;
 }
 
@@ -138,7 +138,10 @@ export const linkFiles = Effect.fn("Blobs.link")(function* (all: ReadonlyArray<R
   if (named.length === 0) return;
   yield* lockBlobs(named);
   const known = all.some((record) => (record.skipped?.size ?? 0) > 0)
-    ? yield* db.select({ sha256: blobs.sha256 }).from(blobs).where(inArray(blobs.sha256, named))
+    ? yield* db
+        .select({ sha256: blobs.sha256 })
+        .from(blobs)
+        .where(and(inArray(blobs.sha256, named), sql`NOT ${absent}`))
     : [];
   const held = new Set(known.map(({ sha256 }) => sha256));
   const records = all.map(({ id, blobs: data, sha256s, skipped }) => ({
