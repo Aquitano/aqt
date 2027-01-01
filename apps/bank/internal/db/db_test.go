@@ -78,3 +78,15 @@ func TestFailedMigrationLeavesARetryableState(t *testing.T) {
 		t.Fatal("the migration lock was not released after a failure")
 	}
 }
+
+// pg_restore creates and fills messages with an empty search path.
+func TestMessagesCanBeRestored(t *testing.T) {
+	dsn := storetest.Migrated(t)
+	storetest.Exec(t, dsn, `set search_path = ''; create table public.restored (
+		source text, sender text, recipients text[],
+		participants text[] generated always as (public.bank_participants(source, sender, recipients)) stored);
+		insert into public.restored values ('gmail', 'Ann <ann@example.com>', '{bob@example.com}')`)
+	if n := pgschematest.QueryInt(t, dsn, `select cardinality(participants) from restored`); n != 8 {
+		t.Fatalf("%d participant keys, want 8", n)
+	}
+}
