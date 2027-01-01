@@ -38,7 +38,12 @@ const cliEnv = (directory: string, env: Readonly<Record<string, string>>) => ({
   TURNSTASH_STATE_DIR: join(directory, "state"),
   ...env,
 });
-const cliPath = join(import.meta.dir, "../src/main.ts");
+// A release runs these tests against the executable it is about to publish.
+const executable = process.env["TURNSTASH_EXECUTABLE"];
+const cli =
+  executable === undefined
+    ? [process.execPath, join(import.meta.dir, "../src/main.ts")]
+    : [executable];
 
 const decodeAnswer = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
@@ -50,7 +55,7 @@ export const withMcp = async (
     request: (method: string, params: Schema.JsonObject) => Promise<Schema.Json>,
   ) => Promise<void>,
 ) => {
-  const child = Bun.spawn([process.execPath, cliPath, "mcp"], {
+  const child = Bun.spawn([...cli, "mcp"], {
     env: cliEnv(directory, env),
     stdin: "pipe",
     stdout: "pipe",
@@ -96,7 +101,7 @@ export const runCli = async (
   env: Readonly<Record<string, string>> = {},
   input = "",
 ) => {
-  const child = Bun.spawn([process.execPath, cliPath, ...args], {
+  const child = Bun.spawn([...cli, ...args], {
     env: cliEnv(directory, env),
     stdin: new Blob([input]),
     stdout: "pipe",
