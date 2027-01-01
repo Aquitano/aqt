@@ -61,9 +61,14 @@ const cutText = (text: string, kind: Kind, today: string): string => {
 const callsOtherTools = (script: string) =>
   /\bALL_TOOLS\b|\btools\b(?!\.(?:exec_command|shell|shell_command|write_stdin)\b)/.test(script);
 
+// Codex returns what a command printed so far, and only a later call says whether it worked.
+const stillRuns = (output: string) =>
+  /\brunning with (?:session|cell) ID \S/.test(output.slice(0, 300));
+
 // Failed calls stay whole, and so does output that names an error, because search finds sessions by it.
 const kindOf = ({ name, input, output, status }: NormalizedToolExecution): Kind | undefined => {
-  if (status !== "ok" || output === null || namesError(output)) return undefined;
+  if (status !== "ok" || output === null || namesError(output) || stillRuns(output))
+    return undefined;
   if (isReadTool(name)) return "reads";
   if (!isShellTool(name) || (Predicate.isString(input) && callsOtherTools(input))) return undefined;
   const command = shellCommandOf(input);
@@ -141,9 +146,11 @@ const cutStrings = (value: Json, kind: Kind, cut: Cut): Json =>
     : mapJson(value, (item, key) => (isInput(key) ? item : cutStrings(item, kind, cut)));
 
 // One part of a result can name the error that the log beside it explains, and a provider's own copy can show an
-// error that the output the parser read was too short for.
-const cutResult = (value: Json, kind: Kind, cut: Cut): Json =>
-  namesError(JSON.stringify(value)) ? value : cutStrings(value, kind, cut);
+// error that the output the parser read was too short for. The text beside an image says what it shows.
+const cutResult = (value: Json, kind: Kind, cut: Cut): Json => {
+  const whole = JSON.stringify(value);
+  return namesError(whole) || mentionsFile(whole) ? value : cutStrings(value, kind, cut);
+};
 
 /** Cuts the strings in each object that names one of these calls, except for what the call was given. */
 const cutCalls = (value: Json, calls: ReadonlyMap<string, Kind>, cut: Cut): Json => {

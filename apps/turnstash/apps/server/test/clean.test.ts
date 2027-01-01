@@ -538,3 +538,42 @@ dbTest("a Pi result that failed stays whole when its id is used again", function
   expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
   expect(after[3]!.length).toBeLessThan(before[3]!.length);
 });
+
+dbTest(
+  "what a command printed before it failed and the text beside an image stay whole",
+  function* () {
+    const running = `Chunk ID: 1\nProcess running with session ID 5\nOutput:\n${long("shade")}`;
+    const image = { type: "image", omitted: "base64", bytes: 1500, sha256: "a".repeat(64) };
+    yield* archive(
+      codexLine(0, "session_meta", { id: codexSession, timestamp: at(0), cwd: "/work" }),
+      codexLine(1, "response_item", {
+        type: "function_call",
+        name: "exec_command",
+        call_id: "early",
+        arguments: JSON.stringify({ cmd: "make shade" }),
+      }),
+      codexLine(2, "response_item", {
+        type: "function_call_output",
+        call_id: "early",
+        output: running,
+      }),
+      call(3, "shot", "Read", { file_path: "/work/lamp.pdf" }),
+      claudeLine(4, {
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "shot",
+              content: [{ type: "text", text: long("page") }, image],
+            },
+          ],
+        },
+      }),
+    );
+    const stored = yield* payloads;
+    expect((yield* cleanIdle(14)).sessions).toBe(0);
+    expect(yield* payloads).toEqual(stored);
+  },
+);
