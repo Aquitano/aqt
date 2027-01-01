@@ -10,6 +10,7 @@ import { imageKeyOf, isJsonObject } from "@aqt/turnstash-core";
 import { and, asc, desc, eq, gt, inArray, lte, ne, or, type SQL, sql } from "drizzle-orm";
 import { Effect, Predicate, type Schema } from "effect";
 
+import { withHeldImages } from "./agent-images.ts";
 import { Db, inReadSnapshot } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
 import { messageContent, restoreParts } from "./message-parts.ts";
@@ -57,6 +58,7 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
   rows: ReadonlyArray<MessageRow>,
 ) {
   const db = yield* Db;
+  const shown = yield* withHeldImages(rows);
   const keys = rows.map((row) => row.messageKey);
   const tools = Map.groupBy(
     yield* db
@@ -70,7 +72,7 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
       ),
     (tool) => tool.messageKey,
   );
-  return rows.map((row): ReadonlyArray<Passage> => {
+  return shown.map((row): ReadonlyArray<Passage> => {
     const parts = restoreParts(row, new Map());
     const order = parts.flatMap((part) => (part.type === "tool_call" ? [part.toolKey] : []));
     const calls = (tools.get(row.messageKey) ?? []).toSorted(
@@ -80,7 +82,12 @@ export const passagesOf = Effect.fn("Transcript.passages")(function* (
       const source = row.role === "user" ? "user message" : "reply";
       if (part.type === "text") return [{ source, text: part.text }];
       if (part.type === "image")
-        return [{ source, text: part.sha256 ? `[image ${imageKeyOf(part.sha256)}]` : "[image]" }];
+        return [
+          {
+            source,
+            text: part.sha256 ? `[image ${imageKeyOf(part.sha256)}]` : "[image, not stored]",
+          },
+        ];
       if (part.type === "tool_result" && part.output !== null)
         return [{ source: "output", text: part.output }];
       return [];

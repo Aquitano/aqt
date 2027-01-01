@@ -12,7 +12,7 @@ type ArtworkRow = NonNullable<Awaited<ReturnType<MediaRows["artwork"]>>>;
 
 /** A media store on a fresh temp directory for each test. */
 export function useTempStore() {
-  const temp = { root: "", store: createDiskStore("") as MediaStore };
+  const temp = { root: "", store: createDiskStore("") };
   beforeEach(async () => {
     temp.root = await mkdtemp(path.join(tmpdir(), "gallery-media-test-"));
     temp.store = createDiskStore(temp.root);

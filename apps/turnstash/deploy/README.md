@@ -187,6 +187,16 @@ turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server shrink
 
 It can run while the server is up. If it stops halfway, run it again.
 
+## Delete stored images of agents
+
+Turnstash 0.14.0, and versions before 0.11, stored every image in a session. To see how much of that only agents looked at:
+
+```sh
+turnstash_compose exec -T server bun run --cwd apps/turnstash/apps/server delete-agent-images
+```
+
+This changes nothing. Add `--delete` to delete them for good. Images you put in stay, and with `AGENT_IMAGES=sample` so does about one in ten of the others. Many may have no other copy, so back up first if you are not sure.
+
 ## Reprocess the archive
 
 After a parser or model-alias correction, or an upgrade that stores records in a smaller form, rebuild conversations and costs from the retained raw records with the server image's `reprocess` script. It also rewrites records stored before their provider's trim, moves inline images and documents into files, and removes OpenCode file store records whose rows the same machine's OpenCode database sent. Back up first. A run that trims many records needs free disk space for them: Postgres writes each trimmed row before the old one can be reclaimed, so compare the free space with the size of `source_records`.

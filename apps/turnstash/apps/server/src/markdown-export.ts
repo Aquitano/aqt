@@ -3,6 +3,7 @@ import type { NormalizedMessage } from "@aqt/turnstash-core";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 
+import { withHeldImages } from "./agent-images.ts";
 import { lockConversations } from "./conversation-locks.ts";
 import { Db, inTransaction } from "./db/client.ts";
 import { conversations, messages, toolExecutions } from "./db/schema.ts";
@@ -39,7 +40,7 @@ const messageMarkdown = (
           return includeTools && output !== undefined ? [fence(output)] : [];
         }
         case "image":
-          return [part.sha256 ? "[Archived image]" : "[Image omitted]"];
+          return [part.sha256 ? "[Archived image]" : "[Image, not stored]"];
         case "thinking":
         case "opaque":
           return [];
@@ -79,7 +80,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
   const turnIndexes = [
     ...new Set(anchors.flatMap((anchor) => (anchor.turnIndex === null ? [] : [anchor.turnIndex]))),
   ];
-  const selected = yield* db
+  const rows = yield* db
     .select({ messageKey: messages.messageKey, role: messages.role, ...messageContent })
     .from(messages)
     .where(
@@ -90,6 +91,7 @@ export const exportMarkdown = Effect.fn("Export.markdown")(function* (
       ),
     )
     .orderBy(asc(messages.seq));
+  const selected = yield* withHeldImages(rows);
   const includeTools = input.includeTools ?? false;
   const conversationLink = `${input.sourceOrigin ?? ""}/conversations/${id}`;
   const sourceLink = (messageKey: string) =>

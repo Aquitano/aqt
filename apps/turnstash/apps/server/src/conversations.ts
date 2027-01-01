@@ -30,6 +30,7 @@ import {
 } from "drizzle-orm";
 import { Effect } from "effect";
 
+import { withHeldImages } from "./agent-images.ts";
 import { conversationTurnViews } from "./analysis.ts";
 import { deleteUnlinkedBlobs } from "./blobs.ts";
 import { lockConversations } from "./conversation-locks.ts";
@@ -318,7 +319,7 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
     )
     .orderBy(backwards ? desc(messages.seq) : asc(messages.seq))
     .limit(limit + 1);
-  const page = rows.slice(0, limit);
+  const page = [...(yield* withHeldImages(rows.slice(0, limit)))];
   if (backwards) page.reverse();
   const first = page[0];
   const last = page.at(-1);

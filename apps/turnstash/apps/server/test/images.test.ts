@@ -10,10 +10,18 @@ import { omitInlineImages, sha256Hex } from "@aqt/turnstash-core";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { FileError, getBlob, moveBlobs, pushImage, shrinkImages } from "../src/blobs.ts";
+import { deleteAgentImages } from "../src/agent-images.ts";
+import {
+  deleteUnlinkedBlobs,
+  FileError,
+  getBlob,
+  moveBlobs,
+  pushImage,
+  shrinkImages,
+} from "../src/blobs.ts";
 import { ServerConfig } from "../src/config.ts";
 import { deleteConversation } from "../src/conversations.ts";
-import { Db } from "../src/db/client.ts";
+import { Db, inTransaction } from "../src/db/client.ts";
 import * as schema from "../src/db/schema.ts";
 import { sealConversation } from "../src/segments.ts";
 import { workOnce } from "../src/worker.ts";
@@ -554,6 +562,131 @@ dbTest(
     status = 200;
     yield* a.run("sync");
     expect(yield* a.run("status")).toMatch(allSent);
+  },
+  { timeout: 60_000 },
+);
+
+const claudeLine = (type: "user" | "assistant", uuid: string, content: ReadonlyArray<object>) =>
+  JSON.stringify({ ...JSON.parse(line(sessions[0], uuid, content)), type });
+const claudeCall = (id: string, file_path: string) =>
+  claudeLine("assistant", `call-${id}`, [
+    { type: "tool_use", id, name: "Read", input: { file_path } },
+  ]);
+const claudeResult = (id: string, data: Buffer) =>
+  claudeLine("user", `result-${id}`, [
+    { type: "tool_result", tool_use_id: id, content: [imageBlock(data)] },
+  ]);
+const codexLine = (type: string, payload: object) =>
+  JSON.stringify({ timestamp: "2026-12-20T10:00:00.000Z", type, payload });
+const inputImage = (data: Buffer) => ({
+  type: "input_image",
+  image_url: `data:image/png;base64,${data.toString("base64")}`,
+});
+const codexSession = (given: Buffer, seen: Buffer) => {
+  const said = { type: "message", role: "user", content: [inputImage(given)] };
+  const output = { type: "custom_tool_call_output", call_id: "c", output: [inputImage(seen)] };
+  return [
+    codexLine("session_meta", { id: sessions[1], cwd: "/p" }),
+    codexLine("response_item", said),
+    codexLine("response_item", {
+      type: "custom_tool_call",
+      call_id: "c",
+      name: "exec",
+      input: "view",
+    }),
+    codexLine("response_item", output),
+    codexLine("compacted", { message: "", replacement_history: [said, output] }),
+  ];
+};
+const rollout = `.codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-${sessions[1]}.jsonl`;
+const isStored = (data: Buffer) =>
+  getBlob(sha256Hex(data)).pipe(
+    Effect.as(true),
+    Effect.catchTag("NotFound", () => Effect.succeed(false)),
+  );
+
+dbTest(
+  "only images the user put in are uploaded, and the others leave a note",
+  function* () {
+    const db = yield* Db;
+    const { a, uploads } = yield* machines();
+    yield* ingest([]);
+    yield* a.connect;
+    const [pasted, attached, opened, given, seen] = [1, 2, 3, 4, 5].map((seed) =>
+      picture(20, seed),
+    ) as [Buffer, Buffer, Buffer, Buffer, Buffer];
+    yield* a.write(
+      sessions[0],
+      claudeLine("user", "prompt", [imageBlock(pasted), { type: "text", text: "see this" }]),
+      claudeCall("one", "C:\\Users\\x\\.t3\\userdata\\attachments\\photo.png"),
+      claudeResult("one", attached),
+      claudeCall("two", "/p/render.png"),
+      claudeResult("two", opened),
+    );
+    yield* Effect.promise(() =>
+      Bun.write(join(a.home, rollout), `${codexSession(given, seen).join("\n")}\n`),
+    );
+    expect(yield* a.run("sync")).toContain("Sent 3 images");
+    expect(uploads).toHaveLength(3);
+    expect(yield* a.run("status")).toMatch(allSent);
+    for (const data of [pasted, attached, given]) expect(yield* isStored(data)).toBe(true);
+    for (const data of [opened, seen]) expect(yield* isStored(data)).toBe(false);
+
+    yield* workOnce();
+    const [session] = yield* db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(eq(conversations.provider, "claude"));
+    const shown = yield* a.run("read", session!.id);
+    expect(shown).toContain(`[image ${sha256Hex(pasted).slice(0, 16)}]`);
+    expect(shown).toContain("/p/render.png");
+    expect(shown).toContain("[image, not stored]");
+    expect(shown).not.toContain(sha256Hex(opened).slice(0, 16));
+  },
+  { timeout: 60_000 },
+);
+
+dbTest(
+  "the images of agents that an earlier version stored stay until they are deleted on request",
+  function* () {
+    const config = yield* ServerConfig;
+    const keep = (agentImages: "none" | "sample" | "all") =>
+      Effect.provideService(ServerConfig, { ...config, agentImages });
+    const remove = (preview: boolean, agentImages: "none" | "sample" | "all") =>
+      inTransaction(deleteAgentImages(preview)).pipe(keep(agentImages));
+    const pasted = picture(20, 1);
+    const opened = Array.from({ length: 60 }, (_, index) => picture(20, index + 2));
+    const records = [
+      claudeLine("user", "prompt", [imageBlock(pasted)]),
+      ...opened.flatMap((data, index) => [
+        claudeCall(`t${index}`, "/p/render.png"),
+        claudeResult(`t${index}`, data),
+      ]),
+    ].map((text, index) =>
+      wireRecord("claude", `root/jsonl/${sessions[0]}.jsonl`, String(index), text),
+    );
+    const { a, uploads } = yield* machines().pipe(keep("all"));
+    yield* ingest(records);
+    yield* a.connect;
+    expect(yield* isStored(opened[0]!)).toBe(true);
+    // Nothing says yet who put them in.
+    expect(yield* remove(true, "none")).toMatchObject({ images: 0, kept: 61 });
+    yield* workOnce();
+    expect(yield* remove(true, "all")).toMatchObject({ images: 0 });
+    expect(yield* remove(true, "none")).toMatchObject({ images: 60, kept: 1 });
+    expect(yield* isStored(opened[0]!)).toBe(true);
+
+    const sampled = yield* remove(false, "sample");
+    yield* deleteUnlinkedBlobs();
+    expect(sampled.kept).toBeGreaterThan(1);
+    expect(sampled.kept).toBeLessThan(20);
+    const left = yield* Effect.filter(opened, isStored);
+    expect(left).toHaveLength(sampled.kept - 1);
+    expect(yield* isStored(pasted)).toBe(true);
+    // The same tenth is what a server that samples takes from then on.
+    yield* deleteUnlinkedBlobs();
+    expect(yield* remove(true, "sample")).toMatchObject({ images: 0, kept: sampled.kept });
+    expect(uploads).toHaveLength(0);
   },
   { timeout: 60_000 },
 );

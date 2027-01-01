@@ -33,6 +33,11 @@ const pageIdsOf = (rows: ReadonlyArray<{ readonly id: number; readonly bytes: nu
   return ids;
 };
 
+// Ingest decided which files to ask for, and rewriting a record asks for no others.
+const withKnownFiles = <A extends { readonly sha256s: ReadonlySet<string> }>(
+  records: ReadonlyArray<A>,
+) => records.map((record) => ({ ...record, skipped: record.sha256s }));
+
 // Records stored in an older form are rewritten in pages, each in its own transaction. A page is read under the
 // locks of its conversations and rows, or it could write back what ingest, sealing or cleaning just replaced.
 const trimRecords = Effect.fn("Archive.trimRecords")(function* (
@@ -91,7 +96,7 @@ const trimRecords = Effect.fn("Archive.trimRecords")(function* (
         });
         for (const { id, payload } of changed)
           yield* tx.update(sourceRecords).set({ payload }).where(eq(sourceRecords.id, id));
-        yield* setRecordBlobs(changed);
+        yield* setRecordBlobs(withKnownFiles(changed));
         return changed.length;
       }),
     );
@@ -138,7 +143,7 @@ const trimSegment = Effect.fn("Archive.trimSegment")(function* (
       records: rows.length,
     })
     .where(eq(recordSegments.id, segment.id));
-  yield* setRecordBlobs(changed);
+  yield* setRecordBlobs(withKnownFiles(changed));
   return changed.length;
 }, inTransaction);
 

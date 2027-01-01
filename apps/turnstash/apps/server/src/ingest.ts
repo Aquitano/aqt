@@ -7,10 +7,11 @@ import type {
   ProviderId,
   Tombstone,
 } from "@aqt/turnstash-core";
-import { ConversationKey, nameReferences } from "@aqt/turnstash-core";
+import { ConversationKey, nameReferences, RecordKey, StreamId } from "@aqt/turnstash-core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Metric, Option } from "effect";
 
+import { opensAttachment, skippedImages } from "./agent-images.ts";
 import { heldFiles, lackingFiles, linkFiles, setRecordBlobs } from "./blobs.ts";
 import { ServerConfig } from "./config.ts";
 import { lockConversations } from "./conversation-locks.ts";
@@ -190,6 +191,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         {
           readonly row: typeof sourceRecords.$inferInsert;
           readonly stored: ReturnType<typeof storedRecordOf>;
+          readonly skipped: ReadonlySet<string>;
         }
       >();
       for (const { record, conversationKey } of records) {
@@ -227,7 +229,14 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         touch(record.provider, previousRow?.conversationKey ?? null);
         touch(record.provider, conversationKey);
         known.set(ref, row);
-        pending.set(ref, { row, stored });
+        pending.set(ref, {
+          row,
+          stored,
+          skipped: yield* skippedImages(normalizers[record.provider], conversationKey, {
+            ...record,
+            payload: stored.payload,
+          }),
+        });
       }
       if (pending.size > 0) {
         const written = yield* tx
@@ -257,7 +266,7 @@ export const applyBatch = Effect.fn("Ingest.applyBatch")(function* (
         yield* setRecordBlobs(
           written.flatMap(({ id, streamRef, recordKey }) => {
             const entry = pending.get(recordRef(streamRef, recordKey));
-            return entry === undefined ? [] : [{ id, ...entry.stored }];
+            return entry === undefined ? [] : [{ id, ...entry.stored, skipped: entry.skipped }];
           }),
         );
       }
@@ -316,6 +325,7 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
       conversationKey: sourceRecords.conversationKey,
       streamId: sourceStreams.streamId,
       recordKey: sourceRecords.recordKey,
+      observedAt: sourceRecords.observedAt,
       contentHash: sourceRecords.contentHash,
       payload: sourceRecords.payload,
       segmentRef: sourceRecords.segmentRef,
@@ -359,17 +369,34 @@ export const linkImages = Effect.fn("Ingest.linkImages")(function* (
     return !sha256s.isSubsetOf(known);
   });
   const payloads = yield* payloadsOf(unnamed);
-  for (const { id, images } of unnamed) {
-    const payload = payloads.get(id) ?? "";
-    const named = nameReferences(payload, images);
-    if (named !== payload)
+  const normalizers = yield* Normalizers;
+  const judged = yield* Effect.forEach(unnamed, (row) => {
+    const payload = nameReferences(payloads.get(row.id) ?? "", row.images);
+    const { provider, conversationKey, recordKey, observedAt } = row;
+    return Effect.map(
+      skippedImages(normalizers[provider], conversationKey, {
+        streamId: StreamId.make(row.streamId),
+        recordKey: RecordKey.make(recordKey),
+        observedAt: observedAt.toISOString(),
+        payload,
+      }),
+      (skipped) => ({ ...row, payload, skipped }),
+    );
+  });
+  const attached = yield* opensAttachment(judged.filter(({ skipped }) => skipped.size > 0));
+  const wanted = judged.flatMap((row) => {
+    const skipped = attached.has(row.id) ? new Set<string>() : row.skipped;
+    return row.sha256s.isSubsetOf(skipped) ? [] : [{ ...row, skipped }];
+  });
+  for (const { id, payload: named } of wanted) {
+    if (named !== payloads.get(id))
       yield* db
         .update(sourceRecords)
         .set({ payload: named, segmentRef: null })
         .where(eq(sourceRecords.id, id));
   }
-  yield* linkFiles(unnamed);
-  const dirty = unnamed.flatMap(({ provider, conversationKey }) =>
+  yield* linkFiles(wanted);
+  const dirty = wanted.flatMap(({ provider, conversationKey }) =>
     conversationKey === null ? [] : [{ provider, conversationKey }],
   );
   yield* markDirty([
