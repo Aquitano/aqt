@@ -7,9 +7,6 @@ import {
   type ConversationSummary,
   DateBoundary,
   insightsOf,
-  MessageCursor,
-  type MessagePage,
-  MessageQuery,
   type ModelRow,
   NotFound,
   PageLimit,
@@ -18,28 +15,16 @@ import {
   QueryInput,
   QueryLimit,
   type QueryResult,
-  type RequestSummary,
-  SearchContext,
-  SearchCursor,
-  SearchOrder,
-  SearchQuery,
-  type SearchHit,
-  type SearchResult,
   type Stats,
   type StatsFilter,
   type TurnView,
   Unauthorized,
   Uuid,
 } from "@aqt/turnstash-api";
-import {
-  hostEnvFromProcess,
-  omitInlineImages,
-  type MessagePart,
-  Role,
-  type ToolStatus,
-} from "@aqt/turnstash-core";
-import { Config, DateTime, Effect, Match, Option, Predicate, Record, Schema } from "effect";
+import { hostEnvFromProcess, omitInlineImages } from "@aqt/turnstash-core";
+import { Config, DateTime, Effect, Option, Predicate, Record, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { HttpClientError } from "effect/http";
 
 import { agentPaths, readConfig } from "./config.ts";
 import { type ApiClient, apiClientFor } from "./push.ts";
@@ -67,9 +52,9 @@ const tokenHint =
   "Create an API token with the read scope in Settings > Tokens, then set TURNSTASH_READ_TOKEN or pass --token.";
 
 // The read API answers every refused bearer token with the same reason, so the hint covers each cause.
-const refused = `The server refused this token. Reading needs an API token with the read scope; the machine token used by sync cannot read the archive. ${tokenHint}`;
+const refused = `The server refused this token. Do not retry. Reading needs an API token with the read scope; the machine token used by sync cannot read the archive. ${tokenHint}`;
 
-const explainFailures = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const explainFailures = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.catchIf(Schema.is(Unauthorized), () =>
       Effect.fail(new ArchiveError({ message: refused })),
@@ -77,16 +62,23 @@ const explainFailures = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.catchIf(Schema.is(NotFound), (error) =>
       Effect.fail(new ArchiveError({ message: `The server has no ${error.entity} ${error.id}` })),
     ),
+    Effect.catchIf(
+      (error) => HttpClientError.isHttpClientError(error) && error.response?.status === 404,
+      () =>
+        Effect.fail(
+          new ArchiveError({ message: "This server is older than the CLI. Upgrade it." }),
+        ),
+    ),
   );
 
 // The query schemas use optional keys, so an unset flag must leave its key out instead of sending undefined.
-const optionalKey = <const K extends string, A>(
+export const optionalKey = <const K extends string, A>(
   key: K,
   value: Option.Option<A>,
 ): { readonly [Key in K]?: A } =>
   Option.match(value, { onNone: () => ({}), onSome: (present) => Record.singleton(key, present) });
 
-const connection = {
+export const connection = {
   server: Flag.String("server").pipe(
     Flag.withFallbackConfig(Config.String("TURNSTASH_SERVER")),
     Flag.optional,
@@ -103,7 +95,7 @@ const connection = {
   ),
 };
 
-type Connection = Command.Command.Config.Infer<typeof connection>;
+export type Connection = Command.Command.Config.Infer<typeof connection>;
 
 const provider = Flag.Literals("provider", providerIds).pipe(
   Flag.optional,
@@ -149,7 +141,10 @@ const sessionId = Argument.String("id").pipe(
   Argument.withDescription("Session id from turnstash sessions list"),
 );
 
-const clientFor = Effect.fn("Archive.client")(function* (flags: Connection) {
+export const clientFor = Effect.fn("Archive.client")(function* (
+  flags: Pick<Connection, "server" | "token">,
+  options?: Parameters<typeof apiClientFor>[2],
+) {
   const serverUrl = yield* Option.match(flags.server, {
     onSome: Effect.succeed,
     onNone: () =>
@@ -174,11 +169,10 @@ const clientFor = Effect.fn("Archive.client")(function* (flags: Connection) {
     onSome: Effect.succeed,
     onNone: () => Effect.fail(new ArchiveError({ message: `No read token. ${tokenHint}` })),
   });
-  return { client: yield* apiClientFor(serverUrl, token), origin: url.origin };
+  return { client: yield* apiClientFor(serverUrl, token, options), origin: url.origin };
 });
 
 const decodeUuid = Schema.decodeUnknownOption(Uuid);
-const isMessageQuery = Schema.is(MessageQuery);
 
 const machineIdOf = Effect.fn("Archive.machineIdOf")(function* (
   client: ApiClient,
@@ -222,7 +216,7 @@ const statsFilterOf = Effect.fn("Archive.statsFilter")(function* (
 });
 
 // Archive JSON must keep strings as strings, including fields that contained only an image.
-const displayText = (text: string) => omitInlineImages(text, "placeholder");
+export const displayText = (text: string) => omitInlineImages(text, "placeholder");
 const excerpt = (text: string, max: number) => oneLine(displayText(text), max);
 
 const output = <A>(
@@ -338,89 +332,6 @@ const describeSession = ({
         ),
       )),
 ];
-
-const statusMarks: { readonly [Status in ToolStatus]: string } = {
-  ok: mark.done,
-  error: mark.fail,
-  unknown: mark.idle,
-};
-
-const partLines = (
-  part: MessagePart,
-  statusOf: ReadonlyMap<string, ToolStatus>,
-): ReadonlyArray<string> =>
-  Match.value(part).pipe(
-    Match.discriminatorsExhaustive("type")({
-      text: ({ text }) =>
-        displayText(text)
-          .split("\n")
-          .map((line) => `  ${line}`),
-      thinking: () => [],
-      tool_call: ({ toolKey, name }) => [
-        `  ${statusMarks[statusOf.get(toolKey) ?? "unknown"]} ${name}`,
-      ],
-      tool_result: () => [],
-      image: () => [dim("  [image]")],
-      opaque: () => [],
-    }),
-  );
-
-const requestLabel = (requests: ReadonlyArray<RequestSummary>) =>
-  requests.length === 0
-    ? ""
-    : dim(
-        `  ${[...new Set(requests.map((request) => request.modelId))].join(", ")} ${formatUsd(
-          requests.reduce((total, request) => total + (request.costUsd ?? 0), 0),
-        )}`,
-      );
-
-const describeMessages = (page: MessagePage) => {
-  const statusOf = new Map(page.toolExecutions.map((tool) => [tool.toolKey, tool.status]));
-  return [
-    ...page.items.flatMap((message) => [
-      `${bold(`#${message.seq} ${message.role}`)}  ${dim(formatTime(message.createdAt))}${requestLabel(message.requests)}`,
-      ...message.parts.flatMap((part) => partLines(part, statusOf)),
-      "",
-    ]),
-    page.previousCursor === null
-      ? null
-      : dim(`For earlier messages, use --before ${page.previousCursor} as the only position flag.`),
-    page.nextCursor === null
-      ? null
-      : dim(`For later messages, use --cursor ${page.nextCursor} as the only position flag.`),
-  ];
-};
-
-const highlight = (snippet: string) =>
-  snippet.replace(/<b>(.*?)<\/b>/g, (_, term: string) => bold(term));
-
-// A search highlight can split the image header or the encoded bytes.
-const cleanHit = (hit: SearchHit): SearchHit => {
-  const plain = hit.snippet.replace(/<\/?b>/g, "");
-  const snippet = displayText(plain);
-  return snippet === plain ? hit : { ...hit, snippet };
-};
-
-const describeHit = (hit: SearchHit) => {
-  const nearby = hit.context ?? [];
-  const line = ({ seq, role, text }: (typeof nearby)[number]) =>
-    `  ${dim(`#${seq} ${role}`)}  ${excerpt(text, 240)}`;
-  return [
-    `${formatTime(hit.createdAt)}  ${providerLabels[hit.provider]}  ${labelOf(hit.title, hit.projectKey ?? hit.conversationId.slice(0, 12), 60)}  ${dim(`${hit.conversationId} #${hit.seq} ${hit.role}`)}`,
-    ...nearby.filter((item) => item.seq < hit.seq).map(line),
-    `  ${nearby.length ? bold(`#${hit.seq} ${hit.role}  `) : ""}${highlight(oneLine(hit.snippet, 240))}`,
-    ...nearby.filter((item) => item.seq > hit.seq).map(line),
-  ];
-};
-
-const describeSearch = ({ hits, nextCursor }: SearchResult) =>
-  hits.length === 0
-    ? [`${mark.idle} No messages match`]
-    : [
-        ...hits.flatMap(describeHit),
-        nextPage(nextCursor ?? null, "matches"),
-        dim("Read a match with turnstash sessions messages <id> --around <number> --compact"),
-      ];
 
 const topRows = 10;
 
@@ -575,70 +486,6 @@ const show = Command.make(
   }, explainFailures),
 ).pipe(Command.withDescription("Show a session's models, turns, subagents and linked commits"));
 
-const messages = Command.make(
-  "messages",
-  {
-    ...connection,
-    id: sessionId,
-    message: Flag.String("message").pipe(
-      Flag.optional,
-      Flag.withDescription("Center on a messageKey from search --json"),
-    ),
-    around: Flag.String("around").pipe(
-      Flag.withSchema(MessageCursor),
-      Flag.optional,
-      Flag.withDescription("Center on a message number from search"),
-    ),
-    tail: Flag.Boolean("tail").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription("Read the latest messages in order"),
-    ),
-    before: Flag.String("before").pipe(
-      Flag.withSchema(MessageCursor),
-      Flag.optional,
-      Flag.withDescription("Read the page before this message number"),
-    ),
-    compact: Flag.Boolean("compact").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription(
-        "Keep text, image references, tool names and statuses. Skip request details.",
-      ),
-    ),
-    cursor: Flag.String("cursor").pipe(
-      Flag.withSchema(MessageCursor),
-      Flag.optional,
-      Flag.withDescription("Continue after the previous page"),
-    ),
-    limit,
-  },
-  Effect.fn("cli.sessions.messages")(function* (flags) {
-    const centered = Option.isSome(flags.message) || Option.isSome(flags.around);
-    const query: MessageQuery = {
-      ...optionalKey("cursor", flags.cursor),
-      ...optionalKey("message", flags.message),
-      ...optionalKey("around", flags.around),
-      ...optionalKey("before", flags.before),
-      ...(flags.tail ? { tail: "true" } : {}),
-      ...(flags.compact ? { view: "compact" } : flags.json ? {} : { view: "summary" }),
-      limit: Option.getOrElse(flags.limit, () =>
-        centered ? 11 : flags.compact || flags.tail ? 20 : 200,
-      ),
-    };
-    if (!isMessageQuery(query))
-      return yield* new ArchiveError({
-        message:
-          "Choose one position with --message <key>, --around <number>, --tail, --before or --cursor.",
-      });
-    const { client } = yield* clientFor(flags);
-    const page = yield* client.read.getMessages({ params: { id: flags.id }, query });
-    yield* output(flags, page, describeMessages);
-  }, explainFailures),
-).pipe(
-  Command.withDescription(
-    "Read a transcript or jump to a search hit. Use --compact --json for agent context.",
-  ),
-);
-
 const exportSession = Command.make(
   "export",
   {
@@ -665,67 +512,7 @@ const exportSession = Command.make(
 
 const sessions = Command.make("sessions").pipe(
   Command.withDescription("Read archived sessions from the server"),
-  Command.withSubcommands([list, show, messages, exportSession]),
-);
-
-const search = Command.make(
-  "search",
-  {
-    ...connection,
-    ...filters,
-    session: Flag.String("session").pipe(
-      Flag.withSchema(Uuid),
-      Flag.optional,
-      Flag.withDescription("Search only this session id"),
-    ),
-    sort: Flag.Literals("sort", SearchOrder.literals).pipe(
-      Flag.optional,
-      Flag.withDescription("Order by relevance (default), newest or oldest"),
-    ),
-    sessions: Flag.Boolean("sessions").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription("Show one match per session"),
-    ),
-    context: Flag.Int("context").pipe(
-      Flag.withSchema(SearchContext),
-      Flag.optional,
-      Flag.withDescription("Include short excerpts from 1 to 5 messages on each side of a hit"),
-    ),
-    cursor: Flag.String("cursor").pipe(
-      Flag.withSchema(SearchCursor),
-      Flag.optional,
-      Flag.withDescription("Continue after a previous search page"),
-    ),
-    role: Flag.Literals("role", Role.literals).pipe(
-      Flag.optional,
-      Flag.withDescription("Only messages with this role"),
-    ),
-    limit: limitOf("Number of hits, at most 500 (default 50, or 5 with --context)"),
-    query: Argument.String("query").pipe(
-      Argument.withSchema(SearchQuery.fields.q),
-      Argument.withDescription("Words to look for, without wildcards"),
-    ),
-  },
-  Effect.fn("cli.search")(function* (flags) {
-    const { client } = yield* clientFor(flags);
-    const { timeZone: _timeZone, ...filter } = yield* statsFilterOf(client, flags);
-    const result = yield* client.read.search({
-      query: {
-        q: flags.query,
-        ...filter,
-        ...optionalKey("role", flags.role),
-        ...optionalKey("conversationId", flags.session),
-        ...optionalKey("context", flags.context),
-        ...optionalKey("order", flags.sort),
-        ...optionalKey("cursor", flags.cursor),
-        ...(flags.sessions ? { group: "session" } : {}),
-        limit: Option.getOrElse(flags.limit, () => (Option.isSome(flags.context) ? 5 : 50)),
-      },
-    });
-    yield* output(flags, { ...result, hits: result.hits.map(cleanHit) }, describeSearch);
-  }, explainFailures),
-).pipe(
-  Command.withDescription("Search messages, tool inputs and outputs across archived sessions"),
+  Command.withSubcommands([list, show, exportSession]),
 );
 
 const stats = Command.make(
@@ -835,4 +622,4 @@ const query = Command.make(
   ),
 );
 
-export const archiveCommands = [sessions, search, stats, analysis, insights, query] as const;
+export const archiveCommands = [sessions, stats, analysis, insights, query] as const;

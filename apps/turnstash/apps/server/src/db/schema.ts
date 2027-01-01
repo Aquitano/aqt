@@ -143,8 +143,16 @@ export const sourceRecords = pgTable(
   ],
 );
 
-// Inline images and documents, each stored once under the sha256 that its markers in source_records name.
+// Images and documents that records name by the sha256 of their original bytes. Each is a file in FILES_DIR, and
+// `bytes` is its size there. Without a size the file has yet to arrive.
 export const blobs = pgTable("blobs", {
+  sha256: text("sha256").primaryKey(),
+  mediaType: text("media_type"),
+  bytes: integer("bytes"),
+});
+
+// The files that Postgres held until 0.14. The server moves them to FILES_DIR and never adds one.
+export const blobsToMove = pgTable("blobs_to_move", {
   sha256: text("sha256").primaryKey(),
   data: bytea("data").notNull(),
 });
@@ -435,6 +443,7 @@ export const limitSamples = pgTable(
     usedPercent: doublePrecision("used_percent").notNull(),
     resetsAt: timestamptz("resets_at").notNull(),
     plan: text("plan"),
+    account: text("account"),
   },
   (table) => [
     unique("limit_samples_identity")

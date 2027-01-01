@@ -18,7 +18,7 @@ BunRuntime.runMain(
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        DbLive.pipe(Layer.provideMerge(PgLive), Layer.provide(ServerConfigLive)),
+        DbLive.pipe(Layer.provideMerge(PgLive), Layer.provideMerge(ServerConfigLive)),
         normalizersLayer(normalizers),
       ),
     ),

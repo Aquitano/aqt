@@ -1,11 +1,13 @@
 import { expect } from "bun:test";
 
+import type { ProviderLimitsSummary } from "@aqt/turnstash-api";
 import type { ProviderId } from "@aqt/turnstash-core";
 import { eq, sql } from "drizzle-orm";
 import { Clock, Effect } from "effect";
 
 import { createPlan } from "../src/admin.ts";
 import { cacheBreaks } from "../src/analysis.ts";
+import { currentLimitsReport } from "../src/current-limits.ts";
 import { Db } from "../src/db/client.ts";
 import { conversations, limitHits, limitSamples } from "../src/db/schema.ts";
 import { applyLimitBatch, limitDrain, limitsReport, limitsOverview } from "../src/limits.ts";
@@ -98,7 +100,43 @@ dbTest(
       usedPercent: 1,
       expiredValue: [{ currency: "USD" }],
     });
-    expect(reset?.expiredValue[0]?.amount).toBeGreaterThan(0);
+    expect(reset?.expiredValue?.[0]?.amount).toBeGreaterThan(0);
+  },
+);
+
+dbTest(
+  "a second account makes spend and expired value unknown and keeps unnamed readings apart, whatever the range",
+  function* () {
+    yield* codexPlan(200);
+    yield* seedConversation("codex", "shared", [[2, 6]]);
+    const [first, second] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"];
+    const read = Effect.gen(function* () {
+      const { providers: report } = yield* limitsReport({});
+      const { providers: overview } = yield* limitsOverview({ from: iso(0) });
+      const window = report[0]?.series[0]?.windows[0];
+      return {
+        accounts: [report, overview].map((entries) => entries.map(({ account }) => account)),
+        spend: [window?.requests, window?.costUsd, window?.costPerPercentUsd],
+        expired: [window?.expiredValue?.length, overview[0]?.expiredValue?.length],
+      };
+    });
+
+    yield* observe(reading(1, 10, 168), { ...reading(3, 30, 168), account: first });
+    expect(yield* read).toEqual({
+      accounts: [[first], [first]],
+      spend: [1, 6, expect.closeTo(0.3)],
+      expired: [1, 1],
+    });
+
+    yield* observe({ ...reading(-24 * 300, 5, -24 * 294), account: second });
+    expect(yield* read).toEqual({
+      accounts: [
+        [first, null],
+        [first, null],
+      ],
+      spend: [null, null, null],
+      expired: [undefined, undefined],
+    });
   },
 );
 
@@ -107,6 +145,48 @@ dbTest("the same reading sent twice is stored once", function* () {
   expect((yield* observe(reading(1, 10, 168))).accepted).toBe(0);
   expect(yield* rowCount(limitSamples)).toBe(1);
 });
+
+const usedBy = (account: string | null, windows: ReadonlyArray<{ usedPercent: number }>) => [
+  account,
+  ...windows.map((window) => window.usedPercent),
+];
+const usedInSeries = ({ account, series }: Pick<ProviderLimitsSummary, "account" | "series">) =>
+  usedBy(
+    account,
+    series.flatMap(({ windows }) => windows),
+  );
+
+dbTest(
+  "accounts of one provider stay apart, and older readings join the only account there is",
+  function* () {
+    const now = ((yield* Clock.currentTimeMillis) - dayStart) / hour;
+    const [first, second] = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"];
+    const read = Effect.gen(function* () {
+      const { providers: overview } = yield* limitsOverview({});
+      const { providers: current } = yield* currentLimitsReport();
+      const { providers: report } = yield* limitsReport({});
+      return [
+        current.map(({ account, windows }) => usedBy(account, windows)),
+        overview.map(usedInSeries),
+        report.map(usedInSeries),
+      ];
+    });
+
+    yield* observe(reading(now - 3, 10, now + 50), {
+      ...reading(now - 2, 30, now + 50),
+      account: first,
+    });
+    for (const entries of yield* read) expect(entries).toEqual([[first, 30]]);
+
+    yield* observe({ ...reading(now - 1, 5, now + 90), account: second });
+    for (const entries of yield* read)
+      expect(entries).toEqual([
+        [first, 30],
+        [second, 5],
+        [null, 10],
+      ]);
+  },
+);
 
 dbTest("hits collapse in the report and disappear with their conversation", function* () {
   const db = yield* Db;
@@ -280,7 +360,7 @@ dbTest(
     expect(replaced?.costPerPercentUsd).toBeCloseTo(0.25);
     expect(replaced?.points.map((point) => point.usedPercent)).toEqual([10, 30]);
     expect(reset?.costUsd).toBeCloseTo(11);
-    expect(reset?.expiredValue[0]?.amount).toBeCloseTo(costBetween(72, 240) * 0.8);
+    expect(reset?.expiredValue?.[0]?.amount).toBeCloseTo(costBetween(72, 240) * 0.8);
   },
 );
 
@@ -318,7 +398,7 @@ dbTest(
         const totals = new Map<string, number>();
         for (const window of original.flatMap(({ windows }) => windows))
           if (window.resetsAt >= range.from && window.resetsAt < range.to)
-            for (const { currency, amount } of window.expiredValue)
+            for (const { currency, amount } of window.expiredValue ?? [])
               totals.set(currency, (totals.get(currency) ?? 0) + amount);
         expect(expiredValue).toEqual(
           [...totals].map(([currency, amount]) => ({ currency, amount })),
@@ -328,7 +408,12 @@ dbTest(
             windowMinutes,
             windows: windows
               .slice(-1)
-              .map(({ outcome, usedPercent, resetsAt }) => ({ outcome, usedPercent, resetsAt })),
+              .map(({ outcome, usedPercent, resetsAt, lastObservedAt }) => ({
+                outcome,
+                usedPercent,
+                resetsAt,
+                lastObservedAt,
+              })),
           })),
         );
       }

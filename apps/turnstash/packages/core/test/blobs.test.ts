@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { extractInlineBlobs, omitInlineBlobs, omitInlineImages } from "../src/blobs.ts";
+import {
+  extractInlineBlobs,
+  nameReferences,
+  omitInlineBlobs,
+  omitInlineImages,
+} from "../src/blobs.ts";
 import { sha256Hex } from "../src/hash.ts";
 
 test("inline base64 images give way to their size while signatures and plain records stay as they were", () => {
@@ -18,28 +23,20 @@ test("inline base64 images give way to their size while signatures and plain rec
     output: [{ image_url: `data:image/jpeg;base64,${image}` }],
     result: { content: [{ type: "image", data: image, mimeType: "image/png" }, text] },
   });
+  const sha256 = sha256Hex(Buffer.from(image, "base64"));
+  const marker = { omitted: "base64", bytes: 1500, sha256 };
   expect(omitInlineBlobs(payload)).toBe(
     JSON.stringify({
       message: {
         content: [
-          {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: "image/png",
-              data: { omitted: "base64", bytes: 1500 },
-            },
-          },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: marker } },
           { type: "thinking", thinking: "plan", signature },
         ],
       },
-      toolUseResult: { file: { base64: { omitted: "base64", bytes: 1500 }, type: "image/png" } },
-      output: [{ image_url: { omitted: "base64", bytes: 1500, mediaType: "image/jpeg" } }],
+      toolUseResult: { file: { base64: marker, type: "image/png" } },
+      output: [{ image_url: { ...marker, mediaType: "image/jpeg" } }],
       result: {
-        content: [
-          { type: "image", data: { omitted: "base64", bytes: 1500 }, mimeType: "image/png" },
-          text,
-        ],
+        content: [{ type: "image", data: marker, mimeType: "image/png" }, text],
       },
     }),
   );
@@ -53,6 +50,7 @@ test("image bodies are removed even in tool JSON without changing text fields or
   const reference = { omitted: "base64", bytes: 4, sha256: sha256Hex(Buffer.from(data, "base64")) };
   const marker = { ...reference, mediaType: "image/png" };
   const doc = { type: "application/pdf", base64: "JVBERi0xLjQ=" };
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   const source = {
     url,
     text: url,
@@ -67,6 +65,7 @@ test("image bodies are removed even in tool JSON without changing text fields or
     image: "alpine:3.18",
     images: [{ data }, { data: [1, 2, 255] }],
     generated: { type: "image_generation_call", result: data },
+    drawn: { type: "Extension", result: png.toString("base64") },
     signature: "AAAA/9j/" + "A".repeat(150),
   };
   const clean = omitInlineImages(JSON.stringify(source));
@@ -101,6 +100,10 @@ test("image bodies are removed even in tool JSON without changing text fields or
       { data: { omitted: "base64", bytes: 3, sha256: sha256Hex(Buffer.from([1, 2, 255])) } },
     ],
     generated: { type: "image_generation_call", result: reference },
+    drawn: {
+      type: "Extension",
+      result: { omitted: "base64", bytes: png.length, sha256: sha256Hex(png) },
+    },
     signature: source.signature,
   });
   expect(omitInlineImages(clean)).toBe(clean);
@@ -150,9 +153,7 @@ test("deeply nested tool data survives image removal and archive extraction", ()
   const uri = '"data:image/svg+xml;base64,PHN2Zy8+"';
   const clean = omitInlineImages(record(uri));
   expect(clean).not.toContain("PHN2Zy8+");
-  expect(extractInlineBlobs(clean, new Set()).payload).toBe(
-    record('{"omitted":"base64","bytes":6,"mediaType":"image/svg+xml"}'),
-  );
+  expect(extractInlineBlobs(clean).payload).toBe(clean);
 });
 
 test("extracting names each inline file by its sha256 in the marker and returns it once", () => {
@@ -196,4 +197,36 @@ test("small attachments are archived while oversized-line omission keeps its thr
   const payload = JSON.stringify({ mime: "image/png", data: data.toString("base64") });
   expect([...extractInlineBlobs(payload).blobs]).toEqual([[sha256Hex(data), data]]);
   expect(omitInlineBlobs(payload)).toBe(payload);
+});
+
+test("a file that a record names already keeps its name when images of the same size get theirs", () => {
+  const [document, first, second] = ["d", "a", "b"].map((digit) => digit.repeat(64));
+  const marker = (sha256?: string) => ({ omitted: "base64", bytes: 1500, sha256 });
+  const images = [first!, second!].map((sha256) => ({ sha256, bytes: 1500 }));
+  expect(nameReferences(JSON.stringify([marker(document), marker(), marker()]), images)).toBe(
+    JSON.stringify([marker(document), marker(first), marker(second)]),
+  );
+  expect(nameReferences(JSON.stringify([marker(first), marker()]), images)).toBe(
+    JSON.stringify([marker(first), marker(second)]),
+  );
+});
+
+test("a long run of backslashes is read in one pass", () => {
+  const payload = JSON.stringify({ text: "\\".repeat(100_000) });
+  const started = performance.now();
+  expect(extractInlineBlobs(payload).payload).toBe(payload);
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
+test("an SVG in an image field is a file, whichever way its address is written", () => {
+  const svg = "<svg xmlns='http://www.w3.org/2000/svg'><text>5% off</text></svg>";
+  for (const uri of [encodeURIComponent(svg), svg.replace("%", "%25")]) {
+    const kept: Array<string> = [];
+    const payload = JSON.stringify({ image_url: `data:image/svg+xml;charset=utf-8,${uri}` });
+    const clean = omitInlineImages(payload, "reference", (_, data) =>
+      kept.push(Buffer.from(data).toString()),
+    );
+    expect(kept).toEqual([svg]);
+    expect(clean).toContain(sha256Hex(Buffer.from(svg)));
+  }
 });

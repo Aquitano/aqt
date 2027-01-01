@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { emptyUsage, type UnpricedReason } from "@aqt/turnstash-core";
+import { emptyUsage, type RequestSpeed, type UnpricedReason } from "@aqt/turnstash-core";
 
 import {
   bundledEntries,
@@ -18,7 +18,7 @@ const priced = (
   from: Catalog,
   modelRaw: string,
   usage: Partial<typeof emptyUsage>,
-  speed?: "fast",
+  speed?: RequestSpeed,
 ) => {
   const valuation = priceRequest(from, { modelRaw, usage: { ...emptyUsage, ...usage }, speed });
   if (valuation.kind !== "priced") throw new Error(`expected priced, got ${valuation.reason}`);
@@ -29,8 +29,8 @@ const unpriced = (reason: UnpricedReason, priceKey: string | null = null) => ({
   reason,
   priceKey,
 });
-const valued = (from: Catalog, modelRaw: string) =>
-  priceRequest(from, { modelRaw, usage: emptyUsage });
+const valued = (from: Catalog, modelRaw: string, speed?: RequestSpeed) =>
+  priceRequest(from, { modelRaw, usage: emptyUsage, speed });
 
 test("every bundled fallback row beats a shorter primary key", () => {
   for (const [model, tuple] of Object.entries(bundledEntries.fallback)) {
@@ -164,6 +164,65 @@ test("fast mode applies the catalog multiplier and reasoning is not billed twice
   expect(standard.costUsd).toBeCloseTo(0.002);
   expect(fast.costUsd).toBeCloseTo(0.004);
   expect(fast.breakdown.multiplier).toBe(2);
+});
+
+test("Codex speeds cost what LiteLLM lists for their tier, and an unlisted speed is unpriced", () => {
+  const standard = {
+    input_cost_per_token: 1e-5,
+    output_cost_per_token: 5e-5,
+    cache_creation_input_token_cost: 1.25e-5,
+    cache_read_input_token_cost: 1e-6,
+  };
+  const entries = refreshedEntries(bundledEntries, {
+    "all-tiers": {
+      ...standard,
+      input_cost_per_token_priority: 2e-5,
+      output_cost_per_token_priority: 1e-4,
+      cache_creation_input_token_cost_priority: 2.5e-5,
+      cache_read_input_token_cost_priority: 2e-6,
+      input_cost_per_token_ultrafast: 6e-5,
+      output_cost_per_token_ultrafast: 3e-4,
+    },
+    "uneven-tier": {
+      ...standard,
+      input_cost_per_token_priority: 2e-5,
+      output_cost_per_token_priority: 7.5e-5,
+    },
+    "no-tier": standard,
+  });
+  const listed = makeCatalog(entries);
+  // 10,000 x $10 + 200,000 x $1 + 4,000 x $12.50 + 1,000 x $50 per million = $0.10 + $0.20 + $0.05 + $0.05.
+  const usage = {
+    inputTokens: 10_000,
+    cacheReadTokens: 200_000,
+    cacheWriteTokens: 4_000,
+    outputTokens: 1_000,
+  };
+  expect(priced(listed, "all-tiers", usage).costUsd).toBeCloseTo(0.4, 10);
+  expect(priced(listed, "all-tiers", usage, "fast").costUsd).toBeCloseTo(0.8, 10);
+  expect(priced(listed, "all-tiers", usage, "ultrafast").costUsd).toBeCloseTo(2.4, 10);
+  for (const [model, speed] of [
+    ["all-tiers", "unknown"],
+    ["uneven-tier", "fast"],
+    ["no-tier", "fast"],
+    ["no-tier", "ultrafast"],
+  ] as const) {
+    expect(priced(listed, model, usage).costUsd).toBeCloseTo(0.4, 10);
+    expect(valued(listed, model, speed)).toEqual(unpriced("unknown_speed", model));
+  }
+
+  // $5 per million input at 2.5x, and $50 per million output at 6x.
+  const million = { inputTokens: 1_000_000 };
+  expect(priced(catalog, "gpt-5.5", million, "fast").costUsd).toBeCloseTo(12.5, 10);
+  expect(
+    priced(catalog, "gpt-6-astra", { outputTokens: 1_000_000 }, "ultrafast").costUsd,
+  ).toBeCloseTo(300, 10);
+
+  const withoutTiers = makeCatalog({
+    primary: { "all-tiers": [1e-5, 5e-5, 1.25e-5, 1e-6] },
+    fallback: {},
+  });
+  expect(repricedModels(withoutTiers, listed, ["all-tiers"])).toEqual(["all-tiers"]);
 });
 
 test("unknown, local and zero-rate models come back unpriced with a reason", () => {

@@ -9,10 +9,10 @@ import {
   streamIdOf,
 } from "@aqt/turnstash-core";
 import { claudeNormalizer } from "@aqt/turnstash-providers";
-import { asc, eq, isNotNull, sql } from "drizzle-orm";
+import { asc, isNotNull, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Metric, type Schema } from "effect";
 
-import { getBlob, setRecordBlobs } from "../src/blobs.ts";
+import { deleteUnlinkedBlobs, getBlob, setRecordBlobs } from "../src/blobs.ts";
 import { deleteConversation } from "../src/conversations.ts";
 import { Db, inTransaction } from "../src/db/client.ts";
 import {
@@ -210,99 +210,71 @@ dbTest(
   },
 );
 
-dbTest("an image-free edit retains only files already linked to that record", function* () {
-  const db = yield* Db;
-  const data = Buffer.from("tool image");
-  const original = imagePrompt(sessionA, `data:image/png;base64,${data.toString("base64")}`);
-  const other = imagePrompt(sessionB);
-  yield* ingest([original]);
-  const updated = original.payload.replace("what is this", "what changed");
-  yield* ingest([
-    { ...edited(original, updated), payload: omitInlineImages(updated) },
-    { ...other, payload: omitInlineImages(other.payload) },
-  ]);
-  yield* workOnce();
-  expect(yield* getBlob(imageSha256)).toEqual(imageData);
-  expect(yield* getBlob(sha256Hex(data))).toEqual(data);
-  const linked = yield* db
-    .select({ record: sourceRecords.conversationKey })
-    .from(recordBlobs)
-    .innerJoin(sourceRecords, eq(sourceRecords.id, recordBlobs.recordId));
-  expect(linked.map((item) => item.record)).toEqual([sessionA, sessionA]);
-  const files = (yield* conversation).messages.flatMap((message) =>
-    message.parts.filter((part) => part.type === "image"),
-  );
-  expect(files).toHaveLength(3);
-  expect(files.some((file) => file.sha256 === sha256Hex(data))).toBe(true);
-  expect(files.filter((file) => file.sha256 === imageSha256)).toHaveLength(1);
-});
+dbTest(
+  "a record sent without its image bytes keeps naming them, and so does an edit of it",
+  function* () {
+    const db = yield* Db;
+    const original = imagePrompt(sessionA);
+    yield* ingest([{ ...original, payload: omitInlineImages(original.payload) }]);
+    const updated = original.payload.replace("what is this", "what changed");
+    yield* ingest([{ ...edited(original, updated), payload: omitInlineImages(updated) }]);
+    yield* workOnce();
+    expect(yield* db.select({ sha256: recordBlobs.sha256 }).from(recordBlobs)).toEqual([
+      { sha256: imageSha256 },
+    ]);
+    expect((yield* conversation).messages.flatMap((message) => message.parts)).toContainEqual({
+      type: "image",
+      mediaType: "image/png",
+      bytes: 1500,
+      sha256: imageSha256,
+    });
+  },
+);
 
-dbTest("replacing a record cleans up only its removed blob references", function* () {
+dbTest("replacing a record cleans up only the files that nothing names any more", function* () {
   const db = yield* Db;
   const prompt = imagePrompt(sessionA);
-  yield* ingest([prompt]);
-  const unrelated = Buffer.from("unrelated");
-  yield* db.insert(blobs).values({ sha256: sha256Hex(unrelated), data: unrelated });
+  yield* ingest([prompt, imagePrompt(sessionB)]);
   const payload = prompt.payload.replace(image, "AA==");
   yield* ingest([edited(prompt, payload)]);
+  yield* deleteUnlinkedBlobs();
+  const single = sha256Hex(Buffer.from([0]));
   expect(
     (yield* db.select({ sha256: blobs.sha256 }).from(blobs)).map((row) => row.sha256).toSorted(),
-  ).toEqual([sha256Hex(unrelated), sha256Hex(Buffer.from([0]))].toSorted());
-  expect(yield* getBlob(sha256Hex(Buffer.from([0])))).toEqual(Buffer.from([0]));
+  ).toEqual([imageSha256, single].toSorted());
+  expect(yield* getBlob(single)).toEqual(Buffer.from([0]));
 });
 
 dbTest(
-  "removing the last blob reference waits for a concurrent upload of the same bytes",
+  "deleting a file that nothing names waits for a record that is about to name it",
   function* () {
     const db = yield* Db;
-    yield* ingest([imagePrompt(sessionB), imagePrompt(sessionC)]);
-    const [first, second] = yield* db.select({ id: sourceRecords.id }).from(sourceRecords);
-    const empty = { blobs: new Map<string, Buffer>(), sha256s: new Set<string>() };
-    yield* inTransaction(setRecordBlobs([{ id: second!.id, ...empty }]));
-    const backendPid = Effect.gen(function* () {
-      const [backend] = yield* (yield* Db).execute<{ pid: number }>(
-        sql`SELECT pg_backend_pid() AS pid`,
-        "objects",
-      );
-      return backend!.pid;
-    });
-    const uploaded = yield* Deferred.make<number>();
-    const removing = yield* Deferred.make<number>();
+    yield* ingest([imagePrompt(sessionB)]);
+    const [record] = yield* db.select({ id: sourceRecords.id }).from(sourceRecords);
+    yield* db.delete(recordBlobs);
+    const linked = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
-    const uploading = yield* inTransaction(
+    const linking = yield* inTransaction(
       Effect.gen(function* () {
-        const upload = {
-          blobs: new Map([[imageSha256, imageData]]),
-          sha256s: new Set([imageSha256]),
-        };
-        yield* setRecordBlobs([{ id: second!.id, ...upload }]);
-        yield* Deferred.succeed(uploaded, yield* backendPid);
+        yield* setRecordBlobs([{ id: record!.id, sha256s: new Set([imageSha256]) }]);
+        yield* Deferred.succeed(linked, undefined);
         yield* Deferred.await(release);
       }),
     ).pipe(Effect.forkScoped);
-    const uploaderPid = yield* Deferred.await(uploaded);
-    const removal = yield* inTransaction(
-      Effect.gen(function* () {
-        yield* Deferred.succeed(removing, yield* backendPid);
-        yield* setRecordBlobs([{ id: first!.id, ...empty }]);
-      }),
-    ).pipe(Effect.forkScoped);
-    const removerPid = yield* Deferred.await(removing);
+    yield* Deferred.await(linked);
+    const deleting = yield* deleteUnlinkedBlobs().pipe(Effect.forkScoped);
     yield* db
-      .execute<{ blocked: boolean }>(
-        sql`SELECT ${uploaderPid} = ANY(pg_blocking_pids(${removerPid})) AS blocked`,
+      .execute<{ waiting: boolean }>(
+        sql`SELECT count(*) > 0 AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
         "objects",
       )
       .pipe(
-        Effect.repeat({ until: ([state]) => state?.blocked === true }),
+        Effect.repeat({ until: ([state]) => state?.waiting === true }),
         Effect.timeout("5 seconds"),
       );
     yield* Deferred.succeed(release, undefined);
-    yield* Fiber.join(uploading);
-    yield* Fiber.join(removal);
-    expect(
-      yield* db.select().from(recordBlobs).where(eq(recordBlobs.recordId, second!.id)),
-    ).toEqual([{ recordId: second!.id, sha256: imageSha256 }]);
+    yield* Fiber.join(linking);
+    yield* Fiber.join(deleting);
     expect(yield* getBlob(imageSha256)).toEqual(imageData);
   },
 );

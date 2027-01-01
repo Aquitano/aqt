@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import {
   filePathOf,
   type HostEnv,
+  type ImageRecord,
   type ProviderId,
   type RawRecord,
   type RecordKey,
@@ -18,7 +19,7 @@ import pkg from "../package.json" with { type: "json" };
 import { type JsonlCheckpoint, openJsonl, extractWholeFile } from "./extract/jsonl.ts";
 import type { SkippedRecord } from "./extract/limits.ts";
 import { extractSqliteTable, type SqliteKey } from "./extract/sqlite.ts";
-import { type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
+import { imagesOf, type PreparedRecord, prepareForSync, redactSource } from "./payload.ts";
 import { Providers } from "./providers.ts";
 import { AgentState } from "./state.ts";
 
@@ -33,6 +34,7 @@ export interface CollectOptions {
   readonly providers?: ReadonlyArray<ProviderId> | undefined;
   readonly dryRun?: boolean | undefined;
   readonly onProgress?: ((progress: CollectProgress) => Effect.Effect<void>) | undefined;
+  readonly onCommit?: ((records: ReadonlyArray<WireRecord>) => Effect.Effect<void>) | undefined;
 }
 
 export interface CollectError {
@@ -81,20 +83,24 @@ const fingerprintOf = ({ kind }: SourceDescriptor, absolutePath: string, now: nu
 const sourceHashOf = (payload: string, contentHash: string) =>
   Bun.hash(`${pkg.version}\n${contentHash}\n${payload}`).toString(36);
 
+// Another sync can read ahead during an upload. The server discards older observations,
+// so timestamp each page just before reading it.
+const isoNow = Effect.map(DateTime.now, DateTime.formatIso);
+
 const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
   provider: ProviderId,
   descriptor: SourceDescriptor,
   absolutePath: string,
   fingerprint: string | null,
-  dryRun: boolean,
+  { dryRun, onCommit }: CollectOptions,
 ) {
   const state = yield* AgentState.Service;
   const normalizer = (yield* Providers).normalizers[provider];
   const streamId = streamIdOf(descriptor);
   const tombstoned = yield* state.tombstonedKeys(provider);
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
 
   const commitChanged = Effect.fn("Agent.commitChanged")(function* (
+    observedAt: string,
     checkpoint: JsonlCheckpoint,
     records: ReadonlyArray<RawRecord | PreparedRecord>,
     skipped: ReadonlyArray<SkippedRecord> = [],
@@ -105,6 +111,7 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       records.map((record) => record.recordKey),
     );
     const sourceHashes = new Map<RecordKey, string>();
+    const withImages: Array<ImageRecord> = [];
     const changed = records.flatMap((record): ReadonlyArray<WireRecord> => {
       const saved = known.get(record.recordKey);
       const prepared = "contentHash" in record;
@@ -117,15 +124,19 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
       const source = prepared ? record : redactSource(record);
       if (descriptor.kind === "sqlite" && !prepared)
         sourceHashes.set(record.recordKey, sourceHashOf(record.payload, source.contentHash));
-      if (saved?.contentHash === source.contentHash) return [];
       if (tombstoned.size > 0) {
         const key = normalizer.conversationKeyOf(streamId, source.payload);
         if (Option.isSome(key) && tombstoned.has(key.value)) return [];
       }
       const ready = prepared ? source : prepareForSync(source, normalizer);
+      const { recordKey, contentHash } = ready;
+      const images = imagesOf(ready, normalizer);
+      if (images.length > 0)
+        withImages.push({ provider, streamId, recordKey, contentHash, images });
+      if (saved?.contentHash === contentHash) return [];
       return [{ ...ready, provider, observedAt }];
     });
-    if (!dryRun)
+    if (!dryRun) {
       yield* state.commitScan(
         provider,
         streamId,
@@ -134,7 +145,10 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
         observedAt,
         skipped,
         sourceHashes,
+        withImages,
       );
+      if (onCommit && changed.length > 0) yield* onCommit(changed);
+    }
     return changed.length;
   });
 
@@ -149,29 +163,32 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
           descriptor.compression,
         );
         while (true) {
+          const observedAt = yield* isoNow;
           const page = yield* readPage();
-          records += yield* commitChanged(page.checkpoint, page.records, page.skipped);
+          records += yield* commitChanged(observedAt, page.checkpoint, page.records, page.skipped);
           if (!page.hasMore) break;
         }
       }).pipe(Effect.scoped);
       break;
     }
     case "json": {
+      const observedAt = yield* isoNow;
       const extracted =
         descriptor.readRecords === undefined
           ? [yield* extractWholeFile(streamId, absolutePath)]
           : yield* descriptor.readRecords(streamId, absolutePath);
-      records += yield* commitChanged({ byteOffset: 0 }, extracted);
+      records += yield* commitChanged(observedAt, { byteOffset: 0 }, extracted);
       break;
     }
     case "sqlite": {
       let after: SqliteKey | undefined;
       while (true) {
+        const observedAt = yield* isoNow;
         const page = yield* extractSqliteTable(streamId, absolutePath, descriptor, {
           ...(after === undefined ? {} : { after }),
           normalizer,
         });
-        records += yield* commitChanged({ byteOffset: 0 }, page.records, page.skipped);
+        records += yield* commitChanged(observedAt, { byteOffset: 0 }, page.records, page.skipped);
         if (page.nextKey === null) break;
         after = page.nextKey;
       }
@@ -179,17 +196,17 @@ const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (
     }
   }
   if (!dryRun && fingerprint !== null)
-    yield* state.markScanned(provider, streamId, fingerprint, observedAt);
+    yield* state.markScanned(provider, streamId, fingerprint, yield* isoNow);
   return records;
 });
 
 const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   source: SourceProvider,
   root: SourceRoot,
-  dryRun: boolean,
-  onProgress: (progress: CollectProgress) => Effect.Effect<void>,
+  options: CollectOptions,
 ) {
   const errors: Array<CollectError> = [];
+  const onProgress = options.onProgress ?? (() => Effect.void);
   yield* onProgress({ provider: source.id, scanned: 0, total: 0 });
   const discovered = yield* source.discover(root).pipe(Effect.result);
   if (Result.isFailure(discovered)) {
@@ -209,7 +226,7 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
       descriptor,
       absolutePath,
       fingerprint,
-      dryRun,
+      options,
     ).pipe(Effect.result);
     if (Result.isFailure(scanned)) {
       errors.push({
@@ -224,8 +241,12 @@ const scanRoot = Effect.fn("Agent.scanRoot")(function* (
   return { streams: discovered.success.length, records, errors };
 });
 
+/** Holds since when the server is offered every image of a provider's sessions, or nothing if one was unreadable. */
+export const imagesReadKey = (provider: ProviderId) => `images_read_${provider}`;
+
 export const collect = Effect.fn("Agent.collect")(function* (options: CollectOptions) {
   const { sources } = yield* Providers;
+  const state = yield* AgentState.Service;
   const selected = sources.filter(
     (source) => options.providers === undefined || options.providers.includes(source.id),
   );
@@ -234,17 +255,19 @@ export const collect = Effect.fn("Agent.collect")(function* (options: CollectOpt
   let records = 0;
   for (const source of selected) {
     const summary = { streams: 0, records: 0 };
+    const startedAt = yield* isoNow;
+    const failedBefore = errors.length;
     for (const root of source.roots(options.host)) {
-      const scanned = yield* scanRoot(
-        source,
-        root,
-        options.dryRun ?? false,
-        options.onProgress ?? (() => Effect.void),
-      );
+      const scanned = yield* scanRoot(source, root, options);
       summary.streams += scanned.streams;
       summary.records += scanned.records;
       errors.push(...scanned.errors);
     }
+    if (!options.dryRun)
+      yield* state.setMeta(
+        imagesReadKey(source.id),
+        errors.length === failedBefore ? startedAt : "",
+      );
     byProvider[source.id] = summary;
     records += summary.records;
   }

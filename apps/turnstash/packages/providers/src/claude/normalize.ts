@@ -208,6 +208,16 @@ const repeatedAttachmentKinds: ReadonlySet<string> = new Set([
 ]);
 const shownAttachmentChars = 2048;
 
+// What the user types while Claude works is recorded only as an attachment. One from another agent or from
+// Claude Code itself names its origin.
+const queuedPromptOf = (record: Schema.JsonObject): Json | undefined => {
+  const attachment = asObject(record["attachment"]);
+  if (attachment?.["type"] !== "queued_command" || attachment["commandMode"] !== "prompt")
+    return undefined;
+  const origin = asObject(attachment["origin"])?.["kind"];
+  return origin === undefined || origin === "human" ? attachment["prompt"] : undefined;
+};
+
 const normalize = (
   conversationKey: string,
   records: ReadonlyArray<SourceRecordRow>,
@@ -346,10 +356,12 @@ const normalize = (
     }
 
     const parts: Array<MessagePart> = [];
-    let role: Role = type === "user" ? "user" : "system";
+    const queued = type === "attachment" ? queuedPromptOf(record) : undefined;
+    const said = type === "user" || queued !== undefined;
+    let role: Role = said ? "user" : "system";
 
-    if (type === "user") {
-      const content = asObject(record["message"])?.["content"];
+    if (said) {
+      const content = queued ?? asObject(record["message"])?.["content"];
       const inline = inlinePartOf(content);
       if (inline) {
         parts.push(inline);
@@ -506,7 +518,7 @@ const trim = (_streamId: StreamId, payload: string): string => {
 
 export const claudeNormalizer: Normalizer = {
   id: "claude",
-  parserVersion: 6,
+  parserVersion: 7,
   conversationKeyOf,
   normalize,
   trim,

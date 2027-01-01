@@ -24,7 +24,7 @@ import { Db, DbLive, inTransaction, PgLive } from "../src/db/client.ts";
 import { failureSummary } from "../src/db/errors.ts";
 import { machines } from "../src/db/schema.ts";
 import { databaseFailure } from "../src/http-errors.ts";
-import { dbTest, insertMachines, rowCount, testDatabaseUrl } from "./support.ts";
+import { dbTest, filesDir, insertMachines, rowCount, testDatabaseUrl } from "./support.ts";
 
 const database = (timeout: string) =>
   DbLive.pipe(
@@ -34,6 +34,7 @@ const database = (timeout: string) =>
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           DATABASE_URL: testDatabaseUrl,
+          FILES_DIR: filesDir,
           ADMIN_TOKEN: "test",
           DB_STATEMENT_TIMEOUT_MS: timeout,
         }),

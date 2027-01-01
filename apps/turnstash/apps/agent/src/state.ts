@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import {
   batchLimits,
   encodedJsonBytes,
+  ImageRecord,
   IngestBatchMetadata,
   WireRecord,
   type ProviderId,
@@ -75,6 +76,16 @@ CREATE TABLE IF NOT EXISTS commits (
   fingerprint TEXT NOT NULL,
   PRIMARY KEY (repo, sha)
 );
+CREATE TABLE IF NOT EXISTS pending_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  stream_id TEXT NOT NULL,
+  record_key TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  images TEXT NOT NULL,
+  lost INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (provider, stream_id, record_key)
+);
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -98,6 +109,15 @@ const addedColumns: ReadonlyArray<{ table: string; column: string; definition: s
 const OutboxRow = Schema.Struct({ ...WireRecord.fields, id: Schema.Natural });
 const decodeOutboxRow = Schema.decodeUnknownSync(OutboxRow);
 const decodeBatchRecords = Schema.decodeUnknownSync(Schema.Array(WireRecord));
+
+/** A record whose images the server has yet to confirm. */
+const PendingRecord = Schema.Struct({
+  ...ImageRecord.fields,
+  images: Schema.fromJsonString(ImageRecord.fields.images),
+  id: Schema.Natural,
+});
+export type PendingRecord = typeof PendingRecord.Type;
+const decodePendingRecords = Schema.decodeUnknownSync(Schema.Array(PendingRecord));
 
 export const RejectionReason = Schema.Literals(["batch-limit", "refused", "read-limit"]);
 export type RejectionReason = typeof RejectionReason.Type;
@@ -179,6 +199,16 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
       db.run(`UPDATE streams SET byte_offset = 0, prefix_hash = NULL, fingerprint = NULL
         WHERE (provider, stream_id) IN (SELECT provider, stream_id FROM skipped_records)`);
       db.run("DELETE FROM skipped_records");
+    })();
+    // Agents before 0.14 left images out and kept no list of them, so every session is read again once to find
+    // them. Its records are recognised by hash and not sent again.
+    db.transaction(() => {
+      const first = db
+        .query("INSERT OR IGNORE INTO meta (key, value) VALUES ('reread_images', '1')")
+        .run();
+      if (first.changes === 0) return;
+      db.run("UPDATE streams SET byte_offset = 0, prefix_hash = NULL, fingerprint = NULL");
+      db.run("UPDATE record_hashes SET source_hash = NULL");
     })();
   });
   // Delivered outbox payloads leave free pages behind, gigabytes after a first sync. Incremental
@@ -262,6 +292,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
         scannedAt: string,
         skipped: ReadonlyArray<SkippedRecord> = [],
         sourceHashes: ReadonlyMap<RecordKey, string> = new Map(),
+        withImages: ReadonlyArray<ImageRecord> = [],
       ) => {
         const upsertStream = db.query<
           { id: number },
@@ -294,6 +325,12 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
         const unskip = db.query(
           "DELETE FROM skipped_records WHERE provider = ? AND stream_id = ? AND record_key = ?",
         );
+        const forgetImages = db.query(
+          "DELETE FROM pending_images WHERE provider = ? AND stream_id = ? AND record_key = ?",
+        );
+        const queueImages = db.query(
+          "INSERT INTO pending_images (provider, stream_id, record_key, content_hash, images) VALUES (?, ?, ?, ?, ?)",
+        );
         db.transaction(() => {
           const stream = upsertStream.get(
             provider,
@@ -309,6 +346,7 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
             upsertRecord.run(stream.id, recordKey, Buffer.from(contentHash, "hex"));
             unskip.run(provider, streamId, recordKey);
             supersede.run(provider, streamId, recordKey);
+            forgetImages.run(provider, streamId, recordKey);
             enqueue.run(
               provider,
               streamId,
@@ -319,11 +357,53 @@ const make = Effect.fn("AgentState.make")(function* (path: string) {
               redactions,
             );
           }
+          for (const { recordKey, contentHash, images } of withImages) {
+            forgetImages.run(provider, streamId, recordKey);
+            queueImages.run(provider, streamId, recordKey, contentHash, JSON.stringify(images));
+          }
           for (const [recordKey, hash] of sourceHashes)
             saveSourceHash.run(hash, stream.id, recordKey);
         })();
       },
     ),
+    // A record still in the outbox is not on the server, which could not say anything about its images.
+    pendingImages: operation("pendingImages", (after: number, limit: number) =>
+      decodePendingRecords(
+        db
+          .query<SqliteRow, [number, number]>(
+            `SELECT id, provider, stream_id AS streamId, record_key AS recordKey,
+               content_hash AS contentHash, images
+             FROM pending_images WHERE id > ? AND NOT EXISTS (
+               SELECT 1 FROM outbox WHERE outbox.provider = pending_images.provider
+                 AND outbox.stream_id = pending_images.stream_id AND outbox.record_key = pending_images.record_key
+                 AND outbox.content_hash = pending_images.content_hash)
+             ORDER BY id LIMIT ?`,
+          )
+          .all(after, limit),
+      ),
+    ),
+    settleImages: operation(
+      "settleImages",
+      (arrived: ReadonlyArray<number>, lost: ReadonlyArray<number>) =>
+        db.transaction(() => {
+          db.query("DELETE FROM pending_images WHERE id IN (SELECT value FROM json_each(?))").run(
+            JSON.stringify(arrived),
+          );
+          db.query(
+            "UPDATE pending_images SET lost = 1 WHERE id IN (SELECT value FROM json_each(?))",
+          ).run(JSON.stringify(lost));
+        })(),
+    ),
+    imageCounts: operation("imageCounts", () => {
+      const countOf = (lost: number) =>
+        db
+          .query<{ n: number }, [number]>(
+            `SELECT count(DISTINCT image.value ->> 'sha256') AS n
+             FROM pending_images, json_each(images) AS image WHERE lost = ?`,
+          )
+          .get(lost)?.n ?? 0;
+      return { waiting: countOf(0), lost: countOf(1) };
+    }),
     pendingCount: operation(
       "pendingCount",
       () =>

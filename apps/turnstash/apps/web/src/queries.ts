@@ -209,7 +209,7 @@ export const blobQuery = (sha256: string, mediaType: string | undefined) =>
   queryOptions({
     queryKey: [...queryKeys.blob, sha256, mediaType],
     queryFn: async () => {
-      const data = await Effect.runPromise(api.read.getBlob({ params: { sha256 } }));
+      const data = await Effect.runPromise(api.read.getBlob({ params: { key: sha256 } }));
       const type = mediaType !== undefined && imageType.test(mediaType) ? mediaType : "";
       return `data:${type};base64,${Base64.encode(data)}`;
     },

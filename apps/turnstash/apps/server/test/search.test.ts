@@ -96,7 +96,9 @@ dbTest(
     );
     yield* insertRequests(id, [{ messageKey: target, requestKey: "request" }]);
     const output = "compass ".repeat(1000);
-    yield* insertTools(id, [{ messageKey: target, toolKey: "tool", name: "read", output }]);
+    yield* insertTools(id, [
+      { messageKey: target, toolKey: "tool", name: "read", output, status: "error" },
+    ]);
     const [hit] = (yield* search({ q: "compass", context: 1 })).hits;
     expect(hit?.context).toEqual([
       { seq: 27, role: "assistant", text: "message-9" },
@@ -140,7 +142,7 @@ dbTest(
     expect(compact.items.map((row) => row.seq)).toEqual([27, 30, 33]);
     expect(compact.items.flatMap((row) => row.requests)).toEqual([]);
     expect(compact.toolExecutions).toMatchObject([
-      { name: "read", status: "ok", input: null, output: null },
+      { name: "read", status: "error", input: null, output: null },
     ]);
     const tail = yield* getMessages(id, undefined, 3, { tail: "true" });
     expect(tail.items.map((row) => row.seq)).toEqual([51, 54, 57]);
@@ -256,15 +258,16 @@ dbTest(
 );
 
 dbTest(
-  "tool output is found on the message that made the call, and only without a role or as a tool match",
+  "failed output is found on the message that made the call, and only without a role or as a tool match",
   function* () {
     const id = yield* insertConversation();
     const messageKey = "caller";
     yield* insertMessages(id, [{ messageKey, text: "run the build" }]);
     yield* insertTools(id, [
       { messageKey, output: "lighthouse failed to compile", status: "error" },
-      { messageKey, output: "lighthouse compiled" },
+      { messageKey, output: "lighthouse and harbour compiled" },
     ]);
+    expect(yield* hitsOf({ q: "harbour" })).toEqual([]);
     const hits = (yield* search({ q: "lighthouse" })).hits;
     expect(hits.map((hit) => [hit.messageKey, hit.role])).toEqual([["caller", "tool"]]);
     expect(hits[0]?.snippet).toContain("<b>lighthouse</b>");
@@ -279,11 +282,12 @@ dbTest(
     const id = yield* insertConversation();
     yield* insertMessages(id, [{ messageKey: "parallel" }, { messageKey: "single" }]);
     yield* insertTools(id, [
-      { messageKey: "parallel", output: "lighthouse lighthouse" },
-      { messageKey: "parallel", output: "lighthouse lighthouse failed" },
+      { messageKey: "parallel", output: "lighthouse lighthouse", status: "error" },
+      { messageKey: "parallel", output: "lighthouse lighthouse failed", status: "error" },
       {
         messageKey: "single",
         output: "lighthouse compiled after a long wait for the remote builders",
+        status: "error",
       },
     ]);
     expect(yield* hitsOf({ q: "lighthouse", limit: 2 })).toEqual(["parallel", "single"]);
@@ -299,7 +303,7 @@ dbTest(
       { messageKey: "prose", text: "normalize every conversation" },
     ]);
     yield* insertTools(id, [
-      { messageKey: "prose", output: "relation source_records does not exist" },
+      { messageKey: "prose", output: "relation source_records does not exist", status: "error" },
     ]);
     expect(yield* hitsOf({ q: "normalize" })).toEqual(["identifier", "prose"]);
     expect(yield* hitsOf({ q: "normalizeConversation" })).toEqual(["identifier"]);

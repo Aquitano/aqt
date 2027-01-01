@@ -29,7 +29,7 @@ import { CliError, Command, Flag } from "effect/cli";
 
 import pkg from "../package.json" with { type: "json" };
 import { archiveCommands } from "./archive.ts";
-import { collect, type CollectSummary } from "./collect.ts";
+import { collect, type CollectSummary, imagesReadKey } from "./collect.ts";
 import {
   agentPaths,
   type AgentConfig,
@@ -37,10 +37,13 @@ import {
   readConfig,
   writeConfig,
 } from "./config.ts";
+import { findCommands } from "./find.ts";
 import { type CommitSyncSummary, syncCommits } from "./git.ts";
+import { type ImageSyncSummary, syncImages } from "./images.ts";
 import { type LimitSyncSummary, syncLimits } from "./limits.ts";
+import { mcp } from "./mcp.ts";
 import { Providers, providersLayer } from "./providers.ts";
-import { apiClientFor, push, type PushSummary } from "./push.ts";
+import { apiClientFor, beginPush, type PushProgress, type PushSummary } from "./push.ts";
 import { currentTarget, installSchedule, uninstallSchedule } from "./schedule.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
@@ -54,6 +57,7 @@ import {
   formatTime,
   mark,
   print,
+  type Report,
   section,
   step,
   type Summary,
@@ -129,6 +133,41 @@ const describePush = (summary: PushSummary): Summary => {
   ];
 };
 
+const describeLost = (lost: number) =>
+  lost === 0
+    ? null
+    : `${mark.warn} ${count(lost, "image")} cannot be sent: the session is gone or changed, the server lacks its record, or a proxy refuses the size`;
+
+const describeImages = ({ sent, bytes, waiting, lost, error }: ImageSyncSummary): Summary => [
+  sent === 0 ? "No new images" : `Sent ${count(sent, "image")} (${formatBytes(bytes)})`,
+  error === null ? null : `${mark.warn} Could not send images: ${error}`,
+  waiting === 0 ? null : dim(`${count(waiting, "image")} left for the next sync`),
+  describeLost(lost),
+];
+
+/**
+ * People delete local sessions once this says that all images are sent. `readAt` has an entry for each provider: when
+ * its sessions were last read, "" if some could not be, and null if that never finished.
+ */
+const imageStatus = (
+  { waiting, lost }: { readonly waiting: number; readonly lost: number },
+  readAt: ReadonlyArray<string | null>,
+  tooLarge: number,
+) => {
+  const open = [
+    waiting === 0 ? null : `${count(waiting, "image")} waiting to be sent`,
+    lost === 0 ? null : `${count(lost, "image")} not on the server`,
+    readAt.includes(null) ? "not checked yet, run turnstash sync" : null,
+    readAt.includes("")
+      ? "unknown: some sessions could not be read, turnstash sync names them"
+      : null,
+    tooLarge === 0 ? null : `unknown for ${count(tooLarge, "record")} too large to read`,
+  ].filter((line) => line !== null);
+  if (open.length > 0) return styleText("yellow", open.join(", "));
+  const [oldest] = readAt.filter((at) => at !== null).toSorted();
+  return oldest === undefined ? "none" : `all sent, as of ${formatTime(oldest)}`;
+};
+
 const describeLinked = ({ commits, repositories }: CommitSyncSummary) => {
   if (repositories === 0) return "No git repositories to link";
   const across = `across ${count(repositories, "repository", "repositories")}`;
@@ -164,6 +203,9 @@ const describeConfigWritten = (headline: string) =>
     dim(`  Config written to ${home(paths.configFile)}`),
     dim("  Next: turnstash sync"),
   ]);
+
+const enabledProviders = ({ disabledProviders = [] }: AgentConfig) =>
+  providerIds.filter((provider) => !disabledProviders.includes(provider));
 
 const parseEvery = (value: string): Option.Option<number> => {
   const match = /^(\d+)\s*(m|min|h)?$/.exec(value.trim());
@@ -230,6 +272,11 @@ const connect = Command.make(
   }),
 ).pipe(Command.withDescription("Store credentials for a machine already enrolled in the web UI"));
 
+const reportPush =
+  (report: Report) =>
+  ({ sent, total }: PushProgress) =>
+    report("Pushing records", { done: sent, total });
+
 const sync = Command.make(
   "sync",
   {
@@ -241,6 +288,10 @@ const sync = Command.make(
       Flag.withDefault(false),
       Flag.withDescription("Scan and report without writing state or pushing"),
     ),
+    pushDuringScan: Flag.Boolean("push-during-scan").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Push queued records during the scan to reduce peak disk use"),
+    ),
     retryRefused: Flag.Boolean("retry-refused").pipe(
       Flag.withDefault(false),
       Flag.withDescription("Send records the server refused earlier once more"),
@@ -251,14 +302,18 @@ const sync = Command.make(
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        const disabled = config.disabledProviders ?? [];
         const providers = Option.match(flags.provider, {
-          onNone: () => providerIds.filter((provider) => !disabled.includes(provider)),
+          onNone: () => enabledProviders(config),
           onSome: (provider) => [provider],
         });
-        if (flags.retryRefused && !flags.dryRun) {
-          const requeued = yield* state.retryRefused();
-          yield* print([`${mark.done} Re-queued ${count(requeued, "refused record")}`]);
+        const client = yield* apiClientFor(config.serverUrl, Redacted.make(config.token));
+        const upload = yield* beginPush(
+          client,
+          { machineId: config.machineId, agentVersion: version },
+          { retryRefused: flags.retryRefused && !flags.dryRun },
+        );
+        if (upload.requeued !== null) {
+          yield* print([`${mark.done} Re-queued ${count(upload.requeued, "refused record")}`]);
         }
         yield* step(
           "Scanning transcripts",
@@ -267,6 +322,9 @@ const sync = Command.make(
               host,
               providers,
               dryRun: flags.dryRun,
+              onCommit: flags.pushDuringScan
+                ? (records) => upload.onCommit(records, reportPush(report))
+                : undefined,
               onProgress: ({ provider, scanned, total }) =>
                 report(
                   `Scanning ${providerLabels[provider]}`,
@@ -276,18 +334,16 @@ const sync = Command.make(
           (summary) => describeCollect(summary, flags.dryRun),
         );
         if (flags.dryRun) return;
-        const client = yield* apiClientFor(config.serverUrl, Redacted.make(config.token));
-        yield* step(
-          "Pushing records",
-          (report) =>
-            push(
-              client,
-              { machineId: config.machineId, agentVersion: version },
-              { onProgress: ({ sent, total }) => report("Pushing records", { done: sent, total }) },
-            ),
-          describePush,
-        );
+        yield* step("Pushing records", (report) => upload.finish(reportPush(report)), describePush);
         yield* state.setMeta("last_sync_at", DateTime.formatIso(yield* DateTime.now));
+        yield* step(
+          "Sending images",
+          (report) =>
+            syncImages(client, config.machineId, host, (progress) =>
+              report("Sending images", progress),
+            ),
+          describeImages,
+        );
         yield* step(
           "Linking commits",
           () => syncCommits(client, config.machineId),
@@ -313,12 +369,18 @@ const status = Command.make(
   "status",
   {},
   Effect.fn("cli.status")(function* () {
-    const { machineName, machineId, serverUrl } = yield* readConfig(paths.configFile);
+    const config = yield* readConfig(paths.configFile);
+    const { machineName, machineId, serverUrl } = config;
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
+        // Read first: whatever a sync finds after this time is not covered by it, and shows up in the counts below.
+        const imagesReadAt = yield* Effect.forEach(enabledProviders(config), (provider) =>
+          state.getMeta(imagesReadKey(provider)),
+        );
         const pending = yield* state.pendingCount();
         const pendingBytes = yield* state.pendingBytes();
+        const images = yield* state.imageCounts();
         const rejected = yield* state.rejectedRecords();
         const lastSync = yield* state.getMeta("last_sync_at");
         const now = yield* Clock.currentTimeMillis;
@@ -341,7 +403,16 @@ const status = Command.make(
                     `${count(pending, "record")} (${formatBytes(pendingBytes)}) waiting to be pushed`,
                   ),
             ],
+            [
+              dim("Images"),
+              imageStatus(
+                images,
+                imagesReadAt,
+                rejected.filter(({ reason }) => reason === "read-limit").length,
+              ),
+            ],
           ]),
+          describeLost(images.lost),
           rejected.length > 0
             ? `${mark.warn} ${count(rejected.length, "record")} will not be sent: see turnstash doctor`
             : null,
@@ -359,8 +430,8 @@ const checkRoot = Effect.fn("cli.doctor.checkRoot")(function* (
   root: SourceRoot,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const row = (status: string, detail: string, muted = false) => [
-    `${status} ${muted ? dim(root.label) : root.label}`,
+  const row = (icon: string, detail: string, muted = false) => [
+    `${icon} ${muted ? dim(root.label) : root.label}`,
     muted ? dim(detail) : detail,
     dim(home(root.path)),
   ];
@@ -478,7 +549,17 @@ const cli = Command.make("turnstash").pipe(
   Command.withDescription(
     "Collects AI coding-agent transcripts and usage on this machine, syncs them to your aqt-turnstash server and reads the archive back",
   ),
-  Command.withSubcommands([enroll, connect, sync, status, doctor, schedule, ...archiveCommands]),
+  Command.withSubcommands([
+    enroll,
+    connect,
+    sync,
+    status,
+    doctor,
+    schedule,
+    ...findCommands,
+    mcp,
+    ...archiveCommands,
+  ]),
 );
 
 // Failures are printed as one line below; this fails the process without the runtime printing

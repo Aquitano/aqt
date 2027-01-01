@@ -58,7 +58,7 @@ import { executionsOf, messageContent, restoreParts } from "./message-parts.ts";
 import { deleteConversationSegments } from "./segments.ts";
 import { activeCatalog, costBreakdown } from "./valuation.ts";
 
-const tokens = (column: SQLWrapper) => sql`coalesce(sum(${column}), 0)`.mapWith(Number);
+const tokens = (count: SQLWrapper) => sql`coalesce(sum(${count}), 0)`.mapWith(Number);
 
 export const conversationSummaries = Effect.fn("Conversations.summaries")(function* (
   ids: ReadonlyArray<string>,
@@ -84,14 +84,13 @@ export const conversationSummaries = Effect.fn("Conversations.summaries")(functi
       .where(inArray(conversationMachines.conversationId, ids)),
     (link) => link.conversationId,
   );
-  return rows.map(({ startedAt, endedAt, ...row }): ConversationSummary =>
-    Object.assign(row, {
-      startedAt: startedAt.toISOString(),
-      endedAt: endedAt.toISOString(),
-      costUsd: costs.get(row.id) ?? 0,
-      machineIds: links.get(row.id)?.map((link) => link.machineId) ?? [],
-    }),
-  );
+  return rows.map((row): ConversationSummary => ({
+    ...row,
+    startedAt: row.startedAt.toISOString(),
+    endedAt: row.endedAt.toISOString(),
+    costUsd: costs.get(row.id) ?? 0,
+    machineIds: links.get(row.id)?.map((link) => link.machineId) ?? [],
+  }));
 });
 
 const containing = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
@@ -361,21 +360,19 @@ export const getMessages = Effect.fn("Conversations.messages")(function* (
   const inputs = new Map(tools.map((tool) => [tool.toolKey, tool.input]));
   const requestsByMessage = Map.groupBy(requests, ({ request }) => request.messageKey);
   return {
-    items: page.map(({ body, parts, createdAt, ...row }) =>
-      Object.assign(row, {
-        createdAt: createdAt.toISOString(),
-        parts: restoreParts({ body, parts }, inputs, omitDetails),
-        requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
-      }),
-    ),
-    toolExecutions: tools.map(({ deferred: outputDeferred, input, startedAt, endedAt, ...tool }) =>
-      Object.assign(tool, {
-        input: target.view === "transcript" ? null : (input ?? null),
-        ...(outputDeferred ? { outputDeferred: true as const } : {}),
-        startedAt: startedAt?.toISOString() ?? null,
-        endedAt: endedAt?.toISOString() ?? null,
-      }),
-    ),
+    items: page.map(({ body, ...row }) => ({
+      ...row,
+      createdAt: row.createdAt.toISOString(),
+      parts: restoreParts({ body, parts: row.parts }, inputs, omitDetails),
+      requests: requestsByMessage.get(row.messageKey)?.map(requestSummary) ?? [],
+    })),
+    toolExecutions: tools.map(({ deferred: outputDeferred, ...tool }) => ({
+      ...tool,
+      input: target.view === "transcript" ? null : (tool.input ?? null),
+      ...(outputDeferred ? { outputDeferred } : {}),
+      startedAt: tool.startedAt?.toISOString() ?? null,
+      endedAt: tool.endedAt?.toISOString() ?? null,
+    })),
     previousCursor: hasEarlier && first !== undefined ? String(first.seq) : null,
     nextCursor: hasLater && last !== undefined ? String(last.seq) : null,
   } satisfies MessagePage;
@@ -449,7 +446,7 @@ export const deleteConversation = Effect.fn("Conversations.delete")(function* (i
   const db = yield* Db;
   const [row] = yield* db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
   if (row === undefined) return yield* new NotFound({ entity: "conversation", id });
-  return yield* inTransaction(
+  yield* inTransaction(
     Effect.gen(function* () {
       const tx = yield* Db;
       yield* lockConversations([{ provider: row.provider, conversationKey: row.conversationKey }]);
@@ -474,7 +471,8 @@ export const deleteConversation = Effect.fn("Conversations.delete")(function* (i
         );
       yield* deleteConversationSegments(row.provider, row.conversationKey);
       yield* tx.delete(conversations).where(eq(conversations.id, id));
-      yield* deleteUnlinkedBlobs();
     }),
   );
+  // The server tries again every hour.
+  yield* deleteUnlinkedBlobs().pipe(Effect.ignore({ log: true }));
 });

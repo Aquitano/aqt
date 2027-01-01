@@ -9,5 +9,6 @@ export const UnpricedReason = Schema.Literals([
   "free_model",
   "subscription_model",
   "zero_rate",
+  "unknown_speed",
 ]);
 export type UnpricedReason = typeof UnpricedReason.Type;

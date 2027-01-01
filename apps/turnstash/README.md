@@ -27,7 +27,7 @@ The server keeps the redacted records, normalizes them into conversations, messa
 
 ## Server
 
-The server needs Postgres 17 with the `pg_search` extension for BM25 search. The `paradedb/paradedb` image ships it, and migrations fail without it. Search matches message text and the string values of each message's tool call inputs, such as shell commands and file paths. Tool output has an index of its own, and a match in it is listed on the message that made the call, with the role `tool`. Output whose execution names no message stays in the message text. Both indexes split identifiers into their words, so `normalize` finds `normalizeConversation` and `records` finds `source_records`, while the whole identifier still matches only where its words are adjacent.
+The server needs Postgres 17 with the `pg_search` extension for BM25 search. The `paradedb/paradedb` image ships it, and migrations fail without it. Search matches message text and the string values of each message's tool call inputs, such as shell commands and file paths. Output of failed tool calls, and output that shows an error although its command succeeded, such as `build | tail`, has an index of its own. A match in it is listed on the message that made the call, with the role `tool`. Output whose execution names no message stays in the message text. Other output, system prompts and the transcripts that Codex's approval reviews paste are archived but not searched: they took most of the index and pushed the right session down. Both indexes split identifiers into their words, so `normalize` finds `normalizeConversation` and `records` finds `source_records`, while the whole identifier still matches only where its words are adjacent.
 
 Follow the [VPS deployment runbook](deploy/README.md) to pull a GitHub-built image, configure HTTPS and authentik, and back up or restore the database. A source-build option is also available.
 
@@ -37,6 +37,8 @@ The deployment Compose file publishes the server on `127.0.0.1:4320`. Put a TLS 
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`                                                        | Postgres connection string                                                                                                                           |
 | `ADMIN_TOKEN`                                                         | Required when OIDC is disabled. Ignored when `OIDC_ISSUER` is set.                                                                                   |
+| `FILES_DIR`                                                           | Folder for images and documents, required. Put it on a volume and back it up with the database.                                                      |
+| `IMAGE_SIZE`                                                          | `full` (default) keeps images as they were sent. `small` keeps new ones as WebP, at most 1568 pixels on the long side.                               |
 | `OIDC_ISSUER`                                                         | HTTPS OpenID issuer URL. Enables dashboard SSO.                                                                                                      |
 | `OIDC_CLIENT_ID`                                                      | Confidential client ID, required with OIDC                                                                                                           |
 | `OIDC_CLIENT_SECRET`                                                  | Client secret, required with OIDC                                                                                                                    |
@@ -64,7 +66,13 @@ After a parser or model-alias correction, stop the server and run `bun run --cwd
 
 The collector trims repeated data before queueing each changed record. Codex keeps the event kind when a response item already holds the message and drops encrypted reasoning. Claude Code drops text from `toolUseResult` when its `tool_result` block repeats it in full. OpenCode and Cursor store JSON columns as parsed values. The collector hashes the redacted source before trimming, so rescanning an unchanged record preserves its identity.
 
-**Images stay on the collecting machine.** Sync replaces inline image data with metadata or a text placeholder, including when it retries an older outbox. If the text of a record changes, the server uses the image digest to retain an existing attachment on that record. The dashboard can still open images already stored on the server. The server stores other inline files such as PDFs once per SHA-256 in `blobs`. Deleting the last record that references a file removes the file. A Claude Code attachment over 2 KB, such as a prompt snapshot or skill listing, is named in the transcript without its body, which the raw record keeps.
+**Images are sent in full and stored as files.** A record travels without its image bytes and names each image by the SHA-256 of the original. After the records, `sync` asks the server which of these images it lacks and uploads only those, so an image that another session or machine sent already is never sent twice. The server keeps them, and other inline files such as PDFs, once each in `FILES_DIR`; Postgres holds only their digest, type, size and links. Deleting the last conversation that names a file deletes the file. An upload that fails is repeated by the next `sync`, and records do not wait for it. `turnstash status` says `all sent, as of 31 Dec 2026, 19:08` only when it has read every session of the enabled providers since the upgrade and the server has each image they name. Otherwise it says how many images wait or cannot be sent, that sessions have not been checked yet, or that some could not be read. Only delete a local session that has not changed since the time it shows. Turnstash never deletes one. Image data inside text that a command printed, such as a data URI in a source file, is not kept.
+
+With `IMAGE_SIZE=small` the server compresses each PNG and JPEG once, when it arrives. The digest stays that of the original, so nothing is uploaded again. Images that are already stored change only when you run [`shrink-images`](deploy/README.md#make-stored-images-smaller), and their full versions are gone afterwards.
+
+Turnstash 0.11 to 0.13 did not send images. The first `sync` of a newer agent reads every local session once more, without sending its records again, and uploads the images that are missing. An image whose session is no longer on the machine cannot come back.
+
+A Claude Code attachment over 2 KB, such as a prompt snapshot or skill listing, is named in the transcript without its body, which the raw record keeps.
 
 **Upgrade the server before the CLI.** When a message part matches the entire search text, the server reuses that text. For longer passages within the search text, it stores the start and length of each passage. Short passages, unmatched text and passages behind a larger stretch of other text, such as tool output, keep their own copy. Shared tool inputs and outputs stay on the tool execution. The server reconstructs the parts for transcript reads, bookmarks, search context and Markdown exports. Existing rows remain readable and get the smaller format on normalization. Older servers cannot read the smaller format. Back up the database before upgrading if you need to roll back. [Reprocessing](deploy/README.md#reprocess-the-archive) also applies the storage changes to older conversations and removes OpenCode file store records whose row the same machine's OpenCode database sent.
 
@@ -72,7 +80,7 @@ Raw records of a conversation that received nothing for `SEAL_AFTER_DAYS` are se
 
 ## Plan limits
 
-The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times and plan tier from it, and never reads an OAuth token. The server therefore holds no provider credentials. Usage is assumed to belong to one account per provider.
+The Limits page shows how much of each subscription window is left, when it resets, and where the usage went. Codex reports its limits in every transcript, so history comes from the archive. Claude Code keeps its current usage in `cachedUsageUtilization` in `~/.claude.json`; `turnstash sync` sends only the percentages, reset times, plan tier and a hash of the account ids from it, and never reads an OAuth token. The server therefore holds no provider credentials. When readings name several accounts of a provider, the page shows each on its own. A Codex reading belongs to the account that created the session, because the transcript names no other. Neither requests nor plan prices name an account, so the cost and expired value of a window are unknown while a provider has several.
 
 Upgrading bumps the Codex and Claude parser versions, so the worker re-normalizes those conversations at startup to fill in limit history.
 
@@ -132,6 +140,10 @@ To distribute the agent as a package, run `bun pm --cwd apps/agent pack`. Packin
 
 `enroll` writes `~/.config/aqt-turnstash/config.json` (mode 0600) with the machine token. `sync` scans every provider root, extracts new records, redacts them, queues them in `~/.local/state/aqt-turnstash/agent.db` and pushes batches of at most 500 records or 8 MB with idempotent batch ids. `schedule install` writes a launchd agent, a systemd user timer or a Task Scheduler job. `doctor` lists the discovered roots and checks the server, `status` shows the outbox.
 
+By default, `sync` finishes scanning before it uploads. To reduce peak disk use on a large first sync, run `turnstash sync --push-during-scan`. After each SQLite commit, the agent uploads the queue if it has added at least 1,000 records or 8 MiB of payloads since the last upload. This can send more partial batches. A single commit or an existing backlog can exceed either threshold.
+
+If an upload fails, the agent finishes scanning, saves the remaining records and reports the error. Run `turnstash sync` again to resume. Both modes fetch deletion markers once after all batches succeed. The server ignores records for deleted conversations even if the agent has yet to learn about the deletion.
+
 Environment overrides: `TURNSTASH_CONFIG_DIR`, `TURNSTASH_STATE_DIR`, plus the provider specific ones (`CLAUDE_CONFIG_DIR`, `CLAUDE_CONFIG_DIRS`, `TURNSTASH_DESKTOP_SESSIONS_DIR`, `CODEX_HOME`, `OPENCODE_DATA_DIR`, `OPENCODE_DB_PREFIX`, `TURNSTASH_CURSOR_DB`, `TURNSTASH_COPILOT_SESSION_STATE_DIR`, `TURNSTASH_COPILOT_SESSION_STORE_DB`, `TURNSTASH_COPILOT_GLOBAL_STORAGE_DIR`, `TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR`, `GEMINI_SESSIONS_DIR`, `GEMINI_DIR`, `PI_SESSIONS_DIR`, `OMP_SESSIONS_DIR`, `ANTIGRAVITY_DATA_DIR`, `TURNSTASH_T3_STATE_DB`).
 
 Copilot collection includes retained CLI journals in `~/.copilot/session-state`, both `<session-id>.jsonl` and `<session-id>/events.jsonl`, and saved VS Code chats in `User/workspaceStorage/*/chatSessions`. Code, Code - Insiders, and VSCodium are scanned in the OS application-data directory. Set `TURNSTASH_COPILOT_WORKSPACE_STORAGE_DIR` to scan a custom workspace-storage directory. Both JSON snapshots and JSONL update journals are supported without starting VS Code.
@@ -146,7 +158,7 @@ Saved VS Code chats retain user messages, assistant text, thinking, tool invocat
 
 In the dashboard, press **Ctrl K** or **Cmd K** to jump to a recent conversation. Type part of a title, project, branch, session ID or linked T3 thread. Use the arrow keys to pick a conversation, or press Enter on the first action to search messages across all time.
 
-**Search** includes tool inputs and outputs. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
+**Search** includes tool inputs and errors in tool output. Sort by relevance, newest or oldest and select **One per conversation** to scan distinct threads. Select a match or use the up and down arrow keys in the list to preview nearby messages. Open the transcript at that message or copy the CLI command for an agent. The search URL keeps your selected match. **Search here** narrows the results to the selected conversation.
 
 The read commands query the server's archive from any terminal, across every machine. They need an API token with the read scope from **Settings > Tokens**; the machine token that `sync` uses cannot read. They never open the agent's state database or write its config, so they also work where the collector cannot, such as a sandbox with a read-only home directory.
 
@@ -156,11 +168,11 @@ read -r -s TURNSTASH_READ_TOKEN
 printf '\n'
 export TURNSTASH_READ_TOKEN
 turnstash sessions list --query "invoice" --limit 10
-turnstash search "pricing catalog" --role user --sort newest --sessions --context 2 --json
-turnstash search "migration" --session <id> --limit 5
+turnstash find "relation source_records does not exist"
+turnstash find "why did the sync stop" --project turnstash --since 2026-10-01
+turnstash read <id> --position 42
+turnstash image 3f2a9c0d1b7e4455
 turnstash sessions show <id>
-turnstash sessions messages <id> --around 42 --compact --json
-turnstash sessions messages <id> --tail --limit 10
 turnstash sessions export <id> --tools > session.md
 turnstash insights --from 2026-09-01 --project <key>
 turnstash stats --from 2026-09-01
@@ -168,9 +180,24 @@ turnstash analysis --provider codex
 turnstash sql "select model_id, sum(cost_usd) from requests group by 1 order by 2 desc nulls last"
 ```
 
-The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `search`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. It never downloads stored images.
+The server URL comes from `--server`, then `TURNSTASH_SERVER`, then the enrolled config, and `--token` overrides `TURNSTASH_READ_TOKEN`. `sessions list`, `stats`, `analysis` and `insights` filter by `--provider`, `--machine` (name or id), `--project`, `--from` and `--to`. The date flags take a UTC date or a UTC timestamp such as `2026-10-01T08:00:00Z`, and a date-only `--to` includes that day. The daily totals in `stats` follow this machine's time zone, as the web UI follows the browser's. Sessions are listed by start time, newest first, with the id breaking ties. Subagent sessions are included and marked `↳`, and carry a `parentId` in JSON. A page holds 50 sessions unless `--limit` asks for up to 500; repeat the command with the printed `--cursor` for the next one. Every read command takes `--json`. The CLI strips inline image bodies even when reading an older archive. An image shows as `[image 3f2a9c0d1b7e4455]`, and only `turnstash image 3f2a9c0d1b7e4455` fetches it: it saves the file to a temporary folder and prints the path.
 
-For an agent, start with `turnstash search "words" --sessions --context 2 --json`. `--context` takes 1 to 5 messages on each side of each hit. It returns up to 500 characters per message and defaults to five hits. Filters apply to the matches. Nearby messages can fall outside the selected role or date range. Pass a hit's `conversationId` to `sessions messages` with `--message <messageKey>` for a stable link or `--around <seq>` for the printed number. Both positions return up to 11 messages by default. Use `--compact --json` for text, tool names, statuses and image references without thinking blocks, tool payloads or request details. Use `--tail`, `--before` or `--cursor` to page from a different position. Search also returns a `nextCursor` for the same query and filters.
+### Lookups for coding agents
+
+`turnstash find` answers "did we already have this, and how was it solved?" in one call. It prints one hit per session with its id and position, project, machine and date, the first request, the matching excerpt and where it comes from, how the session ended, and linked commits and pull requests. A plain question works: filler words are ignored, any other word can match, and the best message decides a session's place. Subagents and forks share one hit with their session, and the session that asks is left out. The answer holds at most 10 sessions and 8 KB.
+
+`turnstash read <id>` prints the messages around `--position`, or the end of the session, with commands and their output. A page holds at most 50 items and 30,000 bytes. Cut text names the `--text-offset` that continues it, and the last line names the `--before` and `--after` of the neighbouring pages.
+
+`turnstash mcp` offers the same two lookups as MCP tools over stdio. It needs `TURNSTASH_READ_TOKEN`, and `TURNSTASH_SERVER` on a machine that is not enrolled:
+
+```sh
+claude mcp add --scope user turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
+codex mcp add turnstash --env TURNSTASH_READ_TOKEN="$TURNSTASH_READ_TOKEN" -- turnstash mcp
+```
+
+[The skill](skill/turnstash/SKILL.md) tells agents when to look. Copy `skill/turnstash` to `~/.claude/skills` or `~/.agents/skills`.
+
+`find` and `read` replaced `turnstash search` and `turnstash sessions messages`.
 
 **Analysis** and `turnstash insights` summarize usage in the selected window and point to examples of repeated edits, unusually long turns and cache rewrites. A retry means another edit to a file after a shell command that did more than inspect files. It does not imply failure. The model comparison excludes turns with requests outside the date range. Activity totals still include every request in the range. Suggestions require at least ten fully priced turns per model in the same task category and a difference of at least 25% in average cost per turn. The first model to answer gets the whole turn's cost. Compare outcomes on similar tasks before switching. These checks use archive counts and prices locally and send no transcript to a model.
 
@@ -196,6 +223,8 @@ Web, API-schema, and analysis tests use Vitest; `vite.config.ts` lists them and
 `bunfig.toml` excludes them from Bun. Bun runs every other test, because that code
 uses Bun APIs. `mise run turnstash:test` runs the `test` script of every package, and
 `bunx --no-install vp test run` from this directory runs only Vitest.
+
+Before you change how `find` ranks or what the MCP tools say, run the [evals](apps/server/evals/README.md).
 
 The server tests in `apps/server/test` truncate the separate, disposable `turnstash_test` database on port 5434. They ignore `DATABASE_URL`. Override `TEST_DATABASE_URL` only with a test database whose name ends in `_test`; the test helper rejects other names before migrations or truncation. Provider tests use anonymized fixtures under `packages/providers/test/fixtures`. Regenerate migrations with `bun run --cwd apps/server db:generate` after changing `apps/server/src/db/schema.ts`.
 

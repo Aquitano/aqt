@@ -175,9 +175,8 @@ test("JSONL prefix hashes migrate with old state and survive reopening", () =>
       path,
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
-        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({
-          byteOffset: 10,
-        });
+        // This version reads every session once more, for the images that earlier ones left out.
+        expect(yield* state.streamCheckpoint("claude", streamId)).toEqual({ byteOffset: 0 });
         yield* state.commitScan("claude", streamId, checkpoint, [], now);
       }),
     );

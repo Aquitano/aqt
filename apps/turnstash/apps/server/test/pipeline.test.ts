@@ -564,12 +564,19 @@ dbTest(
   },
 );
 
-const commitBeforeTransaction = <A, E>(db: Db["Service"], first: Effect.Effect<A, E, Db>) =>
+const commitBeforeTransaction = <A, E>(
+  db: Db["Service"],
+  config: ServerConfig["Service"],
+  first: Effect.Effect<A, E, Db | ServerConfig>,
+) =>
   new Proxy(db, {
     get(target, property, receiver) {
       if (property !== "transaction") return Reflect.get(target, property, receiver);
       return (...args: Parameters<typeof db.transaction>) =>
-        Effect.andThen(first.pipe(Effect.provideService(Db, db)), target.transaction(...args));
+        Effect.andThen(
+          first.pipe(Effect.provideService(Db, db), Effect.provideService(ServerConfig, config)),
+          target.transaction(...args),
+        );
     },
   });
 
@@ -579,7 +586,10 @@ dbTest("deletion committed while normalization starts cannot restore the transcr
   const conversation = yield* theConversation;
 
   const normalized = yield* normalizeConversation("claude", conversation.conversationKey).pipe(
-    Effect.provideService(Db, commitBeforeTransaction(db, deleteConversation(conversation.id))),
+    Effect.provideService(
+      Db,
+      commitBeforeTransaction(db, yield* ServerConfig, deleteConversation(conversation.id)),
+    ),
   );
 
   expect(normalized).toBeNull();
@@ -594,7 +604,10 @@ dbTest("deletion committed while ingestion starts blocks the in-flight records",
   const conversation = yield* theConversation;
 
   const result = yield* ingest(records, machineB).pipe(
-    Effect.provideService(Db, commitBeforeTransaction(db, deleteConversation(conversation.id))),
+    Effect.provideService(
+      Db,
+      commitBeforeTransaction(db, yield* ServerConfig, deleteConversation(conversation.id)),
+    ),
   );
 
   expect(result).toMatchObject({
@@ -909,7 +922,7 @@ dbTest("a rule saved while a refresh is in flight stays in the refreshed catalog
     outputPerMillion: 100,
   });
   yield* refreshPricing().pipe(
-    Effect.provideService(Db, commitBeforeTransaction(db, saveRule)),
+    Effect.provideService(Db, commitBeforeTransaction(db, yield* ServerConfig, saveRule)),
     Effect.provide(upstreamReturning("{}")),
   );
   const pending = yield* db

@@ -36,7 +36,7 @@ This fragment assumes the collector already defines its `otlp` receiver and `bat
 
 ## Quota metrics
 
-The server samples once a minute, independently of dashboard visits. All gauges carry `provider` and `window_minutes` labels, such as `claude` and `300`. Reset timestamps and conversation identifiers are not labels. The service resource name is `turnstash-server`.
+The server samples once a minute, independently of dashboard visits. All gauges carry `provider` and `window_minutes` labels, such as `claude` and `300`. While a provider has open windows of several accounts, they also carry `account`, an opaque hash. Reset timestamps and conversation identifiers are not labels. The service resource name is `turnstash-server`.
 
 | Metric                                        | Value                                                                                                                                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
