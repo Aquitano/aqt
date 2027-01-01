@@ -95,18 +95,26 @@ export const withMcp = async (
   }
 };
 
+export const startCli = (
+  directory: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+  input = "",
+) =>
+  Bun.spawn([...cli, ...args], {
+    env: cliEnv(directory, env),
+    stdin: new Blob([input]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
 export const runCli = async (
   directory: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>> = {},
   input = "",
 ) => {
-  const child = Bun.spawn([...cli, ...args], {
-    env: cliEnv(directory, env),
-    stdin: new Blob([input]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const child = startCli(directory, args, env, input);
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),

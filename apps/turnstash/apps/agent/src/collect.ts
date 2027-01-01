@@ -83,8 +83,7 @@ const fingerprintOf = ({ kind }: SourceDescriptor, absolutePath: string, now: nu
 const sourceHashOf = (payload: string, contentHash: string) =>
   Bun.hash(`${pkg.version}\n${contentHash}\n${payload}`).toString(36);
 
-// Another sync can read ahead during an upload. The server discards older observations,
-// so timestamp each page just before reading it.
+// The server discards older observations, so timestamp each page just before reading it.
 const isoNow = Effect.map(DateTime.now, DateTime.formatIso);
 
 const scanDescriptor = Effect.fn("Agent.scanDescriptor")(function* (

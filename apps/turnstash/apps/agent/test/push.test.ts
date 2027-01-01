@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 
 import { CurrentActor, ingestGroup, MachineAuth } from "@aqt/turnstash-api";
@@ -21,7 +21,7 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 
 import { apiClientFor, beginPush } from "../src/push.ts";
 import { AgentState } from "../src/state.ts";
-import { runCli, withDirectory } from "./support.ts";
+import { runCli, startCli, withDirectory } from "./support.ts";
 
 const machineId = MachineId.make("d4aa4082-eaf3-4de6-acb0-23985c26d539");
 const now = "2026-09-21T00:00:00.000Z";
@@ -196,39 +196,33 @@ test.each([false, true])("sync sends committed pages early only when opted in (%
   }),
 );
 
-test("an edit read after an overlapping sync reaches the server with a newer timestamp", () =>
+test("a second sync leaves a running one alone, and a killed one does not block the next", () =>
   withDirectory(async (directory) => {
     const server = makeServer();
-    let firstBatch = true;
-    let overlapExit: number | undefined;
-    let file: string;
+    let running: ReturnType<typeof startCli> | undefined;
+    let second: Awaited<ReturnType<typeof runCli>> | undefined;
     const listener = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
-        const response = await server.handler(request);
-        if (firstBatch && request.url.endsWith("/batches")) {
-          firstBatch = false;
-          // Hold the acknowledgement until a scheduled sync has read the last page.
-          overlapExit = (await runCli(directory, syncArgs)).exitCode;
-          const contents = await readFile(file, "utf8");
-          await writeFile(file, contents.replace("before", "after!"));
-        }
-        return response;
+        if (second !== undefined || !request.url.endsWith("/batches"))
+          return server.handler(request);
+        second = await runCli(directory, syncArgs);
+        running?.kill("SIGKILL");
+        return new Response(null, { status: 503 });
       },
     });
     try {
-      file = await writeRollout(directory, listener.url.origin);
-      const early = await runCli(directory, [...syncArgs, "--push-during-scan"]);
-      expect(overlapExit).toBe(0);
-      expect(early.exitCode).toBe(0);
-      const versions = server.received.filter(({ payload }) => /before|after!/.test(payload));
-      expect(versions).toHaveLength(2);
-      const [original, edit] = versions;
-      expect(original!.payload).toContain("before");
-      expect(edit!.payload).toContain("after!");
-      expect(edit!.recordKey).toBe(original!.recordKey);
-      expect(Date.parse(edit!.observedAt)).toBeGreaterThan(Date.parse(original!.observedAt));
+      await writeRollout(directory, listener.url.origin);
+      running = startCli(directory, syncArgs);
+      await running.exited;
+      expect(second).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(second?.stdout).toContain("Another sync is running on this machine");
+
+      const next = await runCli(directory, syncArgs);
+      expect(next.exitCode).toBe(0);
+      expect(next.stdout).toContain("Pushed 2,001 records");
+      expect(server.received).toHaveLength(2001);
     } finally {
       await listener.stop(true);
       await server.dispose();

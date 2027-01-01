@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -48,4 +48,22 @@ export const openSqlite = Effect.fn("Sqlite.open")(function* (
     }),
     (db) => sqliteOperation("close", path, () => db.close()).pipe(Effect.orDie),
   );
+});
+
+/**
+ * Takes a lock that only one process can hold, until the scope closes, and returns whether it got it. The operating
+ * system holds it on the open file, so it also ends with a process that crashes or is killed.
+ */
+export const tryLock = Effect.fn("Sqlite.tryLock")(function* (path: string) {
+  const db = yield* openSqlite(path, { readonly: false });
+  return yield* sqliteOperation("lock", path, () => {
+    db.exec("PRAGMA busy_timeout = 0");
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      return true;
+    } catch (error) {
+      if (error instanceof SQLiteError && error.code === "SQLITE_BUSY") return false;
+      throw error;
+    }
+  });
 });

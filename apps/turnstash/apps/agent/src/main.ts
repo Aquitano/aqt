@@ -52,6 +52,7 @@ import {
   runScheduledSync,
   uninstallSchedule,
 } from "./schedule.ts";
+import { tryLock } from "./sqlite.ts";
 import { AgentState, type RejectionReason } from "./state.ts";
 import { syncT3, type T3SyncSummary } from "./t3.ts";
 import {
@@ -354,6 +355,11 @@ const sync = Command.make(
   },
   Effect.fn("cli.sync")(function* (flags) {
     const config = yield* readConfig(paths.configFile);
+    // Two syncs would read every session twice and send each other's batches again.
+    if (!flags.dryRun && !(yield* tryLock(`${paths.stateDb}.lock`)))
+      return yield* print([
+        `${mark.warn} Another sync is running on this machine, so this one did nothing`,
+      ]);
     yield* withState(
       Effect.gen(function* () {
         const state = yield* AgentState.Service;
@@ -417,7 +423,7 @@ const sync = Command.make(
         );
       }),
     );
-  }),
+  }, Effect.scoped),
 ).pipe(Command.withDescription("Collect new transcript records and push them to the server"));
 
 const status = Command.make(
